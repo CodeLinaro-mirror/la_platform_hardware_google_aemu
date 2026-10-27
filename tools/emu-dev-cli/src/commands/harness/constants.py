@@ -65,9 +65,6 @@ MAX_STOP_CONTINUATIONS: int = 3
 MAX_LEDGER_EVENTS: int = 50
 
 # Regex patterns for command inspection in PreToolUse / PostToolUse
-GIT_COMMIT_CMD_PATTERN: re.Pattern[str] = re.compile(
-    r"(?:^|[;&|]\s*|\b)git\s+(?:-C\s+\S+\s+)*commit\b"
-)
 GIT_COMMIT_AMEND_PATTERN: re.Pattern[str] = re.compile(r"(?:^|\s)--amend\b")
 GIT_COMMIT_NO_EDIT_PATTERN: re.Pattern[str] = re.compile(r"(?:^|\s)--no-edit\b")
 GIT_COMMIT_MSG_FLAG_PATTERN: re.Pattern[str] = re.compile(
@@ -107,7 +104,7 @@ REPO_UPLOAD_BRANCH_FLAG_PATTERN: re.Pattern[str] = re.compile(
     rf"(?:^|\s)--br(?:anch)?(?:=|\s+){_QUOTED_ARG_RE}"
 )
 REPO_UPLOAD_TAIL_PATTERN: re.Pattern[str] = re.compile(
-    rf"(?m)(?:^|[;&|]\s*){_REPO_UPLOAD_CMD_RE}([^;&|]*)"
+    rf"(?m)(?:^|[;&|])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:env\s+)?{_REPO_UPLOAD_CMD_RE}([^;&|]*)"
 )
 MAX_REPO_SUBPROJECT_SCAN_DEPTH: int = 3
 
@@ -120,9 +117,13 @@ GERRIT_COMMENTS_PUBLISH_PATTERN: re.Pattern[str] = re.compile(
 GOB_CURL_REVIEW_POST_PATTERN: re.Pattern[str] = re.compile(
     r"\bgob-curl\b.*\/revisions\/[^\/\s]+\/review\b"
 )
+_MISE_UPLOAD_CMD_RE: str = (
+    rf"{_cli_exe_re('mise', _BATCH_OR_EXE_EXT_RE)}\s+(?:run\s+)?(?:presubmit|submit)\b"
+)
 GERRIT_UPLOAD_CMD_PATTERN: re.Pattern[str] = re.compile(
     rf"(?m)(?:^|[;&|]\s*)(?:{_REPO_UPLOAD_CMD_RE}"
     rf"|{_EMU_CLI_CMD_RE}\s+(?:gerrit|cr)\s+upload\b"
+    rf"|{_MISE_UPLOAD_CMD_RE}"
     rf"|{_cli_exe_re('git')}\s+(?:-C\s+(?:\"[^\"]+\"|'[^']+'|[^\s\"']+)\s+)*push\s+\S+\s+\S*refs/for/)"
 )
 SKIP_REVIEW_SWARM_PATTERN: re.Pattern[str] = re.compile(
@@ -141,11 +142,75 @@ NOTIFY_OWNER_FLAG_PATTERN: re.Pattern[str] = re.compile(
 NOTIFY_OWNER_JSON_PATTERN: re.Pattern[str] = re.compile(
     r"\"notify\"\s*:\s*\"OWNER\""
 )
+# The following patterns are matched against a single top-level command segment (see
+# `shell_segments.iter_command_segments`), so quoted mentions such as `grep "bazel test"`
+# or `git commit -m "... git commit ..."` never match.
+_SEGMENT_ENV_PREFIX_RE: str = r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+
+
+def _segment_exe_re(name_re: str, ext_re: str = r"(?:\.exe)?") -> str:
+    """Builds a pattern for the binary that starts a command segment.
+
+    Accepts a bare name or a POSIX or Windows path, an optional extension, and optional
+    quotes. Unlike `_cli_exe_re`, the name must start the word or follow a path
+    separator, so `legit commit` is not a `git commit`.
+    """
+    return (
+        rf"(?:\"(?:[^\"]*[/\\])?{name_re}{ext_re}\""
+        rf"|'(?:[^']*[/\\])?{name_re}{ext_re}'"
+        rf"|(?:[^\s\"';&|]*[/\\])?{name_re}{ext_re})"
+    )
+
+
+_SEGMENT_PY_LAUNCHER_RE: str = (
+    rf"(?:{_segment_exe_re(_PY_BIN_NAME_RE)}\s+(?:-\d(?:\.\d+)?\s+)?)?"
+)
+_GIT_OPT_ARG_RE: str = r"(?:\"[^\"]*\"|'[^']*'|[^\s\"']+)"
+_GIT_PRE_SUBCMD_OPTS_RE: str = (
+    rf"(?:\s+(?:-[Cc]\s+{_GIT_OPT_ARG_RE}"
+    rf"|--(?:git-dir|work-tree)(?:=|\s+){_GIT_OPT_ARG_RE}"
+    rf"|--no-pager|--bare))*"
+)
+
 BAZEL_TEST_CMD_PATTERN: re.Pattern[str] = re.compile(
-    r"(?:^|[;&|]\s*|\b)bazel\s+test\b"
+    rf"{_SEGMENT_ENV_PREFIX_RE}{_segment_exe_re('bazel(?:isk)?')}(?:\s+--\S+)*\s+test\b"
+)
+GIT_COMMIT_SEGMENT_PATTERN: re.Pattern[str] = re.compile(
+    rf"{_SEGMENT_ENV_PREFIX_RE}{_segment_exe_re('git')}"
+    rf"{_GIT_PRE_SUBCMD_OPTS_RE}\s+commit\b"
+)
+SKIP_REVIEW_SWARM_ENV_SEGMENT_PATTERN: re.Pattern[str] = re.compile(
+    r"^\s*(?:export\s+)?AEMU_SKIP_REVIEW_SWARM=(?:1|\"1\"|'1')(?:\s|$)"
+)
+UPLOAD_SEGMENT_PATTERN: re.Pattern[str] = re.compile(
+    rf"{_SEGMENT_ENV_PREFIX_RE}(?:env\s+)?(?:"
+    rf"{_SEGMENT_PY_LAUNCHER_RE}{_segment_exe_re('repo', _BATCH_OR_EXE_EXT_RE)}\s+upload\b"
+    rf"|{_SEGMENT_PY_LAUNCHER_RE}{_segment_exe_re(_EMU_CLI_NAME_RE, _BATCH_OR_EXE_EXT_RE)}"
+    rf"\s+(?:gerrit|cr)\s+upload\b"
+    rf"|{_segment_exe_re('mise', _BATCH_OR_EXE_EXT_RE)}\s+(?:run\s+)?(?:presubmit|submit)\b"
+    rf"|{_segment_exe_re('git')}{_GIT_PRE_SUBCMD_OPTS_RE}\s+push\b[^\r\n]*refs/for/"
+    rf")"
+)
+HEAD_MUTATING_SEGMENT_PATTERN: re.Pattern[str] = re.compile(
+    rf"{_SEGMENT_ENV_PREFIX_RE}(?:env\s+)?(?:"
+    rf"{_segment_exe_re('git')}{_GIT_PRE_SUBCMD_OPTS_RE}"
+    rf"\s+(?:commit|rebase|cherry-pick|merge|am|reset|pull|revert|checkout(?!\s+--(?!\S))|switch)\b"
+    rf"|{_SEGMENT_PY_LAUNCHER_RE}{_segment_exe_re(_EMU_CLI_NAME_RE, _BATCH_OR_EXE_EXT_RE)}"
+    rf"\s+workflow\s+(?:create-commit|amend-commit)\b"
+    rf"|{_segment_exe_re('mise', _BATCH_OR_EXE_EXT_RE)}\s+(?:run\s+)?gum\b"
+    rf"|{_SEGMENT_PY_LAUNCHER_RE}{_segment_exe_re('repo', _BATCH_OR_EXE_EXT_RE)}"
+    rf"\s+(?:sync|rebase)\b"
+    rf")"
 )
 BAZEL_TEST_OUTPUT_FLAG_PATTERN: re.Pattern[str] = re.compile(
     r"--test_output(?:=|\s+)\S+"
+)
+SHELL_ASSIGNMENT_PATTERN: re.Pattern[str] = re.compile(
+    r"(?:^|[;&|\s])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]*)"
+)
+# Output redirection (`>`, `>>`, `2>`) and `tee [-a]` targets anywhere in a command line.
+SHELL_WRITE_TARGET_PATTERN: re.Pattern[str] = re.compile(
+    rf"(?:(?<!\d)\d*>>?|\btee(?:\s+-a)?)\s*{_QUOTED_ARG_RE}"
 )
 
 EMU_LAUNCH_CMD_PATTERN: re.Pattern[str] = re.compile(
