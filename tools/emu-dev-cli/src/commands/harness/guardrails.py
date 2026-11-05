@@ -19,8 +19,9 @@ Implements Jetski Web & CLI lifecycle hooks:
     invocations and `--notify=OWNER` on Gerrit mutations.
   - PostToolUse (`post-tool`): Tracks spawned/stopped emulator instances and
     workflow executions in the per-conversation Session Ledger, appends failure
-    diagnostics, and warns when a goldfish commit or upload changes
-    concurrency-sensitive code without touching a test.
+    diagnostics, warns when a goldfish commit or upload changes
+    concurrency-sensitive code without touching a test, and appends non-blocking
+    `[AEMU Harness Code Advisory]` suggestions to applied file edits.
   - PreInvocation (`pre-invocation`): Injects active `emu-dev-cli` workflow state
     and tracked emulator context as an `<ephemeralMessage>`.
   - SessionStart (`session-start`): Initializes the conversation ledger.
@@ -41,7 +42,11 @@ except ImportError:
 
 from commands import docs
 from commands.harness.code_guardrails import (
+    build_file_edit_advisory,
     evaluate_file_edit_payload,
+    extract_command_line,
+    extract_tool_args,
+    extract_tool_name,
     find_goldfish_repo_root,
 )
 from commands.harness.concurrency_test_check import build_concurrency_test_warning
@@ -51,6 +56,7 @@ from commands.harness.constants import (
     BAZEL_TEST_OUTPUT_FLAG_PATTERN,
     EMU_LAUNCH_CMD_PATTERN,
     EMU_TEARDOWN_CMD_PATTERN,
+    FILE_EDIT_TOOL_NAMES,
     GERRIT_COMMENTS_PUBLISH_PATTERN,
     GERRIT_UNSAFE_CMD_PATTERN,
     GIT_COMMIT_AMEND_PATTERN,
@@ -66,12 +72,14 @@ from commands.harness.constants import (
     NOTIFY_OWNER_FLAG_PATTERN,
     NOTIFY_OWNER_JSON_PATTERN,
     SHELL_ASSIGNMENT_PATTERN,
+    SHELL_COMMAND_TOOL_NAMES,
     SHELL_WRITE_TARGET_PATTERN,
     WORKFLOW_STATE_FLAG_PATTERN,
 )
 from commands.harness.diagnostics import enrich_post_tool_result
 from commands.harness.ledger import SessionLedgerStore
 from commands.harness.shell_segments import find_command_segment
+from commands.harness.terminal_title import TerminalTitleUpdater
 from commands.harness.upload_guardrails import (
     evaluate_upload_command,
     first_regex_group,
@@ -95,28 +103,13 @@ def _load_commit_verifier():
         return commit_verifier
 
 
-def _extract_command_line(payload: Dict[str, Any]) -> str:
-    """Extracts the shell command string from a Jetski PreToolUse/PostToolUse payload."""
-    tool_call = payload.get("toolCall") or payload.get("tool_call") or {}
-    args = tool_call.get("args") or payload.get("tool_input") or {}
-    for key in ("CommandLine", "command", "cmd"):
-        val = args.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return ""
-
-
-def _extract_tool_name(payload: Dict[str, Any]) -> str:
-    """Extracts the tool name from a Jetski hook payload."""
-    tool_call = payload.get("toolCall") or payload.get("tool_call") or {}
-    name = tool_call.get("name") or payload.get("tool_name") or ""
-    return str(name).strip()
+_extract_command_line = extract_command_line
+_extract_tool_name = extract_tool_name
 
 
 def _extract_workspace_dir(payload: Dict[str, Any]) -> Optional[Path]:
     """Extracts the active workspace directory from a Jetski hook payload."""
-    tool_call = payload.get("toolCall") or payload.get("tool_call") or {}
-    args = tool_call.get("args") or payload.get("tool_input") or {}
+    args = extract_tool_args(payload)
     for key in ("Cwd", "cwd"):
         arg_val = args.get(key)
         if isinstance(arg_val, str) and arg_val.strip():
@@ -522,13 +515,7 @@ def handle_pre_tool_hook(
     conversation_id = payload.get("conversationId") or payload.get("conversation_id")
     tool_name = _extract_tool_name(payload)
 
-    if tool_name in (
-        "write_file",
-        "edit_file",
-        "replace_file_content",
-        "multi_replace_file_content",
-        "write_to_file",
-    ):
+    if tool_name in FILE_EDIT_TOOL_NAMES:
         verdict = evaluate_file_edit_payload(payload)
         if verdict is not None:
             allowed, reason = verdict
@@ -545,7 +532,7 @@ def handle_pre_tool_hook(
                 }
         return {"decision": HookDecision.ALLOW.value}
 
-    if tool_name and tool_name not in ("run_command", "run_shell_command", "bash"):
+    if tool_name and tool_name not in SHELL_COMMAND_TOOL_NAMES:
         return {"decision": HookDecision.ALLOW.value}
 
     command = _extract_command_line(payload)
@@ -602,6 +589,32 @@ def handle_pre_tool_hook(
     return {"decision": HookDecision.ALLOW.value}
 
 
+def _append_file_edit_advisory(
+    payload: Dict[str, Any],
+    ledger_store: SessionLedgerStore,
+    conversation_id: Optional[str],
+    tool_name: str,
+) -> Dict[str, Any]:
+    """Appends non-blocking code advisories to the result of an applied file edit."""
+    if str(payload.get("error") or "").strip():
+        return {}
+    advisory = build_file_edit_advisory(payload)
+    if advisory is None:
+        return {}
+    ledger_store.record_event(
+        conversation_id,
+        LedgerEventKind.CODE_ADVISORY_ISSUED,
+        advisory.splitlines()[1].strip()[:160],
+        {"tool": tool_name, "advisory": advisory},
+    )
+    result = str(payload.get("result") or "")
+    return {
+        "overwriteResult": (
+            f"{result.rstrip()}\n\n{advisory}\n" if result.strip() else f"{advisory}\n"
+        )
+    }
+
+
 def handle_post_tool_hook(
     payload: Dict[str, Any],
     store: Optional[SessionLedgerStore] = None,
@@ -609,6 +622,12 @@ def handle_post_tool_hook(
     """Handles Jetski `PostToolUse` hook events to track emulator and workflow state."""
     ledger_store = store or SessionLedgerStore()
     conversation_id = payload.get("conversationId") or payload.get("conversation_id")
+    tool_name = _extract_tool_name(payload)
+    if tool_name in FILE_EDIT_TOOL_NAMES:
+        return _append_file_edit_advisory(payload, ledger_store, conversation_id, tool_name)
+    if tool_name and tool_name not in SHELL_COMMAND_TOOL_NAMES:
+        return {}
+
     command = _extract_command_line(payload)
     if not command:
         return {}
@@ -681,12 +700,55 @@ def handle_session_start_hook(
     return {}
 
 
+GRPC_PLAYBOOK_EPHEMERAL_CONTEXT: str = (
+    "Goldfish gRPC Plugin Playbook (`emulator/plugin/grpc/AGENTS.md` & `//emulator/libs/grpc_utils`):\n"
+    "  - Prefer the `//emulator/libs/grpc_utils` wrappers below over subclassing raw `grpc::ServerWriteReactor` / `grpc::ServerReadReactor`; deviate only when they cannot express the RPC.\n"
+    "  - Server event/state streams (`//emulator/libs/grpc_utils:event-stream`, `#include \"android/emulation/control/grpc_event_stream_support.h\"`):\n"
+    "    * `android::emulation::control::StateStreamWriter<T, Event, Source, max_q, recycle, Reactor>`: First choice when RPC streams current device state (sends initial snapshot via `populate_fn(T*)`, then fresh snapshots when `source` fires).\n"
+    "    * `android::emulation::control::UniqueEventStreamWriter<T, Source>`: Deduplicates consecutive identical proto messages (`MessageDifferencer::Equals`).\n"
+    "    * `android::emulation::control::GenericEventStreamWriter<T>`: Forwards discrete events without an initial snapshot.\n"
+    "    * `android::emulation::control::BaseEventStreamWriter<T, Event, Source>`: Base class for custom event writers (call `this->Subscribe()` at the end of the subclass constructor).\n"
+    "  - Client/Server async streams (`//emulator/libs/grpc_utils:async`, `#include \"android/emulation/control/simple_async_grpc.h\"`):\n"
+    "    * `::SimpleServerLambdaReader<R>` / `::SimpleServerReader<R>`: First choice for client-streaming RPCs (`stream Req`).\n"
+    "    * `::SimpleServerLambdaWriter<W>` / `::SimpleServerWriter<W>`: Callback-driven server stream without an `EventChangeSupport` source.\n"
+    "    * `::ErrorServerWriter<W>`: Immediately finishes a server stream with a non-OK `grpc::Status` and self-deletes in `OnDone()`.\n"
+    "  - Status translation (`//emulator/libs/grpc_utils:absl_translate`, `#include \"android/emulation/control/absl_status_translate.h\"`):\n"
+    "    * Prefer `android::emulation::control::AbslStatusToGrpcStatus` and `GrpcStatusToAbslStatus` over hand-rolled `absl::Status` <-> `grpc::Status` switch blocks.\n"
+    "  - Lock ordering & unit testing: Acquire `EventChangeSupport` listener mutex before `reactor_lock_`, never perform blocking I/O under `reactor_lock_`, and test streaming reactors hermetically with `FakeWriteReactor<T>` (`//emulator/plugin/grpc/services/v2/test:grpc_v2_service_test`)."
+)
+
+
+def _contains_grpc_plugin_reference(value: Any) -> bool:
+    """Returns True if `value` (recursively) references `emulator/plugin/grpc`."""
+    if isinstance(value, str):
+        norm = value.replace("\\", "/")
+        return "emulator/plugin/grpc" in norm
+    if isinstance(value, dict):
+        return any(_contains_grpc_plugin_reference(v) for v in value.values())
+    if isinstance(value, (list, tuple, set)):
+        return any(_contains_grpc_plugin_reference(item) for item in value)
+    return False
+
+
+def _should_inject_grpc_playbook_context(
+    payload: Dict[str, Any],
+    ledger: Dict[str, Any],
+) -> bool:
+    """Returns True when invocation payload or session ledger targets `emulator/plugin/grpc`."""
+    if _contains_grpc_plugin_reference(payload):
+        return True
+    events = ledger.get("events")
+    if isinstance(events, list) and _contains_grpc_plugin_reference(events[-10:]):
+        return True
+    return False
+
+
 def handle_pre_invocation_hook(
     payload: Dict[str, Any],
     store: Optional[SessionLedgerStore] = None,
     state_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Handles Jetski `PreInvocation` hook events by injecting active workflow/emulator context."""
+    """Handles Jetski `PreInvocation` hook events by injecting active workflow/emulator/gRPC context."""
     ledger_store = store or SessionLedgerStore()
     conversation_id = payload.get("conversationId") or payload.get("conversation_id")
     ledger = ledger_store.load(conversation_id)
@@ -696,8 +758,9 @@ def handle_pre_invocation_hook(
         state_root=state_root,
     )
     active_emulators = ledger.get("active_emulators", [])
+    inject_grpc_playbook = _should_inject_grpc_playbook_context(payload, ledger)
 
-    if not active_workflows and not active_emulators:
+    if not active_workflows and not active_emulators and not inject_grpc_playbook:
         return {}
 
     lines: List[str] = ["[AEMU Custom Agent Harness Context]"]
@@ -719,6 +782,9 @@ def handle_pre_invocation_hook(
             f"Tracked Running Emulator Instances: {avd_list} "
             "(remember to shut down spawned emulators when testing finishes)."
         )
+
+    if inject_grpc_playbook:
+        lines.append(GRPC_PLAYBOOK_EPHEMERAL_CONTEXT)
 
     return {
         "injectSteps": [
@@ -790,17 +856,32 @@ def dispatch_hook_event(
     payload: Dict[str, Any],
     store: Optional[SessionLedgerStore] = None,
     state_root: Optional[Path] = None,
+    title_updater: Optional[TerminalTitleUpdater] = None,
 ) -> Dict[str, Any]:
     """Dispatches a Jetski hook event name to its corresponding handler."""
+    ledger_store = store or SessionLedgerStore()
     normalized = event.strip().lower()
     if normalized == HookEvent.PRE_TOOL.value:
-        return handle_pre_tool_hook(payload, store=store)
-    if normalized == HookEvent.POST_TOOL.value:
-        return handle_post_tool_hook(payload, store=store)
-    if normalized == HookEvent.PRE_INVOCATION.value:
-        return handle_pre_invocation_hook(payload, store=store, state_root=state_root)
-    if normalized == HookEvent.SESSION_START.value:
-        return handle_session_start_hook(payload, store=store)
-    if normalized == HookEvent.STOP.value:
-        return handle_stop_hook(payload, store=store, state_root=state_root)
-    return {}
+        response = handle_pre_tool_hook(payload, store=ledger_store)
+    elif normalized == HookEvent.POST_TOOL.value:
+        response = handle_post_tool_hook(payload, store=ledger_store)
+    elif normalized == HookEvent.PRE_INVOCATION.value:
+        response = handle_pre_invocation_hook(
+            payload, store=ledger_store, state_root=state_root
+        )
+    elif normalized == HookEvent.SESSION_START.value:
+        response = handle_session_start_hook(payload, store=ledger_store)
+    elif normalized == HookEvent.STOP.value:
+        response = handle_stop_hook(
+            payload, store=ledger_store, state_root=state_root
+        )
+    else:
+        return {}
+
+    try:
+        updater = title_updater or TerminalTitleUpdater(base_dir=ledger_store.base_dir)
+        updater.handle_event(normalized, payload, response=response)
+    except Exception:
+        # Title updates are cosmetic; they must never break the hook's JSON response.
+        pass
+    return response
