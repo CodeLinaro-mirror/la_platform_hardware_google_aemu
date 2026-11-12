@@ -79,25 +79,15 @@ RAW_SUBPROCESS_CEILINGS: Mapping[str, int] = {
     "src/core/process.py": 1,
     "src/install/installer.py": 2,
     "src/lib/bazel.py": 5,
-    "src/lib/buganizer.py": 1,
     "src/lib/corp_sso.py": 3,
-    "src/lib/diagnostics.py": 5,
     "src/lib/emulator.py": 2,
-    "src/lib/gerrit_api.py": 6,
-    "src/lib/git_transaction.py": 6,
+    "src/lib/gerrit_api.py": 1,
     "src/lib/mesh.py": 3,
-    "src/lib/path_utils.py": 1,
     "src/lib/perf_telemetry.py": 2,
     "src/lib/screencast.py": 1,
-    "src/lib/tidy_utils.py": 2,
     "workflows/address_review/verify_fixes.py": 1,
-    "workflows/address_review/verify_upload_and_resolve.py": 1,
-    "workflows/amend_commit/get_base_commit.py": 1,
-    "workflows/amend_commit/verify_amend.py": 1,
-    "workflows/common/git_commit/commit_verifier.py": 7,
     "workflows/core/steps.py": 1,
     "workflows/core/yaml_runner.py": 1,
-    "workflows/create_commit/get_base_commit.py": 1,
     "workflows/test_driven_bug_fixer/verify_compile.py": 1,
     "workflows/ui/server.py": 2,
 }
@@ -112,15 +102,11 @@ SYS_PATH_MUTATION_CEILINGS: Mapping[str, int] = {
     "src/commands/harness/guardrails.py": 1,
     "src/commands/harness/terminal_title.py": 1,
     "src/commands/update_cmd.py": 1,
-    "workflows/core/yaml_runner.py": 2,
 }
 
 # Library modules under `LIBRARY_DIR_PREFIXES` must raise `EmuCliError` subclasses
-# rather than terminating the process. Only `src/lib/output.py` is permitted as the
-# legacy CLI output exit adapter.
-LIBRARY_EXIT_CEILINGS: Mapping[str, int] = {
-    "src/lib/output.py": 2,
-}
+# or return `CommandResult` rather than terminating the process.
+LIBRARY_EXIT_CEILINGS: Mapping[str, int] = {}
 
 # Per-file ratchet ceilings for `sys.exit()` / `exit()` / `quit()` / `os._exit()`
 # across all non-test files in `tools/emu-dev-cli`.
@@ -128,39 +114,16 @@ ALL_EXIT_CEILINGS: Mapping[str, int] = {
     "install.py": 2,
     "perf_probe/build_apk.py": 1,
     "src/__main__.py": 4,
-    "src/commands/crash/advisor.py": 1,
-    "src/commands/create.py": 4,
-    "src/commands/docs.py": 4,
-    "src/commands/gerrit/cmd.py": 5,
-    "src/commands/init_cmd.py": 1,
-    "src/commands/launch.py": 8,
-    "src/commands/mesh.py": 4,
-    "src/commands/perf/__init__.py": 1,
-    "src/commands/source_directory.py": 2,
-    "src/commands/tidy/add_cmd.py": 2,
-    "src/commands/tidy/check_cmd.py": 1,
-    "src/commands/tidy/fix_cmd.py": 4,
-    "src/commands/update_cmd.py": 4,
-    "src/commands/workflow.py": 8,
-    "src/lib/output.py": 2,
     "workflows/address_review/prepare_review_batch.py": 1,
     "workflows/address_review/verify_fixes.py": 1,
     "workflows/address_review/verify_upload_and_resolve.py": 1,
-    "workflows/amend_commit/extract_change_id.py": 1,
-    "workflows/amend_commit/get_base_commit.py": 1,
-    "workflows/amend_commit/setup_msg_files.py": 1,
-    "workflows/amend_commit/verify_amend.py": 1,
-    "workflows/amend_commit/verify_proposed_msg.py": 1,
     "workflows/analyze_build_times/verify_report.py": 1,
     "workflows/bug_to_markdown/verify_bug_markdown.py": 2,
+    "workflows/common/git_commit/verifier_cli.py": 1,
     "workflows/compare_perf/prepare_perf_batch.py": 1,
     "workflows/compare_perf/verify_perf_report.py": 1,
     "workflows/compare_perf/verify_perf_run.py": 1,
     "workflows/core/yaml_runner.py": 2,
-    "workflows/create_commit/get_base_commit.py": 1,
-    "workflows/create_commit/setup_msg_files.py": 1,
-    "workflows/create_commit/verify_commit.py": 1,
-    "workflows/create_commit/verify_proposed_msg.py": 1,
     "workflows/hello_world_joke_rating/verify_joke_rating.py": 2,
     "workflows/test_driven_bug_fixer/detect_env.py": 1,
     "workflows/test_driven_bug_fixer/verify_compile.py": 1,
@@ -460,6 +423,30 @@ class ArchitectureRatchetTest(unittest.TestCase):
                 f"{rel} must not depend on higher-level modules {bad_imports}",
             )
 
+    def test_emu_core_library_is_hermetic_and_free_of_lib_imports(self) -> None:
+        emu_core_reports = {
+            rel: rep
+            for rel, rep in self.reports.items()
+            if rel.startswith("src/core/") or rel.startswith("src/clients/")
+        }
+        self.assertGreaterEqual(len(emu_core_reports), 15)
+        forbidden_non_hermetic = {
+            "lib",
+            "commands",
+            "targets",
+            "install",
+            "prebuilts",
+            "workflows",
+            "benchmarks",
+        }
+        for rel, rep in emu_core_reports.items():
+            bad_imports = rep.imported_modules & forbidden_non_hermetic
+            self.assertEqual(
+                bad_imports,
+                set(),
+                f"emu_core file {rel} must not import non-hermetic package(s) {bad_imports}",
+            )
+
     def test_ast_scanner_detects_synthetic_violations_with_unicode(self) -> None:
         synthetic_code = """
 import os
@@ -481,6 +468,264 @@ def bad_helper(label: str = "测试_🚀_é") -> None:
         self.assertEqual(len(rep.unencoded_text_lines), 1)
         self.assertEqual(len(rep.sys_path_lines), 2)
         self.assertEqual(len(rep.exit_lines), 3)
+
+    def test_production_code_is_free_of_mock_probing_and_retired_facades(self) -> None:
+        retired_paths = (
+            "src/lib/agent.py",
+            "src/lib/android_build_client.py",
+            "src/lib/batched_engine.py",
+            "src/lib/buganizer.py",
+            "src/lib/diagnostics.py",
+            "src/lib/patch_verifier.py",
+            "src/lib/perf_runner.py",
+            "src/lib/planner.py",
+            "workflows/amend_commit/extract_change_id.py",
+            "workflows/amend_commit/get_base_commit.py",
+        )
+        for rel in retired_paths:
+            self.assertFalse(
+                (REPO_ROOT / rel).exists(),
+                f"Retired legacy facade/module {rel} must not be reintroduced",
+            )
+
+        forbidden_tokens = (
+            "_mock_name",
+            "assert_called",
+            "resolve_ui_hook",
+            "register_ui_hook",
+            "_resolve_patched_adb_cmd",
+            "_resolve_emulator_executable_fn",
+        )
+        for path in iter_non_test_python_files(REPO_ROOT):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            for token in forbidden_tokens:
+                self.assertNotIn(
+                    token,
+                    text,
+                    f"Production file {rel} must not probe mock/monkeypatch token {token!r}",
+                )
+            if not rel.startswith(("src/core/", "src/clients/")):
+                self.assertNotIn(
+                    "FakeProcessRunner",
+                    text,
+                    f"Production file {rel} must not branch on FakeProcessRunner",
+                )
+                self.assertNotIn(
+                    "_auth_status",
+                    text,
+                    f"Production file {rel} must not probe private fake attribute '_auth_status'",
+                )
+
+    def test_all_cli_subcommands_inherit_from_command_or_command_group(self) -> None:
+        import argparse
+        from commands import (
+            build_times,
+            crash,
+            create,
+            cts,
+            docs,
+            fetch_build,
+            flakiness,
+            gerrit,
+            harness,
+            init_cmd,
+            launch,
+            mcp,
+            mesh,
+            perf,
+            sbom,
+            screencast,
+            source_directory,
+            tidy,
+            update_cmd,
+            update_prebuilt,
+            workflow,
+        )
+        from core.command import COMMAND_INSTANCE_ATTR, Command, bind_command
+        from install import installer
+
+        # 1. Verify zero legacy `set_defaults(func=...)` calls exist in src/
+        legacy_func_bindings: list[str] = []
+        for path in iter_non_test_python_files(REPO_ROOT):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if not rel.startswith("src/"):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "set_defaults"
+                ):
+                    for kw in node.keywords:
+                        if kw.arg == "func":
+                            legacy_func_bindings.append(f"{rel}:L{node.lineno}")
+        self.assertEqual(
+            legacy_func_bindings,
+            [],
+            f"All CLI subparsers in src/ must bind Command/CommandGroup instead of set_defaults(func=...): {legacy_func_bindings}",
+        )
+
+        # 2. Verify 100% of registered subparsers bind Command/CommandGroup instances
+        parser = argparse.ArgumentParser(prog="emu-dev-cli")
+        subparsers = parser.add_subparsers(dest="subcommand")
+        for mod in (
+            build_times,
+            crash,
+            create,
+            cts,
+            docs,
+            flakiness,
+            gerrit,
+            harness,
+            init_cmd,
+            installer,
+            launch,
+            mesh,
+            perf,
+            sbom,
+            screencast,
+            source_directory,
+            tidy,
+            update_cmd,
+            workflow,
+        ):
+            mod.register_parser(subparsers)
+        fetch_build.register_parser(subparsers, "linux-x86_64")
+        update_prebuilt.register_parser(subparsers, "linux-x86_64")
+        bind_command(subparsers, mcp.McpCommand())
+
+        self.assertGreaterEqual(len(subparsers.choices), 22)
+        for name, subparser in sorted(subparsers.choices.items()):
+            cmd_inst = subparser.get_default(COMMAND_INSTANCE_ATTR)
+            self.assertIsInstance(
+                cmd_inst,
+                Command,
+                f"Top-level subcommand '{name}' must bind a Command/CommandGroup instance",
+            )
+            self.assertIsNone(
+                subparser.get_default("func"),
+                f"Top-level subcommand '{name}' must not set legacy 'func' default",
+            )
+
+    def test_phase14_gerrit_ui_composition_and_workflow_state_store_invariants(
+        self,
+    ) -> None:
+        from commands.gerrit.services import (
+            DiffService,
+            GerritWorkspaceContext,
+            InlineQaService,
+            ReviewQueueService,
+            VoteSubmitService,
+        )
+        from commands.gerrit.ui_server import GerritUIService
+        from core.web.handler import JsonRequestHandler
+        from workflows.core.state_store import WorkflowStateStore
+        from workflows.core.yaml_runner import WorkflowRegistry
+
+        # 1. GerritUIService uses pure composition instead of 4-way MRO mixin inheritance
+        self.assertEqual(GerritUIService.__bases__, (object,))
+        self.assertIsNotNone(GerritWorkspaceContext)
+        self.assertIsNotNone(DiffService)
+        self.assertIsNotNone(ReviewQueueService)
+        self.assertIsNotNone(VoteSubmitService)
+        self.assertIsNotNone(InlineQaService)
+
+        # 2. WorkflowStateStore and WorkflowRegistry exist and are wired
+        self.assertIsNotNone(WorkflowStateStore)
+        self.assertIsNotNone(WorkflowRegistry)
+
+        # 3. workflows/ui/server.py and workflows/core/yaml_runner.py do not swap sys.stdout or os.environ["EMU_DEV_CLI_WORKFLOW_STATE_DIR"]
+        ui_server_src = (REPO_ROOT / "workflows" / "ui" / "server.py").read_text(
+            encoding="utf-8"
+        )
+        yaml_runner_src = (
+            REPO_ROOT / "workflows" / "core" / "yaml_runner.py"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("sys.stdout =", ui_server_src)
+        self.assertNotIn(
+            'os.environ["EMU_DEV_CLI_WORKFLOW_STATE_DIR"] =', ui_server_src
+        )
+        self.assertNotIn(
+            'os.environ["EMU_DEV_CLI_WORKFLOW_STATE_DIR"] =', yaml_runner_src
+        )
+        self.assertNotIn('os.environ["PYTHONPATH"] =', yaml_runner_src)
+
+        # 4. Harness sidecar server subclasses core.web.JsonRequestHandler
+        harness_sidecar_src = (
+            REPO_ROOT
+            / "harness"
+            / "plugin"
+            / "sidecars"
+            / "aemu_harness_ui"
+            / "server.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "class HarnessSidecarHandler(JsonRequestHandler):",
+            harness_sidecar_src,
+        )
+        self.assertIsNotNone(JsonRequestHandler)
+
+    def test_phase15_dry_verifiers_git_service_poller_parameter_objects_and_testlib(
+        self,
+    ) -> None:
+        from clients.git_service import FakeGitService, GitService, ProdGitService
+        from commands.crash.list_crashes import CrashQuery
+        from commands.crash.utils import CrashMetadata
+        from commands.gerrit.services.vote_submit_service import ReviewBatchConfig
+        from core.poller import PollOutcome, poll_until
+        from lib.tidy_engine import RefactoringConfig
+        from testlib import TempGitRepo, WorkflowTestCase, make_fake_change
+        from workflows.common.git_commit.verifier_cli import (
+            ChangeIdPresentCheckStrategy,
+            CleanTreeCheckStrategy,
+            FooterValidCheckStrategy,
+            STRATEGY_REGISTRY,
+            run_check_strategies,
+        )
+
+        # 1. Unified verifier runner & strategies
+        self.assertEqual(
+            set(STRATEGY_REGISTRY),
+            {"clean_tree", "change_id_present", "footer_valid"},
+        )
+        self.assertIsNotNone(CleanTreeCheckStrategy)
+        self.assertIsNotNone(ChangeIdPresentCheckStrategy)
+        self.assertIsNotNone(FooterValidCheckStrategy)
+        self.assertIsNotNone(run_check_strategies)
+
+        # 2. GitService & FakeGitService
+        self.assertIsNotNone(GitService)
+        self.assertIsNotNone(ProdGitService)
+        self.assertIsNotNone(FakeGitService)
+
+        # 3. Shared poller
+        self.assertIsNotNone(PollOutcome)
+        self.assertIsNotNone(poll_until)
+
+        # 4. Parameter Objects
+        self.assertIsNotNone(CrashQuery)
+        self.assertIsNotNone(CrashMetadata)
+        self.assertIsNotNone(ReviewBatchConfig)
+        self.assertIsNotNone(RefactoringConfig)
+
+        # 5. Consolidated testlib & retired duplicate review workflow tests
+        self.assertIsNotNone(WorkflowTestCase)
+        self.assertIsNotNone(TempGitRepo)
+        self.assertIsNotNone(make_fake_change)
+        self.assertTrue((REPO_ROOT / "tests" / "review_workflows_test.py").is_file())
+        for retired_test in (
+            "tests/review_constants_workflow_test.py",
+            "tests/review_control_flow_workflow_test.py",
+            "tests/review_duplication_workflow_test.py",
+            "tests/review_modularity_workflow_test.py",
+            "tests/review_unicode_workflow_test.py",
+        ):
+            self.assertFalse(
+                (REPO_ROOT / retired_test).exists(),
+                f"Consolidated test file {retired_test} must not be reintroduced",
+            )
 
 
 if __name__ == "__main__":

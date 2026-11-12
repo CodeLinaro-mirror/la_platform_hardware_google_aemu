@@ -71,7 +71,8 @@ class EmuDevCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             bazel_dir = os.path.join(tmp_dir, "prebuilts", "bazel", p_dir)
             os.makedirs(bazel_dir, exist_ok=True)
-            mock_bazel = os.path.join(bazel_dir, "bazel")
+            bazel_name = "bazel.exe" if system == "windows" else "bazel"
+            mock_bazel = os.path.join(bazel_dir, bazel_name)
             with open(mock_bazel, "w") as f:
                 f.write("#!/bin/sh\necho 1\n")
             os.chmod(mock_bazel, 0o755)
@@ -172,11 +173,12 @@ Crashing Thread:
             )  # Mismatch: expected file
 
             # 2. Insecure directory (mode 0o777)
-            os.chmod(tmp_dir, 0o777)
-            self.assertFalse(is_path_secure_user_owned(tmp_dir, is_dir=True))
+            if os.name != "nt":
+                os.chmod(tmp_dir, 0o777)
+                self.assertFalse(is_path_secure_user_owned(tmp_dir, is_dir=True))
 
-            # Restore dir permissions for cleanup
-            os.chmod(tmp_dir, 0o700)
+                # Restore dir permissions for cleanup
+                os.chmod(tmp_dir, 0o700)
 
             # 3. Secure file (mode 0o700)
             test_file = os.path.join(tmp_dir, "test.sh")
@@ -189,8 +191,9 @@ Crashing Thread:
             )  # Mismatch: expected dir
 
             # 4. Insecure file (group & other writable 0o777)
-            os.chmod(test_file, 0o777)
-            self.assertFalse(is_path_secure_user_owned(test_file, is_dir=False))
+            if os.name != "nt":
+                os.chmod(test_file, 0o777)
+                self.assertFalse(is_path_secure_user_owned(test_file, is_dir=False))
 
             # 5. Symlink check
             symlink_path = os.path.join(tmp_dir, "test_symlink.sh")
@@ -223,6 +226,9 @@ Crashing Thread:
             with patch(
                 "commands.update_cmd.get_source_directory", return_value=tmp_dir
             ), patch(
+                "commands.update_cmd.get_release_package_directory",
+                return_value=os.path.join(tmp_dir, "release"),
+            ), patch(
                 "commands.update_cmd.find_bazel_cmd", return_value="bazel"
             ), patch(
                 "commands.update_cmd.subprocess.run",
@@ -237,10 +243,9 @@ Crashing Thread:
                 "commands.update_cmd.ensure_codesearch_urls_config"
             ), patch(
                 "sys.stdout", buf
-            ), self.assertRaises(
-                SystemExit
             ):
-                run_update_cmd(argparse.Namespace(json=True, verbose=True, path=fake_bin))
+                res = run_update_cmd(argparse.Namespace(json=True, verbose=True, path=fake_bin))
+            self.assertEqual(res.exit_code, 0)
             parsed = json.loads(buf.getvalue())
             self.assertEqual(parsed["status"], "success")
             self.assertEqual(parsed["action"], "update")
@@ -251,8 +256,9 @@ Crashing Thread:
         buf = StringIO()
         with patch("commands.docs.discover_wiki_documents", return_value=[]), patch(
             "sys.stdout", buf
-        ), self.assertRaises(SystemExit):
-            run_docs_index(argparse.Namespace(json=True, category="all"))
+        ):
+            res = run_docs_index(argparse.Namespace(json=True, category="all"))
+        self.assertEqual(res.exit_code, 0)
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["status"], "success")
         self.assertEqual(parsed["action"], "docs index")
@@ -267,10 +273,11 @@ Crashing Thread:
             buf = StringIO()
             with patch(
                 "commands.tidy.add_cmd.get_source_directory", return_value=tmp_dir
-            ), patch("sys.stdout", buf), self.assertRaises(SystemExit):
-                handle_tidy_add(
+            ), patch("sys.stdout", buf):
+                res = handle_tidy_add(
                     argparse.Namespace(path=build_file, targets=None, json=True)
                 )
+            self.assertEqual(res.exit_code, 0)
             parsed = json.loads(buf.getvalue())
             self.assertEqual(parsed["status"], "success")
             self.assertEqual(parsed["action"], "tidy add")

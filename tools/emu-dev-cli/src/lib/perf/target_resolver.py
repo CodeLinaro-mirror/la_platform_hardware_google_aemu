@@ -21,7 +21,6 @@ import os
 import platform
 import re
 import shutil
-import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -37,15 +36,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_STABLE_VERSION = "37.2.12"
 DEFAULT_STABLE_BUILD_ID = "16428233"
 ANDROID_REPO_XML_URL = "https://dl.google.com/android/repository/repository2-3.xml"
-
-
-def _resolve_emulator_executable_fn():
-    perf_runner_mod = sys.modules.get("lib.perf_runner")
-    if perf_runner_mod is not None:
-        patched = getattr(perf_runner_mod, "resolve_emulator_executable", None)
-        if patched is not None:
-            return patched
-    return resolve_emulator_executable
 
 
 def _read_pkg_revision(prop_path: str) -> Optional[str]:
@@ -128,8 +118,7 @@ def _build_emulator_dir_target(
     default_engine: Optional[str] = None,
 ) -> ResolvedPerfTarget:
     """Constructs a `ResolvedPerfTarget` for an emulator directory."""
-    resolve_fn = _resolve_emulator_executable_fn()
-    emu_bin, base_dir = resolve_fn(target_dir)
+    emu_bin, base_dir = resolve_emulator_executable(target_dir)
     meta = inspect_emulator_dir_metadata(base_dir)
     engine = meta.get("engine") or default_engine
     build_id = build_id_override or meta.get("build_id")
@@ -156,22 +145,25 @@ def _build_emulator_dir_target(
 
 
 def _try_resolve_json_target(spec: str) -> Optional[ResolvedPerfTarget]:
-    if ".json" not in spec or (not os.path.isfile(spec) and ":" not in spec):
+    if ".json" not in spec:
         return None
-    base_path = spec.split(":", 1)[0]
-    if not os.path.isfile(base_path):
-        return None
-    lbl = (
-        spec.split(":", 1)[1]
-        if ":" in spec
-        else os.path.splitext(os.path.basename(base_path))[0]
-    )
-    return ResolvedPerfTarget(
-        spec=spec,
-        kind="json",
-        label=lbl,
-        json_path=spec,
-    )
+    if os.path.isfile(spec):
+        return ResolvedPerfTarget(
+            spec=spec,
+            kind="json",
+            label=os.path.splitext(os.path.basename(spec))[0],
+            json_path=spec,
+        )
+    if ":" in spec:
+        base_path, lbl = spec.rsplit(":", 1)
+        if os.path.isfile(base_path):
+            return ResolvedPerfTarget(
+                spec=spec,
+                kind="json",
+                label=lbl,
+                json_path=spec,
+            )
+    return None
 
 
 def _find_workspace_root() -> Optional[str]:
@@ -181,7 +173,10 @@ def _find_workspace_root() -> Optional[str]:
             os.path.join(cur, "hardware", "google", "aemu")
         ):
             return cur
-        cur = os.path.dirname(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
     try:
         from commands.source_directory import get_source_directory
 
@@ -191,7 +186,7 @@ def _find_workspace_root() -> Optional[str]:
 
 
 def _find_built_release_zip(ws_root: str, require_opt: bool = True) -> Optional[str]:
-    candidates = (
+    candidates = [
         os.path.join(
             ws_root,
             "bazel-bin",
@@ -201,6 +196,20 @@ def _find_built_release_zip(ws_root: str, require_opt: bool = True) -> Optional[
             "release.zip",
         ),
         os.path.join(ws_root, "bazel-bin", "emulator-repo-release.zip"),
+    ]
+    candidates.extend(
+        glob.glob(
+            os.path.join(
+                ws_root,
+                "bazel-out",
+                "*-opt*",
+                "bin",
+                "external",
+                "goldfish+",
+                "emulator",
+                "release.zip",
+            )
+        )
     )
     for cand in candidates:
         if not os.path.isfile(cand):
@@ -234,8 +243,7 @@ def _resolve_tree_or_local_target(
 ) -> ResolvedPerfTarget:
     if spec.lower() == "local":
         try:
-            resolve_fn = _resolve_emulator_executable_fn()
-            emu_bin, base_dir = resolve_fn(None)
+            emu_bin, base_dir = resolve_emulator_executable(None)
             meta = inspect_emulator_dir_metadata(base_dir)
             return ResolvedPerfTarget(
                 spec=spec,
@@ -399,7 +407,7 @@ def _restore_extracted_executable_permissions(emu_subdir: str) -> None:
 def _get_perf_cache_dir() -> str:
     """Returns the user-specific cache directory (`~/.cache/emu-dev-cli/perf`) with 0700 permissions."""
     cache_dir = os.path.expanduser("~/.cache/emu-dev-cli/perf")
-    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    os.makedirs(cache_dir, mode=(0o777 if os.name == "nt" else 0o700), exist_ok=True)
     return cache_dir
 
 
@@ -416,7 +424,9 @@ def _resolve_stable_target(
     extracted_dir = os.path.join(dest_root, "extracted")
     emu_subdir = os.path.join(extracted_dir, "emulator")
     if not os.path.isdir(emu_subdir):
-        os.makedirs(extracted_dir, mode=0o700, exist_ok=True)
+        os.makedirs(
+            extracted_dir, mode=(0o777 if os.name == "nt" else 0o700), exist_ok=True
+        )
         zip_path = os.path.join(dest_root, zip_name)
         if not os.path.isfile(zip_path):
             dl_url = f"https://dl.google.com/android/repository/{zip_name}"
@@ -433,8 +443,7 @@ def _resolve_stable_target(
         if platform.system().lower() == "darwin":
             runner.run(["xattr", "-cr", emu_subdir], check=False)
 
-    resolve_fn = _resolve_emulator_executable_fn()
-    emu_bin, base_dir = resolve_fn(emu_subdir)
+    emu_bin, base_dir = resolve_emulator_executable(emu_subdir)
     meta = inspect_emulator_dir_metadata(base_dir)
     return ResolvedPerfTarget(
         spec=spec,
@@ -520,7 +529,7 @@ def _resolve_ab_build_target(
         json=True,
     )
     logger.info("Fetching emulator build '%s' from go/ab...", spec)
-    emu_target.run_emulator_fetch(fetch_args)
+    emu_target.run_emulator_fetch(fetch_args, render_output=False)
 
     if build_id:
         search_dirs = [
@@ -538,8 +547,7 @@ def _resolve_ab_build_target(
 
     for cand in search_dirs:
         if os.path.isdir(cand):
-            resolve_fn = _resolve_emulator_executable_fn()
-            emu_bin, base_dir = resolve_fn(cand)
+            emu_bin, base_dir = resolve_emulator_executable(cand)
             meta = inspect_emulator_dir_metadata(base_dir)
             resolved_bid = build_id or meta.get("build_id") or spec
             eng_suffix = f" ({meta['engine']})" if meta.get("engine") else ""

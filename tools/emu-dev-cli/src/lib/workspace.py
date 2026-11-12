@@ -49,6 +49,18 @@ from lib.bazel import BazelRunner
 
 logger = logging.getLogger(__name__)
 
+# Workspace-relative checkout directories of each Bazel repository alias, in lookup
+# order. qemu-next lives in third_party/qemu (emu-main-next) and QEMU2 in
+# external/qemu (emu-main-dev).
+BAZEL_REPO_DIRS: dict[str, tuple[str, ...]] = {
+    "@goldfish//": ("hardware/generic/goldfish",),
+    "@aemu//": ("hardware/google/aemu",),
+    "@gfxstream//": ("hardware/google/gfxstream",),
+    "@goldfish_build//": ("build/bazel",),
+    "@qemu//": ("third_party/qemu", "external/qemu"),
+    "@goldfish_test//": ("third_party/adt-infra",),
+}
+
 
 class WorkspacePathResolver:
     """Unified locator for workspace repositories, components, and tools."""
@@ -151,12 +163,7 @@ class WorkspacePathResolver:
             r"^@@?([a-zA-Z0-9_\-]+)\+?//", r"@\1//", target_label.strip()
         )
         repo_prefix_map = {
-            "@goldfish//": "hardware/generic/goldfish",
-            "@aemu//": "hardware/google/aemu",
-            "@gfxstream//": "hardware/google/gfxstream",
-            "@goldfish_build//": "build/bazel",
-            "@qemu//": "third_party/qemu",
-            "@goldfish_test//": "third_party/adt-infra",
+            prefix: repo_dirs[0] for prefix, repo_dirs in BAZEL_REPO_DIRS.items()
         }
         preferred_repo_dir: Optional[str] = None
         for prefix, repo_dir in repo_prefix_map.items():
@@ -311,14 +318,23 @@ class WorkspacePathResolver:
                             if is_windows or os.access(match, os.X_OK):
                                 return match
 
-        # 4. Check pre-installed binary in ~/.android/emu-dev-cli/lib/bin/
-        installed_bin = (
-            Path.home() / ".android" / "emu-dev-cli" / "lib" / "bin" / exe_name
-        )
-        if installed_bin.is_file() and (
-            is_windows or os.access(installed_bin, os.X_OK)
-        ):
-            return installed_bin
+        # 4. Check pre-installed binary in release lib/bin/ (or ~/.android/emu-dev-cli/lib/bin/)
+        installed_candidates = [
+            Path.home() / ".android" / "emu-dev-cli" / "lib" / "bin" / exe_name,
+        ]
+        if is_windows:
+            local_appdata = os.environ.get(
+                "LOCALAPPDATA", str(Path.home() / "AppData" / "Local")
+            )
+            installed_candidates.insert(
+                0,
+                Path(local_appdata) / "Google" / "EmuDevCLI" / "lib" / "bin" / exe_name,
+            )
+        for installed_bin in installed_candidates:
+            if installed_bin.is_file() and (
+                is_windows or os.access(installed_bin, os.X_OK)
+            ):
+                return installed_bin
 
         # 5. Check system PATH
         on_path = shutil.which(binary_name)

@@ -39,6 +39,20 @@ for _dir in _path_dirs:
     if os.path.exists(_dir):
         sys.path.insert(0, _dir)
 
+_fallback_lib_dirs = [
+    os.path.join(os.path.expanduser("~"), ".android", "emu-dev-cli", "lib"),
+]
+if sys.platform.startswith("win"):
+    _local_appdata = os.environ.get(
+        "LOCALAPPDATA", os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    )
+    _fallback_lib_dirs.insert(
+        0, os.path.join(_local_appdata, "Google", "EmuDevCLI", "lib")
+    )
+for _fb_dir in _fallback_lib_dirs:
+    if os.path.isdir(_fb_dir) and _fb_dir not in sys.path:
+        sys.path.append(_fb_dir)
+
 from commands import (
     build_times,
     crash,
@@ -51,6 +65,7 @@ from commands import (
     harness,
     init_cmd,
     launch,
+    mcp,
     mesh,
     perf,
     sbom,
@@ -61,7 +76,7 @@ from commands import (
     update_prebuilt,
     workflow,
 )
-from core.command import COMMAND_INSTANCE_ATTR
+from core.command import COMMAND_INSTANCE_ATTR, bind_command
 from core.context import detect_host_platform
 from core.dispatcher import CliDispatcher
 from install import installer
@@ -96,8 +111,8 @@ def _handle_version_flag(args) -> None:
             payload["commit_short"] = UNKNOWN_COMMIT
             payload["summary"] = "No installed version record found"
         print_result(payload, json_mode=True)
-
-    print(format_version_display(installed))
+    else:
+        print(format_version_display(installed))
     sys.exit(0)
 
 
@@ -144,6 +159,7 @@ def main():
     init_cmd.register_parser(subparsers)
     installer.register_parser(subparsers)
     launch.register_parser(subparsers)
+    bind_command(subparsers, mcp.McpCommand())
     mesh.register_parser(subparsers)
     perf.register_parser(subparsers)
     sbom.register_parser(subparsers)
@@ -164,9 +180,7 @@ def main():
     if getattr(args, "version", False):
         _handle_version_flag(args)
 
-    if not args.subcommand or (
-        not hasattr(args, "func") and not hasattr(args, COMMAND_INSTANCE_ATTR)
-    ):
+    if not args.subcommand or not hasattr(args, COMMAND_INSTANCE_ATTR):
         parser.print_help()
         sys.exit(1)
 
