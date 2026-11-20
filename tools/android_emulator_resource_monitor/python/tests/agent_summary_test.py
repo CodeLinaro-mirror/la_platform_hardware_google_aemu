@@ -1,4 +1,4 @@
-"""Unit tests for Python AgentSummary / AgentErrorReport JSON schema and single-tick fast path."""
+"""Unit tests for Python AgentSummary and AgentErrorReport JSON output."""
 
 import concurrent.futures
 import dataclasses
@@ -269,18 +269,17 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
             duration=None,
             output_plan=erm.OutputWritePlan.from_args(args),
         )
+        qemu_sample = {'emulator-5554': ('20.0%', '1024.0 MB (10 thr, 5 cs)')}
         host_ticks = [
             (
-                '10.0%', {'emulator-5554': ('20.0%', '1024.0 MB (10 thr, 5 cs)')},
-                '0.0%', '30.0%', '0.0%', 0, 0, [], '0.0MB',
-                {'emulator-5554': 101}, '0.0%', '0.0%', {}, 'N/A', '0.0MB/s',
-                0.0, 0.0, 'N/A', {'emulator-5554': 'Pixel_8'},
+                '10.0%', qemu_sample, '0.0%', '30.0%', '0.0%', 0, 0, [],
+                '0.0MB', {'emulator-5554': 101}, '0.0%', '0.0%', {}, 'N/A',
+                '0.0MB/s', 0.0, 0.0, 'N/A', {'emulator-5554': 'Pixel_8'},
             ),
             (
-                '10.0%', {'emulator-5554': ('20.0%', '1024.0 MB (10 thr, 5 cs)')},
-                '0.0%', '30.0%', '0.0%', 0, 0, [], '0.0MB',
-                {'emulator-5554': 202}, '0.0%', '0.0%', {}, 'N/A', '0.0MB/s',
-                0.0, 0.0, 'N/A', {'emulator-5554': 'Pixel_8'},
+                '10.0%', qemu_sample, '0.0%', '30.0%', '0.0%', 0, 0, [],
+                '0.0MB', {'emulator-5554': 202}, '0.0%', '0.0%', {}, 'N/A',
+                '0.0MB/s', 0.0, 0.0, 'N/A', {'emulator-5554': 'Pixel_8'},
             ),
         ]
         clock = [100.0]
@@ -305,7 +304,8 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
                 patch('emulator_resource_monitor.get_guest_stats',
                       return_value=erm._GuestStatsTuple(
                           ('Pixel 8', False, '10.0%', '10.0%',
-                           '30.0% (1.0GB/4.0GB, 0 errs, 10% (1G used/9G avail) data)',
+                           '30.0% (1.0GB/4.0GB, 0 errs, '
+                           '10% (1G used/9G avail) data)',
                            '0.0 MB'),
                           shell_failed=False)), \
                 patch('time.monotonic', side_effect=lambda: clock[0]), \
@@ -555,8 +555,10 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
         _, v = _build_fixture_json(summary, save_out)
         self.assertEqual(sorted(v.keys()),
                          sorted(contract['summary_required_top_level_keys']))
-        self.assertEqual(sorted(v['meta'].keys()), sorted(contract['meta_keys']))
-        self.assertEqual(sorted(v['host'].keys()), sorted(contract['host_keys']))
+        self.assertEqual(sorted(v['meta'].keys()),
+                         sorted(contract['meta_keys']))
+        self.assertEqual(sorted(v['host'].keys()),
+                         sorted(contract['host_keys']))
         self.assertEqual(sorted(v['host']['cpu_pct'].keys()),
                          sorted(contract['metric_summary_keys']))
         emu0 = v['emulators'][0]
@@ -643,8 +645,10 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
         self.assertTrue(contract['rounding_rules']['normalize_neg_zero'])
         self.assertFalse(contract['rounding_rules']['allow_nan_or_inf'])
         decimals = int(contract['rounding_rules']['decimals'])
-        self.assertIsNone(erm._round_half_away_from_zero(float('nan'), decimals))
-        self.assertIsNone(erm._round_half_away_from_zero(float('inf'), decimals))
+        self.assertIsNone(
+            erm._round_half_away_from_zero(float('nan'), decimals))
+        self.assertIsNone(
+            erm._round_half_away_from_zero(float('inf'), decimals))
         self.assertIsNone(
             erm._round_half_away_from_zero(float('-inf'), decimals))
         with self.assertRaises(ValueError):
@@ -724,7 +728,8 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
                     patch('emulator_resource_monitor.get_guest_stats',
                           return_value=(_guest_model('Pixel 8'), False,
                                         '20.0%', '10.0%',
-                                        '40.0% (1.0GB/4.0GB, 0 errs, 15% (1G used/6G avail) data)',
+                                        '40.0% (1.0GB/4.0GB, 0 errs, '
+                                        '15% (1G used/6G avail) data)',
                                         '0.0 MB')), \
                     patch('emulator_resource_monitor.discover_adb_path',
                           return_value='/usr/bin/adb'), \
@@ -976,7 +981,8 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
                 patch('emulator_resource_monitor.get_guest_stats',
                       return_value=(_guest_model('Pixel 8'), False, '10.0%',
                                     '10.0%',
-                                    '30.0% (1.0GB/4.0GB, 0 errs, 10% (1G used/9G avail) data)',
+                                    '30.0% (1.0GB/4.0GB, 0 errs, '
+                                    '10% (1G used/9G avail) data)',
                                     '0.0 MB')), \
                 patch('emulator_resource_monitor.discover_adb_path',
                       return_value='/usr/bin/adb'), \
@@ -1058,8 +1064,10 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
                           return_value=_sample_host_tuple()), \
                     patch('emulator_resource_monitor.get_devices',
                           return_value={}), \
-                    patch('emulator_resource_monitor._MonitorSession._apply_trends_and_render',
-                          side_effect=RuntimeError('mid-loop boom')), \
+                    patch.object(
+                        erm._MonitorSession,
+                        '_apply_trends_and_render',
+                        side_effect=RuntimeError('mid-loop boom')), \
                     patch('emulator_resource_monitor.discover_adb_path',
                           return_value='/usr/bin/adb'), \
                     patch('sys.stdout', out_buf), \
@@ -1135,7 +1143,9 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
                       return_value={}), \
                 patch('emulator_resource_monitor.discover_adb_path',
                       return_value='/usr/bin/adb'), \
-                patch('emulator_resource_monitor._terminate_active_child_procs') as mock_term, \
+                patch(
+                    'emulator_resource_monitor._terminate_active_child_procs'
+                ) as mock_term, \
                 patch('sys.stdout', broken), \
                 patch('sys.stderr', err_buf), \
                 patch('os._exit', side_effect=codes.append):

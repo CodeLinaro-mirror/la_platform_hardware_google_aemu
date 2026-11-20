@@ -1823,7 +1823,7 @@ class TestSummaryOptionalPlotilleAndUtf8Paths(
             summary['extra_series'][1]['qemu_threads_NewAvd_emulator-5554'],
             20.0)
 
-        # Ring-buffer eviction: no unmigrated entries remain on bare key -> purge orphans.
+        # Ring-buffer eviction: no unmigrated bare-key entries -> purge orphans.
         evicted = {
             'iterations': 5,
             'emulators': {
@@ -1853,7 +1853,7 @@ class TestSummaryOptionalPlotilleAndUtf8Paths(
         self.assertEqual(
             evicted['guest_timeout_ticks']['FreshAvd_emulator-5554'], 1)
 
-    def test_zero_iteration_interrupt_refreshes_netsim_snapshot_and_boot_latches(
+    def test_zero_iter_interrupt_refreshes_netsim_snapshot_and_boot_latches(
             self):
         import emulator_resource_monitor as erm
         args = erm.parse_cli_args([
@@ -1868,7 +1868,8 @@ class TestSummaryOptionalPlotilleAndUtf8Paths(
         )
         with patch('emulator_resource_monitor.get_host_stats',
                    side_effect=KeyboardInterrupt), \
-                patch('emulator_resource_monitor.get_devices', return_value={}), \
+                patch('emulator_resource_monitor.get_devices',
+                      return_value={}), \
                 patch('sys.stdout', io.StringIO()):
             # Simulate immediate KeyboardInterrupt before any tick completes.
             with patch('concurrent.futures.wait',
@@ -1976,15 +1977,15 @@ class TestSummaryOptionalPlotilleAndUtf8Paths(
                            side_effect=['', top_out]):
                     res = erm.get_guest_stats(
                         'emulator-5554',
-                        'Pixel 8 | Android 14 (API 34) | Build: UP1A | Res: 1080x2400',
+                        'Pixel 8 | Android 14 (API 34) | Build: UP1A | '
+                        'Res: 1080x2400',
                         False,
                         'device',
                     )
                 self.assertIsInstance(res, erm._GuestStatsTuple)
                 self.assertTrue(
                     res.shell_failed,
-                    f'fallback top branch {label} must preserve shell_failed=True'
-                )
+                    f'fallback top {label} must preserve shell_failed=True')
 
 
 if __name__ == '__main__':
