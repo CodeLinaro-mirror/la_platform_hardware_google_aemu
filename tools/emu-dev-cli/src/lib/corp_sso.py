@@ -59,6 +59,8 @@ DEFAULT_USER_AGENT = "emu-dev-cli-screencast/1.0"
 
 CORP_NO_PROXY_DOMAINS: tuple[str, ...] = (
     "screencast.googleplex.com",
+    "screenshot.googleplex.com",
+    "api-dot-screenshot.googleplex.com",
     "googleplex.com",
     ".googleplex.com",
     "corp.google.com",
@@ -105,6 +107,66 @@ POSIX_SOECKS_CANDIDATES: tuple[str, ...] = (
 SKIP_RAW_HTTP_HEADER_KEYS: frozenset[str] = frozenset(
     {"content-length", "connection", "host", "user-agent", "cookie"}
 )
+
+XSRF_COOKIE_NAMES: frozenset[str] = frozenset(
+    {"xsrf-token", "xsrftoken", "csrf-token", "csrftoken"}
+)
+
+SSO_INTERCEPT_MARKERS: tuple[str, ...] = (
+    "sso-authentication-errors",
+    "login.corp.google.com",
+    "Single Sign On",
+    "/_ah/conflogin",
+    "accounts.google.com",
+)
+
+XSSI_PREFIX = ")]}'"
+DEFAULT_MAX_ERROR_SNIPPET_CHARS = 200
+
+
+def is_sso_intercept(raw_text: str) -> bool:
+    """Returns True if `raw_text` looks like a corporate SSO HTML login redirect."""
+    return bool(raw_text) and any(
+        marker in raw_text for marker in SSO_INTERCEPT_MARKERS
+    )
+
+
+def parse_corp_json_object(raw_text: str) -> dict[str, Any] | None:
+    """Strips optional XSSI prefix and parses a non-SSO-intercepted JSON dict."""
+    if not raw_text or is_sso_intercept(raw_text):
+        return None
+    cleaned = raw_text.lstrip()
+    if cleaned.startswith(XSSI_PREFIX):
+        cleaned = cleaned[len(XSSI_PREFIX) :].lstrip()
+    try:
+        parsed = json.loads(cleaned)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def apply_xsrf_headers(headers: dict[str, str], cookies: dict[str, str]) -> None:
+    """Populates `X-XSRF-Token` and `X-CSRFToken` from `cookies` when present."""
+    for name, val in cookies.items():
+        if name.lower() in XSRF_COOKIE_NAMES and val:
+            headers["X-XSRF-Token"] = val
+            headers["X-CSRFToken"] = val
+            break
+
+
+def summarize_gosso_failures(
+    gosso_runs: list[subprocess.CompletedProcess[str]],
+    max_chars: int = DEFAULT_MAX_ERROR_SNIPPET_CHARS,
+) -> str:
+    """Formats the most recent non-zero or stderr-emitting `gosso` run for errors."""
+    for res in reversed(gosso_runs):
+        snippet = redact_sensitive_text(
+            (res.stderr or res.stdout or "").strip()[:max_chars]
+        )
+        if res.returncode != 0 or snippet:
+            detail = f": {snippet}" if snippet else ""
+            return f"exit {res.returncode}{detail}"
+    return "cookie jar remained empty"
 
 
 def redact_sensitive_text(text: str) -> str:
@@ -167,9 +229,10 @@ def _is_usable_binary(path: str | None) -> bool:
 
 def find_gosso_binary() -> str | None:
     """Locates the `gosso` CLI binary across gLinux, gMac, and gWindows."""
-    override = os.environ.get("SCREENCAST_GOSSO_BIN", "").strip()
-    if _is_usable_binary(override):
-        return override
+    for env_key in ("CORP_SSO_GOSSO_BIN", "SNIPIT_GOSSO_BIN", "SCREENCAST_GOSSO_BIN"):
+        override = os.environ.get(env_key, "").strip()
+        if _is_usable_binary(override):
+            return override
 
     for binary_name in ("gosso", "gosso.exe"):
         found = shutil.which(binary_name)
@@ -779,3 +842,49 @@ def inspect_transports() -> dict[str, Any]:
         "sso_client_bin": sso_client_bin,
         "transports": available_transports,
     }
+
+
+def build_media_dry_run_payload(
+    *,
+    action: str,
+    abs_path: str,
+    mime_type: str,
+    size_bytes: int,
+    resolved_title: str,
+    diag: dict[str, Any],
+    auth_hint: str,
+    json_mode: bool,
+    extra_fields: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Builds `(payload, is_error)` for `--dry-run` media upload commands."""
+    has_gosso = bool(diag.get("gosso_bin"))
+    basename = os.path.basename(abs_path)
+    summary = (
+        f"Validated {basename} ({mime_type}, {size_bytes} bytes); "
+        f"ready to upload via {', '.join(diag['transports'])}"
+        if has_gosso
+        else f"Validated {basename}, but `gosso` was not found. {auth_hint}"
+    )
+    payload: dict[str, Any] = {
+        "status": "success" if has_gosso else "error",
+        "action": action,
+        "dry_run": True,
+        "summary": summary,
+        "title": resolved_title,
+    }
+    if extra_fields:
+        payload.update(extra_fields)
+    payload.update(
+        {
+            "source_file": abs_path,
+            "mime_type": mime_type,
+            "size_bytes": size_bytes,
+            "platform": diag["platform"],
+            "gosso_bin": diag["gosso_bin"] or "missing",
+            "available_transports": (
+                diag["transports"] if json_mode else ", ".join(diag["transports"])
+            ),
+            "exit_code": 0 if has_gosso else 1,
+        }
+    )
+    return payload, not has_gosso

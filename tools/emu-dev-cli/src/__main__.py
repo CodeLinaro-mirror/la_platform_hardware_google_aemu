@@ -79,6 +79,7 @@ from commands import (
     perf,
     sbom,
     screencast,
+    snipit,
     source_directory,
     stability,
     tidy,
@@ -174,6 +175,7 @@ def main():
     perf.register_parser(subparsers)
     sbom.register_parser(subparsers)
     screencast.register_parser(subparsers)
+    snipit.register_parser(subparsers)
     source_directory.register_parser(subparsers)
     stability.register_parser(subparsers)
     tidy.register_parser(subparsers)
