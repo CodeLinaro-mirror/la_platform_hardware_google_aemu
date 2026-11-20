@@ -26,7 +26,7 @@ import ast
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
@@ -36,12 +36,13 @@ from commands.harness.constants import (
     RAW_CC_BINARY_BLOCK_PATTERN,
     RAW_FSTREAM_PATTERN,
 )
-from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
-from workflows.common.git_commit.commit_verifier import (
-    SEMANTIC_SUBJECT_PATTERN,
-    extract_all_change_ids,
-    validate_commit_message,
+from lib.commit_dialects import (
+    DialectSpec,
+    audit_commit_message,
+    non_imperative_lead_word as non_imperative_lead_word,
+    resolve_commit_dialect,
 )
+from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 COMMIT_MSG_PATH = "/COMMIT_MSG"
 MIN_SPECIFIC_MESSAGE_WORDS = 4
@@ -138,6 +139,8 @@ class PreUploadTarget:
     commit_message: str | None
     files: tuple[ChangedFile, ...]
     is_goldfish: bool
+    repo_root: Path | None = None
+    dialect_spec: DialectSpec | None = None
 
     @property
     def subject(self) -> str:
@@ -168,35 +171,11 @@ def _snippet(text: str) -> str:
     return collapsed
 
 
-# Words that end like past tense, gerunds, or third person but are imperative verbs.
-_IMPERATIVE_EXCEPTIONS = frozenset({
-    "alias", "bias", "bleed", "breed", "bring", "embed", "exceed", "feed", "need",
-    "ping", "proceed", "seed", "shed", "speed", "string", "succeed",
-})
-
-
-def non_imperative_lead_word(subject: str) -> str:
-    """Returns the subject's first description word if it reads as past tense or third person."""
-    match = SEMANTIC_SUBJECT_PATTERN.match(subject.strip())
-    words = match.group(3).split() if match else []
-    if not words:
-        return ""
-    word = words[0].strip(",.:;")
-    lowered = word.lower()
-    if not lowered.isalpha() or lowered in _IMPERATIVE_EXCEPTIONS:
-        return ""
-    if lowered.endswith(("ed", "ing")):
-        return word
-    if lowered.endswith("s") and not lowered.endswith(("ss", "us", "is")):
-        return word
-    return ""
-
-
 class CommitMessageCheck(PreUploadCheck):
-    """Semantic commit format, required footers, and imperative mood."""
+    """Dialect-aware commit format, required footers, banned tags, and imperative mood."""
 
     name = CHECK_COMMIT_MESSAGE
-    title = "Semantic commit message"
+    title = "Commit message"
 
     def skip_reason(self, target: PreUploadTarget) -> str:
         if target.commit_message is None:
@@ -204,40 +183,24 @@ class CommitMessageCheck(PreUploadCheck):
         return ""
 
     def run(self, target: PreUploadTarget) -> list[Finding]:
-        message = target.commit_message or ""
-        findings = [
+        spec = target.dialect_spec or resolve_commit_dialect(target.repo_root).spec
+        result = audit_commit_message(
+            target.commit_message or "",
+            dialect=spec,
+            require_change_id=bool(target.commit) and spec.require_change_id_for_commits,
+            check_imperative=True,
+        )
+        return [
             Finding(
                 self.name,
-                Severity.ERROR,
-                error,
-                "Reword the commit with `git commit --amend` to follow "
-                "'<type>(<scope>): <Description>', a body, and Bug:/Test:/Change-Id: footers.",
+                Severity.ERROR if issue.severity == "error" else Severity.WARNING,
+                issue.message,
+                issue.remediation,
                 COMMIT_MSG_PATH,
+                issue.line,
             )
-            for error in validate_commit_message(message)
+            for issue in result.issues
         ]
-        if target.commit and message.strip() and not extract_all_change_ids(message):
-            findings.append(Finding(
-                self.name,
-                Severity.ERROR,
-                "The commit message has no 'Change-Id:' footer, so Gerrit cannot match new "
-                "patch sets to the CL.",
-                "Install the Gerrit commit-msg hook and run `git commit --amend --no-edit`; "
-                "never type a Change-Id by hand.",
-                COMMIT_MSG_PATH,
-            ))
-        word = non_imperative_lead_word(target.subject)
-        if word:
-            findings.append(Finding(
-                self.name,
-                Severity.WARNING,
-                f"The subject description starts with '{word}', which reads as past tense or "
-                "third person.",
-                "Use the imperative mood, as in 'Add stack status' rather than 'Added' or 'Adds'.",
-                COMMIT_MSG_PATH,
-                1,
-            ))
-        return findings
 
 
 def cc_binary_calls(content: str) -> list[tuple[str, int, int, bool]]:

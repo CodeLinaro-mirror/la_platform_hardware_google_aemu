@@ -33,13 +33,17 @@ if SRC_DIR not in sys.path:
 
 from commands.gerrit import register_parser
 from commands.gerrit.stack import PreUploadArgs, PreUploadReport, Severity, StackPreUploadCommand
-from commands.gerrit.stack.pre_upload import render_pre_upload_report
+from commands.gerrit.stack.pre_upload import TargetCollector, render_pre_upload_report
 from commands.gerrit.stack.pre_upload_checks import (
+    CommitMessageCheck,
+    PreUploadTarget,
     cc_binary_calls,
     is_secret_identifier,
     leaked_cpp_secrets,
     non_imperative_lead_word,
 )
+from lib.commit_dialects import CommitDialect, DialectSpec, get_dialect_spec
+from testlib.git_repo import TempGitRepo
 from core.context import ExecutionContext
 from core.dispatcher import CliDispatcher, OutputRenderer
 from core.errors import ExecutionError, ExitCode, UsageError
@@ -135,9 +139,32 @@ class HelperFunctionTest(unittest.TestCase):
             "feat: Ping reviewers": "",
             "Not semantic at all": "",
             "feat: 测试 unicode": "",
+            "[Feature] Add panel support": "",
+            "[Feature] Added panel support": "Added",
+            "[AI Glasses][Pairing] Fixes glitch": "Fixes",
+            "[Goldfish] [XR] Add hook": "",
+            "[Goldfish] [XR] Added hook": "Added",
+            "[Subsystem] Updating docs": "Updating",
+            "[Feature] Address feedback": "",
         }
         for subject, expected in cases.items():
-            self.assertEqual(non_imperative_lead_word(subject), expected, subject)
+            with self.subTest(subject=subject):
+                self.assertEqual(non_imperative_lead_word(subject), expected, subject)
+        self.assertEqual(
+            non_imperative_lead_word("[Feature] Added x", CommitDialect.STUDIO_BRACKET),
+            "Added",
+        )
+        self.assertEqual(
+            non_imperative_lead_word(
+                "[Goldfish] [XR] Added x",
+                get_dialect_spec(CommitDialect.STUDIO_BRACKET),
+            ),
+            "Added",
+        )
+        self.assertEqual(
+            non_imperative_lead_word("[Feature] Added x", CommitDialect.AEMU_SEMANTIC),
+            "",
+        )
 
     def test_secret_identifiers(self) -> None:
         for name in ("token", "access_token_", "mApiKey", "clientSecret", "auth_header", "password", "credentials"):
@@ -450,6 +477,203 @@ class StackPreUploadCommandTest(unittest.TestCase):
         self.assertEqual(clean_code, 0)
         self.assertIn("✓ no findings", render_pre_upload_report(clean_report))
         self.assertIn("ready to upload", clean_report.summary)
+
+    def test_pre_upload_target_defaults_and_check_title(self) -> None:
+        default_target = PreUploadTarget(
+            label="abc1234",
+            commit="1" * 40,
+            commit_message=GOOD_MESSAGE,
+            files=(),
+            is_goldfish=False,
+        )
+        self.assertIsNone(default_target.repo_root)
+        self.assertIsNone(default_target.dialect_spec)
+        check = CommitMessageCheck()
+        self.assertEqual(check.title, "Commit message")
+        self.assertEqual(check.run(default_target), [])
+
+    def test_target_collector_caches_dialect_spec_once_per_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp) / "cached-wt"
+            with TempGitRepo(checkout) as git_repo:
+                cfg = git_repo.resolve_common_dir() / "config"
+                base_cfg = cfg.read_text(encoding="utf-8")
+                cfg.write_text(
+                    base_cfg
+                    + '\n[remote "goog"]\n'
+                    + "\turl = https://googleplex-android.googlesource.com/"
+                    + "platform/hardware/google/aemu\n",
+                    encoding="utf-8",
+                )
+                fake = FakeRepo(str(checkout))
+                fake.git.seed_commit("a" * 40, GOOD_MESSAGE)
+                fake.git.seed_commit("b" * 40, GOOD_MESSAGE)
+                fake.git.process_runner.register_prefix(
+                    ("git", "-c", "core.quotePath=false", "show"),
+                    ProcessResult(args=(), stdout=""),
+                )
+                fake.git.process_runner.register_prefix(
+                    ("git", "-c", "core.quotePath=false", "diff"),
+                    ProcessResult(args=(), stdout=""),
+                )
+                fake.git.process_runner.register_prefix(
+                    ("git", "ls-files"),
+                    ProcessResult(args=(), stdout=""),
+                )
+                collector = TargetCollector(fake.git, checkout)
+
+                # Mutate remote after construction to prove commit/working-tree targets
+                # reuse the single dialect resolution captured in TargetCollector.__init__.
+                cfg.write_text(
+                    base_cfg
+                    + '\n[remote "goog"]\n'
+                    + "\turl = https://googleplex-android.googlesource.com/"
+                    + "platform/tools/adt/idea\n",
+                    encoding="utf-8",
+                )
+                first = collector.commit_target("a" * 40)
+                second = collector.commit_target("b" * 40)
+                wt = collector.working_tree_target(None)
+                self.assertEqual(first.repo_root, checkout)
+                self.assertEqual(wt.repo_root, checkout)
+                self.assertIsNotNone(first.dialect_spec)
+                self.assertEqual(first.dialect_spec.dialect, CommitDialect.AEMU_SEMANTIC)
+                self.assertIs(second.dialect_spec, first.dialect_spec)
+                self.assertIs(wt.dialect_spec, first.dialect_spec)
+
+    def test_commit_message_check_honors_require_change_id_for_commits(self) -> None:
+        base_spec = get_dialect_spec(CommitDialect.AEMU_SEMANTIC)
+        relaxed = DialectSpec(
+            dialect=base_spec.dialect,
+            display_name=base_spec.display_name,
+            subject_format=base_spec.subject_format,
+            preferred_subject_len=base_spec.preferred_subject_len,
+            max_subject_len=base_spec.max_subject_len,
+            max_line_len=base_spec.max_line_len,
+            allowed_types=base_spec.allowed_types,
+            require_body=base_spec.require_body,
+            require_bug_footer=base_spec.require_bug_footer,
+            require_test_footer=base_spec.require_test_footer,
+            require_change_id_for_commits=False,
+        )
+        msg_no_cid = (
+            "feat(stack): Add commit audit\n\n"
+            "Explains why no Change-Id is attached.\n\n"
+            "Bug: 580991599\n"
+            "Test: bazel test //...\n"
+        )
+        target_relaxed = PreUploadTarget(
+            label="1111111",
+            commit="1" * 40,
+            commit_message=msg_no_cid,
+            files=(),
+            is_goldfish=False,
+            dialect_spec=relaxed,
+        )
+        self.assertEqual(CommitMessageCheck().run(target_relaxed), [])
+        target_strict = PreUploadTarget(
+            label="2222222",
+            commit="2" * 40,
+            commit_message=msg_no_cid,
+            files=(),
+            is_goldfish=False,
+            dialect_spec=base_spec,
+        )
+        findings = CommitMessageCheck().run(target_strict)
+        self.assertTrue(any("Change-Id" in f.message for f in findings))
+
+    def test_studio_bracket_dialect_and_flag_trailer_rejection(self) -> None:
+        studio_ok = (
+            "[AI Glasses] [Pairing] Add post-pairing helper 测试_🚀_é\n\n"
+            "Explains why the helper runs after pairing.\n\n"
+            "Bug: 580991599\n"
+            "Test: bazel test //...\n"
+            "Change-Id: I0123456789abcdef0123456789abcdef01234567\n"
+        )
+        studio_repo = FakeRepo("/work/tools/adt/idea")
+        studio_repo.commit("1" * 40, studio_ok, {"a.kt": "val x = 1\n"})
+        report_ok, code_ok = _run(studio_repo, commit="HEAD", checks=("commit-message",))
+        self.assertEqual((code_ok, report_ok.errors), (0, 0))
+
+        studio_flag_repo = FakeRepo("/work/tools/base")
+        studio_flag_repo.commit(
+            "2" * 40,
+            studio_ok + "Flag: EXEMPT bugfix\n",
+            {"a.kt": "val x = 1\n"},
+        )
+        report_flag, code_flag = _run(studio_flag_repo, commit="HEAD", checks=("commit-message",))
+        self.assertEqual(code_flag, int(ExitCode.FAILURE))
+        self.assertTrue(any("Flag:" in f.message for f in _by_check(report_flag, "commit-message")))
+
+    def test_aemu_repo_on_studio_main_branch_keeps_semantic_dialect(self) -> None:
+        studio_msg = (
+            "[AI Glasses] Add post-pairing helper\n\n"
+            "Explains why the helper runs after pairing.\n\n"
+            "Bug: 580991599\n"
+            "Test: bazel test //...\n"
+            "Change-Id: I0123456789abcdef0123456789abcdef01234567\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            aemu_checkout = Path(tmp) / "studio-main-wt"
+            with TempGitRepo(aemu_checkout) as git_repo:
+                git_repo.create_branch("studio-main", checkout=True)
+                cfg = git_repo.resolve_common_dir() / "config"
+                cfg.write_text(
+                    cfg.read_text(encoding="utf-8")
+                    + '\n[remote "goog"]\n'
+                    + "\turl = https://googleplex-android.googlesource.com/"
+                    + "platform/hardware/google/aemu\n",
+                    encoding="utf-8",
+                )
+                target_bad = PreUploadTarget(
+                    label="1234567",
+                    commit="3" * 40,
+                    commit_message=studio_msg,
+                    files=(),
+                    is_goldfish=False,
+                    repo_root=aemu_checkout,
+                )
+                errs = [
+                    f for f in CommitMessageCheck().run(target_bad)
+                    if f.severity == Severity.ERROR
+                ]
+                self.assertTrue(any("Semantic Commit" in f.message for f in errs))
+
+    def test_android_platform_codename_and_preferred_length_warning(self) -> None:
+        plat_repo = FakeRepo("/work/frameworks/base")
+        secret_tok = bytes.fromhex("6a696e6a75").decode("ascii")
+        plat_msg = (
+            f"[Goldfish] Support {secret_tok} host display\n\n"
+            "Explains the generic hook update.\n\n"
+            "Flag: EXEMPT bugfix\n"
+            "Bug: 580991599\n"
+            "Test: atest GoldfishTest\n"
+            "Change-Id: I0123456789abcdef0123456789abcdef01234567\n"
+        )
+        plat_repo.commit("4" * 40, plat_msg, {"a.txt": "ok\n"})
+        plat_report, plat_code = _run(plat_repo, commit="HEAD", checks=("commit-message",))
+        self.assertEqual(plat_code, int(ExitCode.FAILURE))
+        plat_errs = _by_check(plat_report, "commit-message")
+        self.assertTrue(any("go/xr-banned-word" in f.message for f in plat_errs))
+        self.assertFalse(any(secret_tok in f.message.lower() for f in plat_errs))
+
+        soft_repo = FakeRepo("/work/frameworks/base")
+        soft_msg = (
+            "[Goldfish] " + "Add " + "a" * 42 + "\n\n"
+            "Explains why.\n\n"
+            "Flag: EXEMPT bugfix\n"
+            "Bug: 580991599\n"
+            "Test: atest GoldfishTest\n"
+            "Change-Id: I0123456789abcdef0123456789abcdef01234567\n"
+        )
+        soft_repo.commit("5" * 40, soft_msg, {"a.txt": "ok\n"})
+        soft_ok, soft_ok_code = _run(soft_repo, commit="HEAD", checks=("commit-message",))
+        self.assertEqual((soft_ok.errors, soft_ok.warnings, soft_ok_code), (0, 1, 0))
+        soft_strict, soft_strict_code = _run(
+            soft_repo, commit="HEAD", checks=("commit-message",), strict=True
+        )
+        self.assertEqual(soft_strict_code, int(ExitCode.FAILURE))
+        self.assertFalse(soft_strict.passed)
 
 
 class PreUploadCliTest(unittest.TestCase):

@@ -37,6 +37,7 @@ from core.command import Command, CommandResult
 from core.context import ExecutionContext
 from core.errors import ExecutionError, UsageError
 from core.git import GitService
+from lib.commit_dialects import resolve_commit_dialect
 
 DEFAULT_STACK_BASE = "@{upstream}"
 MAX_STACK_COMMITS = 20
@@ -68,6 +69,7 @@ class TargetCollector:
         self._git = git
         self._root = repo_root
         self._is_goldfish = is_goldfish_root_dir(repo_root)
+        self._dialect_spec = resolve_commit_dialect(repo_root).spec
 
     def _git_stdout(self, args: Sequence[str], action: str) -> str:
         result = self._git.run_git(list(args), cwd=self._root)
@@ -98,6 +100,8 @@ class TargetCollector:
             commit_message=self._git.commit_message(sha, cwd=self._root),
             files=files,
             is_goldfish=self._is_goldfish,
+            repo_root=self._root,
+            dialect_spec=self._dialect_spec,
         )
 
     def _content_at(self, sha: str, path: str) -> str:
@@ -137,6 +141,8 @@ class TargetCollector:
             commit_message=message,
             files=tuple(files),
             is_goldfish=self._is_goldfish,
+            repo_root=self._root,
+            dialect_spec=self._dialect_spec,
         )
 
     def _read_working_file(self, path: str) -> str:
