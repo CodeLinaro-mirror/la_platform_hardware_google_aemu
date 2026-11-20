@@ -38,6 +38,8 @@ import traceback
 import dataclasses
 from collections import deque, namedtuple
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 from typing import (Any, Dict, List, NamedTuple, Optional, Set, Tuple)
 
@@ -7831,12 +7833,12 @@ def _has_unmigrated_bare_entries(summary_data: Mapping[str, Any],
             return True
         for prefix in _PER_EMU_NUMERIC_PREFIXES:
             val = row.get(f'{prefix}{serial}')
-            if isinstance(val, (int, float)) and math.isfinite(val):
+            if _is_finite_number(val):
                 return True
     for row in summary_data.get('extra_series', ()):
         for prefix in _GUEST_EXTRA_SERIES_PREFIXES:
             val = row.get(f'{prefix}{serial}')
-            if isinstance(val, (int, float)) and math.isfinite(val):
+            if _is_finite_number(val):
                 return True
     return False
 
@@ -8775,12 +8777,655 @@ class ExitReason(str, Enum):
     INTERRUPTED = "interrupted"
 
 
+AGENT_SUMMARY_SCHEMA_VERSION = 1
+
+_AGENT_TOOL_NAME = "android_emulator_resource_monitor"
+_AGENT_IMPLEMENTATION_NAME = "python"
+
+
 class AgentErrorCode(str, Enum):
     INVALID_ARGUMENT = "invalid_argument"
     ADB_NOT_FOUND = "adb_not_found"
     DEVICE_NOT_FOUND = "device_not_found"
     OUTPUT_WRITE_FAILED = "output_write_failed"
     INTERNAL_ERROR = "internal_error"
+
+
+@dataclasses.dataclass(frozen=True)
+class MetricSummary:
+    avg: float
+    p95: float
+    peak: float
+    latest: float
+    samples: int
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentMeta:
+    tool: str
+    implementation: str
+    started_at: str
+    ended_at: str
+    duration_secs: float
+    interval_secs: float
+    iterations: int
+    exit_reason: ExitReason
+    device_filter: Optional[str]
+    host_os: str
+    host_specs: str
+    host_cores: int
+    host_virtualization: bool
+    adb_version: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentHostSummary:
+    cpu_pct: Optional[MetricSummary]
+    ram_pct: Optional[MetricSummary]
+    ram_used_gb: Optional[MetricSummary]
+    ram_total_gb: Optional[float]
+    gpu_pct: Optional[MetricSummary]
+    gpu_mem_gb: Optional[MetricSummary]
+    disk_read_mb_s: Optional[MetricSummary]
+    disk_write_mb_s: Optional[MetricSummary]
+    swap_in_mb_s: Optional[MetricSummary]
+    swap_out_mb_s: Optional[MetricSummary]
+    page_faults_per_s: Optional[MetricSummary]
+    unmapped_qemu_cpu_pct: Optional[MetricSummary]
+    unmapped_qemu_ram_mb: Optional[MetricSummary]
+    host_timeout_ticks: int
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentEmulatorHostQemu:
+    cpu_pct: Optional[MetricSummary]
+    ram_mb: Optional[MetricSummary]
+    threads: Optional[MetricSummary]
+    context_switches: MetricSummary | None
+    gpu_pct: Optional[MetricSummary]
+    gpu_mem_mb: Optional[MetricSummary]
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentEmulatorGuest:
+    cpu_pct: Optional[MetricSummary]
+    ram_pct: Optional[MetricSummary]
+    swap_mb: Optional[MetricSummary]
+    data_disk_pct: Optional[MetricSummary]
+    emu_errors_peak: Optional[int]
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentEmulatorSummary:
+    key: str
+    serial: str
+    avd_name: Optional[str]
+    avd_display_name: Optional[str]
+    model: Optional[str]
+    pid: Optional[int]
+    boot_completed: Optional[bool]
+    boot_duration_secs: Optional[float]
+    guest_timeout_ticks: int
+    host_qemu: Optional[AgentEmulatorHostQemu]
+    guest: AgentEmulatorGuest
+    netsim: Optional[EmulatorNetsimSummaryRecord]
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentNetsimSummary:
+    daemons: tuple[DaemonSummaryRecord, ...]
+    restart_count: int
+    stale_inis: tuple[str, ...]
+    pcap: PcapSummaryRecord
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentArtifacts:
+    summary_txt: Optional[str]
+    csv: Optional[str]
+    pcap_files: tuple[str, ...]
+    write_errors: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentSummary:
+    schema_version: int
+    status: str
+    meta: AgentMeta
+    host: AgentHostSummary
+    emulators: tuple[AgentEmulatorSummary, ...]
+    netsim: AgentNetsimSummary
+    warnings: tuple[Any, ...]
+    artifacts: AgentArtifacts
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentErrorDetail:
+    code: AgentErrorCode
+    message: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentErrorReport:
+    schema_version: int
+    status: str
+    error: AgentErrorDetail
+
+    @classmethod
+    def create(cls, code: AgentErrorCode, message: str) -> AgentErrorReport:
+        return cls(
+            schema_version=AGENT_SUMMARY_SCHEMA_VERSION,
+            status="error",
+            error=AgentErrorDetail(code=code, message=message),
+        )
+
+    @classmethod
+    def from_validation_error(cls, err: CliValidationError) -> AgentErrorReport:
+        return cls.create(err.code, err.message)
+
+
+def _is_finite_number(val: object) -> bool:
+    return (isinstance(val, (int, float)) and not isinstance(val, bool) and
+            math.isfinite(val))
+
+
+def _round_half_away_from_zero(val: float,
+                               decimals: int = 1) -> Optional[float]:
+    """Rounds `val` half-away-from-zero to `decimals` places, normalizing `-0.0` to `0.0`.
+
+    For `|val| <= 1e15` and `decimals <= 9`, pre-formats to `max(10, decimals + 6)`
+    decimal digits before `Decimal(..., ROUND_HALF_UP)` quantization so binary
+    IEEE-754 representation tails (e.g. `1.15 -> 1.1499999999999999`) do not tip
+    midpoint ties and match Rust's `round_half_away_from_zero` identically.
+    """
+    if not _is_finite_number(val):
+        return None
+    fval = float(val)
+    if fval == 0.0:
+        return 0.0
+    try:
+        quant = Decimal(10)**(-decimals)
+        if abs(fval) <= 1e15 and decimals <= 9:
+            dec = Decimal(f"{fval:.{max(10, decimals + 6)}f}")
+        else:
+            dec = Decimal.from_float(fval)
+        rounded = float(dec.quantize(quant, rounding=ROUND_HALF_UP))
+    except (InvalidOperation, OverflowError, ValueError):
+        # Values exceeding Decimal's default 28-digit precision fall back to
+        # scaled float half-away-from-zero rounding (mirroring Rust).
+        try:
+            scale = 10.0**decimals
+            scaled = fval * scale
+        except OverflowError:
+            return None
+        if not math.isfinite(scaled):
+            return None
+        rounded = math.copysign(math.floor(abs(scaled) + 0.5), scaled) / scale
+    if not math.isfinite(rounded):
+        return None
+    return 0.0 if rounded == 0.0 else rounded
+
+
+def _format_rfc3339(epoch_secs: float) -> str:
+    try:
+        if not _is_finite_number(epoch_secs):
+            epoch_secs = 0.0
+        dt = datetime.fromtimestamp(float(epoch_secs),
+                                    tz=timezone.utc).astimezone()
+    except (OSError, OverflowError, ValueError):
+        dt = datetime.fromtimestamp(0.0, tz=timezone.utc).astimezone()
+    return dt.isoformat(timespec='seconds')
+
+
+def _metric_summary_from_values(
+    vals: Iterable[float],
+    peak_floor: Optional[float] = None,
+) -> Optional[MetricSummary]:
+    finite_vals = [float(v) for v in vals if _is_finite_number(v)]
+    if not finite_vals:
+        return None
+    latest_raw = finite_vals[-1]
+    avg_raw = sum(finite_vals) / len(finite_vals)
+    sorted_vals = sorted(finite_vals)
+    n = len(sorted_vals)
+    p95_idx = max(0, min(n - 1, (95 * n + 99) // 100 - 1))
+    p95_raw = sorted_vals[p95_idx]
+    peak_raw = sorted_vals[-1]
+    if _is_finite_number(peak_floor):
+        peak_raw = max(peak_raw, float(peak_floor))
+
+    avg_r = _round_half_away_from_zero(avg_raw, 1)
+    p95_r = _round_half_away_from_zero(p95_raw, 1)
+    peak_r = _round_half_away_from_zero(peak_raw, 1)
+    latest_r = _round_half_away_from_zero(latest_raw, 1)
+    if avg_r is None or p95_r is None or peak_r is None or latest_r is None:
+        return None
+    return MetricSummary(avg=avg_r,
+                         p95=p95_r,
+                         peak=peak_r,
+                         latest=latest_r,
+                         samples=n)
+
+
+def _metric_summary_from_series(
+    series: Iterable[Mapping[str, Any]],
+    key: str,
+    scale: float = 1.0,
+    peak_floor: Optional[float] = None,
+) -> Optional[MetricSummary]:
+    vals = [
+        float(v) * scale
+        for v in (row.get(key) for row in series)
+        if _is_finite_number(v)
+    ]
+    return _metric_summary_from_values(vals, peak_floor=peak_floor)
+
+
+def _has_any_series_key(series: Iterable[Mapping[str, Any]], key: str) -> bool:
+    return any(key in row for row in series)
+
+
+def _sanitize_netsim_snapshot(
+        snapshot: NetsimSummarySnapshot) -> NetsimSummarySnapshot:
+    daemons = tuple(
+        dataclasses.replace(
+            d,
+            ready_s=(_round_half_away_from_zero(d.ready_s, 1)
+                     if d.ready_s is not None else None),
+        ) for d in snapshot.daemons)
+    emulators = tuple(
+        dataclasses.replace(
+            e,
+            ready_s=(_round_half_away_from_zero(e.ready_s, 1)
+                     if e.ready_s is not None else None),
+            connect_s=(_round_half_away_from_zero(e.connect_s, 1)
+                       if e.connect_s is not None else None),
+            wifi_associated_s=(_round_half_away_from_zero(
+                e.wifi_associated_s, 1)
+                               if e.wifi_associated_s is not None else None),
+            connected_time_s=(_round_half_away_from_zero(
+                e.connected_time_s, 1) or 0.0),
+            chips=tuple(
+                dataclasses.replace(
+                    c,
+                    attach_s=(_round_half_away_from_zero(c.attach_s, 1) or 0.0))
+                for c in e.chips),
+        ) for e in snapshot.emulators)
+    return dataclasses.replace(snapshot, daemons=daemons, emulators=emulators)
+
+
+def _infer_serial_and_avd(key: str) -> tuple[str, Optional[str]]:
+    pos = key.rfind('_emulator-')
+    if pos > 0:
+        avd = key[:pos]
+        serial = key[pos + 1:]
+        if avd and serial:
+            return serial, avd
+    return key, None
+
+
+def _resolve_emulator_serial(summary_data: Mapping[str, Any], key: str) -> str:
+    meta_rec = summary_data.get('device_metadata', {}).get(key)
+    if meta_rec and meta_rec.serial:
+        return meta_rec.serial
+    e_entry = summary_data.get('emulators', {}).get(key, {})
+    if e_entry.get('current_serial'):
+        return str(e_entry['current_serial'])
+    return _infer_serial_and_avd(key)[0]
+
+
+def _clean_opt_str(raw: Optional[str]) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    lower = s.lower()
+    if (not lower or lower == 'unknown' or lower.startswith('unknown ') or
+            lower.startswith('unknown(')):
+        return None
+    return s
+
+
+def _infer_model_from_display_name(raw_name: Optional[str]) -> Optional[str]:
+    if not isinstance(raw_name, str) or ' | ' not in raw_name:
+        return None
+    _, model = raw_name.split(' | ', 1)
+    return _clean_opt_str(model)
+
+
+def _deduplicated_agent_emulators(summary_data: Mapping[str, Any]) -> list[str]:
+    emus = summary_data.get('emulators', {})
+    raw_keys = list(emus.keys())
+    kept: list[str] = []
+    for k in raw_keys:
+        e_data = emus[k]
+        name = str(e_data.get('name', ''))
+        is_bare = (name == k or name.startswith(f"{k} | "))
+        if (not is_bare or _has_unmigrated_bare_entries(summary_data, k) or
+                not any(other.endswith(f"_{k}") for other in raw_keys)):
+            kept.append(k)
+    kept.sort()
+    return kept
+
+
+def _build_host_summary(summary_data: Mapping[str, Any],
+                        ts: list[Mapping[str, Any]],
+                        extra: list[Mapping[str, Any]]) -> AgentHostSummary:
+    cpu_pct = _metric_summary_from_series(
+        ts, 'host_cpu', peak_floor=summary_data.get('host_cpu_max'))
+    ram_pct = _metric_summary_from_series(
+        ts, 'host_ram', peak_floor=summary_data.get('host_ram_max'))
+    ram_used_gb = _metric_summary_from_series(extra, 'host_ram_used_gb')
+    raw_total_gb = float(summary_data.get('host_ram_total_gb', 0.0) or 0.0)
+    ram_total_gb = (_round_half_away_from_zero(raw_total_gb, 1)
+                    if raw_total_gb > 0.0 else None)
+    gpu_pct = _metric_summary_from_series(ts, 'host_gpu')
+    if _has_any_series_key(extra, 'host_gpu_mem_gb'):
+        gpu_mem_gb = _metric_summary_from_series(extra, 'host_gpu_mem_gb')
+    else:
+        gpu_mem_gb = _metric_summary_from_series(ts,
+                                                 'host_gpu_mem',
+                                                 scale=1.0 / 1024.0)
+    disk_read_mb_s = _metric_summary_from_series(ts, 'host_disk_read_mbs')
+    disk_write_mb_s = _metric_summary_from_series(ts, 'host_disk_write_mbs')
+
+    if (_has_any_series_key(extra, 'host_swap_in_mbs') or
+            _has_any_series_key(extra, 'host_swap_out_mbs') or
+            _has_any_series_key(extra, 'host_page_faults')):
+        swap_in_mb_s = _metric_summary_from_series(extra, 'host_swap_in_mbs')
+        swap_out_mb_s = _metric_summary_from_series(extra, 'host_swap_out_mbs')
+        page_faults_per_s = _metric_summary_from_series(extra,
+                                                        'host_page_faults')
+    elif platform.system() == 'Darwin':
+        pf_vals = [
+            float(a) + float(b)
+            for a, b in ((row.get('host_paging_in'),
+                          row.get('host_paging_out')) for row in ts)
+            if _is_finite_number(a) and _is_finite_number(b)
+        ]
+        swap_in_mb_s = None
+        swap_out_mb_s = None
+        page_faults_per_s = _metric_summary_from_values(pf_vals)
+    else:
+        swap_in_mb_s = _metric_summary_from_series(ts,
+                                                   'host_paging_in',
+                                                   scale=1.0 / 1024.0)
+        swap_out_mb_s = _metric_summary_from_series(ts,
+                                                    'host_paging_out',
+                                                    scale=1.0 / 1024.0)
+        page_faults_per_s = None
+
+    return AgentHostSummary(
+        cpu_pct=cpu_pct,
+        ram_pct=ram_pct,
+        ram_used_gb=ram_used_gb,
+        ram_total_gb=ram_total_gb,
+        gpu_pct=gpu_pct,
+        gpu_mem_gb=gpu_mem_gb,
+        disk_read_mb_s=disk_read_mb_s,
+        disk_write_mb_s=disk_write_mb_s,
+        swap_in_mb_s=swap_in_mb_s,
+        swap_out_mb_s=swap_out_mb_s,
+        page_faults_per_s=page_faults_per_s,
+        unmapped_qemu_cpu_pct=_metric_summary_from_series(
+            ts, 'host_unmapped_qemu_cpu'),
+        unmapped_qemu_ram_mb=_metric_summary_from_series(
+            ts, 'host_unmapped_qemu_ram'),
+        host_timeout_ticks=int(summary_data.get('host_timeout_ticks', 0)),
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _BootFlags:
+    state_known: bool
+    observed_booting: bool
+    completed: bool
+    duration_secs: float | None
+
+
+def _extract_boot_flags(meta_rec: DeviceSummaryMeta | None,
+                        e_entry: Mapping[str, Any]) -> _BootFlags:
+    if meta_rec is not None:
+        return _BootFlags(
+            state_known=meta_rec.boot_state_known,
+            observed_booting=meta_rec.boot_observed_booting,
+            completed=meta_rec.boot_completed,
+            duration_secs=meta_rec.boot_duration_secs,
+        )
+    boot_dur_raw = None
+    if (e_entry.get('first_seen') is not None and
+            e_entry.get('boot_finished_time') is not None):
+        boot_dur_raw = max(
+            0.0,
+            float(e_entry['boot_finished_time']) - float(e_entry['first_seen']))
+    return _BootFlags(
+        state_known=bool(e_entry.get('boot_state_known', False)),
+        observed_booting=bool(e_entry.get('boot_observed_booting', False)),
+        completed=bool(e_entry.get('boot_completed', False)),
+        duration_secs=boot_dur_raw,
+    )
+
+
+def _build_emulator_summary(
+    summary_data: Mapping[str, Any],
+    ts: list[Mapping[str, Any]],
+    extra: list[Mapping[str, Any]],
+    key: str,
+    serial: str,
+    netsim_rec: EmulatorNetsimSummaryRecord | None,
+    boot_flags: _BootFlags,
+) -> AgentEmulatorSummary:
+    meta_rec = summary_data.get('device_metadata', {}).get(key)
+    e_entry = summary_data.get('emulators', {}).get(key, {})
+    gt_map = summary_data.get('guest_timeout_ticks', {})
+    _, inferred_avd = _infer_serial_and_avd(key)
+
+    meta_avd = _clean_opt_str(meta_rec.avd_name if meta_rec else None)
+    if meta_avd and _is_placeholder_avd(meta_avd):
+        meta_avd = None
+    inferred_real = (inferred_avd if
+                     (inferred_avd and not _is_placeholder_avd(inferred_avd))
+                     else None)
+    avd_name = meta_avd or inferred_real
+    avd_display_name = _clean_opt_str(
+        meta_rec.avd_display_name if meta_rec else None)
+    model = (_clean_opt_str(meta_rec.model if meta_rec else None) or
+             _infer_model_from_display_name(e_entry.get('name')))
+    pid = (meta_rec.pid if meta_rec and meta_rec.pid is not None else
+           e_entry.get('current_pid'))
+    if pid is not None:
+        pid = int(pid)
+
+    boot_completed: bool | None
+    if boot_flags.completed:
+        boot_completed = True
+    elif boot_flags.state_known:
+        boot_completed = False
+    else:
+        boot_completed = None
+    boot_duration_secs = (_round_half_away_from_zero(boot_flags.duration_secs,
+                                                     1)
+                          if boot_flags.duration_secs is not None else None)
+    guest_timeout_ticks = int(gt_map.get(key, 0))
+
+    q_cpu = _metric_summary_from_series(ts, f'qemu_cpu_{key}')
+    q_ram = _metric_summary_from_series(ts, f'qemu_ram_{key}')
+    q_thr = _metric_summary_from_series(extra, f'qemu_threads_{key}')
+    q_cs_opt_key = f'qemu_cs_opt_{key}'
+    if _has_any_series_key(extra, q_cs_opt_key):
+        q_cs = _metric_summary_from_series(extra, q_cs_opt_key)
+    else:
+        q_cs = _metric_summary_from_series(ts, f'qemu_cs_{key}')
+    q_gpu_opt_key = f'qemu_gpu_opt_{key}'
+    if _has_any_series_key(extra, q_gpu_opt_key):
+        q_gpu = _metric_summary_from_series(extra, q_gpu_opt_key)
+    else:
+        q_gpu = _metric_summary_from_series(ts, f'qemu_gpu_{key}')
+    q_gpu_mem = _metric_summary_from_series(extra, f'qemu_gpu_mem_{key}')
+
+    has_host_qemu = any(
+        x is not None for x in (pid, q_cpu, q_ram, q_thr, q_cs, q_gpu,
+                                q_gpu_mem))
+    host_qemu = (AgentEmulatorHostQemu(
+        cpu_pct=q_cpu,
+        ram_mb=q_ram,
+        threads=q_thr,
+        context_switches=q_cs,
+        gpu_pct=q_gpu,
+        gpu_mem_mb=q_gpu_mem,
+    ) if has_host_qemu else None)
+
+    g_errs_summary = _metric_summary_from_series(ts, f'emu_errs_{key}')
+    emu_errors_peak = (int(
+        Decimal.from_float(g_errs_summary.peak).to_integral_value(
+            rounding=ROUND_HALF_UP))
+                       if g_errs_summary is not None and
+                       g_errs_summary.peak >= 0.0 else None)
+
+    guest = AgentEmulatorGuest(
+        cpu_pct=_metric_summary_from_series(ts, f'emu_cpu_adj_{key}'),
+        ram_pct=_metric_summary_from_series(ts, f'emu_ram_{key}'),
+        swap_mb=_metric_summary_from_series(ts, f'emu_swap_{key}'),
+        data_disk_pct=_metric_summary_from_series(ts, f'emu_disk_pct_{key}'),
+        emu_errors_peak=emu_errors_peak,
+    )
+    return AgentEmulatorSummary(
+        key=key,
+        serial=serial,
+        avd_name=avd_name,
+        avd_display_name=avd_display_name,
+        model=model,
+        pid=pid,
+        boot_completed=boot_completed,
+        boot_duration_secs=boot_duration_secs,
+        guest_timeout_ticks=guest_timeout_ticks,
+        host_qemu=host_qemu,
+        guest=guest,
+        netsim=netsim_rec,
+    )
+
+
+def build_agent_summary(
+    summary_data: Mapping[str, Any],
+    *,
+    end_time: float,
+    interval_secs: float,
+    device_filter: Optional[str],
+    env: HostEnvironmentInfo,
+    save_outcome: SaveOutcome,
+) -> AgentSummary:
+    start_time = float(summary_data.get('start_time', end_time))
+    duration_raw = max(0.0, float(end_time) - start_time)
+    duration_secs = _round_half_away_from_zero(duration_raw, 1)
+    if duration_secs is None:
+        duration_secs = 0.0
+    interval_rounded = _round_half_away_from_zero(interval_secs, 1)
+    if interval_rounded is None:
+        interval_rounded = 2.0
+
+    raw_exit = summary_data.get('exit_reason', ExitReason.INTERRUPTED)
+    exit_reason = (raw_exit if isinstance(raw_exit, ExitReason) else ExitReason(
+        str(raw_exit)))
+
+    meta = AgentMeta(
+        tool=_AGENT_TOOL_NAME,
+        implementation=_AGENT_IMPLEMENTATION_NAME,
+        started_at=_format_rfc3339(start_time),
+        ended_at=_format_rfc3339(end_time),
+        duration_secs=duration_secs,
+        interval_secs=interval_rounded,
+        iterations=int(summary_data.get('iterations', 0)),
+        exit_reason=exit_reason,
+        device_filter=device_filter,
+        host_os=env.host_os,
+        host_specs=env.host_specs,
+        host_cores=env.host_cores,
+        host_virtualization=env.host_virtualization,
+        adb_version=env.adb_version,
+    )
+
+    ts = list(summary_data.get('time_series', ()))
+    extra = list(summary_data.get('extra_series', ()))
+    host = _build_host_summary(summary_data, ts, extra)
+
+    raw_snap = summary_data.get('netsim_summary')
+    snapshot = _sanitize_netsim_snapshot(raw_snap if isinstance(
+        raw_snap, NetsimSummarySnapshot) else NetsimSummarySnapshot())
+    netsim_by_key = {rec.key: rec for rec in snapshot.emulators}
+    # Only bare-serial netsim records may participate in serial fallback, and
+    # only when the serial belongs to a single tracked emulator with no
+    # qualified netsim record.
+    netsim_by_bare_serial = {
+        rec.serial: rec for rec in snapshot.emulators if rec.key == rec.serial
+    }
+    qualified_netsim_serials = {
+        rec.serial for rec in snapshot.emulators if rec.key != rec.serial
+    }
+
+    emu_keys = _deduplicated_agent_emulators(summary_data)
+    key_serial_pairs = [(k, _resolve_emulator_serial(summary_data, k))
+                        for k in emu_keys]
+    emu_count_per_serial: dict[str, int] = {}
+    for _, ser in key_serial_pairs:
+        emu_count_per_serial[ser] = emu_count_per_serial.get(ser, 0) + 1
+
+    emulators: list[AgentEmulatorSummary] = []
+    dev_meta = summary_data.get('device_metadata', {})
+    emus_map = summary_data.get('emulators', {})
+    for key, serial in key_serial_pairs:
+        netsim_rec = netsim_by_key.get(key)
+        if (netsim_rec is None and emu_count_per_serial.get(serial, 0) == 1 and
+                serial not in qualified_netsim_serials):
+            netsim_rec = netsim_by_bare_serial.get(serial)
+        boot_flags = _extract_boot_flags(dev_meta.get(key),
+                                         emus_map.get(key, {}))
+        emu = _build_emulator_summary(summary_data, ts, extra, key, serial,
+                                      netsim_rec, boot_flags)
+        emulators.append(emu)
+
+    pcap_files = tuple(sorted(f.path for f in snapshot.pcap.files))
+    artifacts = AgentArtifacts(
+        summary_txt=save_outcome.txt_path,
+        csv=save_outcome.csv_path,
+        pcap_files=pcap_files,
+        write_errors=tuple(save_outcome.errors),
+    )
+    netsim = AgentNetsimSummary(
+        daemons=snapshot.daemons,
+        restart_count=snapshot.restart_count,
+        stale_inis=snapshot.stale_inis,
+        pcap=snapshot.pcap,
+    )
+    return AgentSummary(
+        schema_version=AGENT_SUMMARY_SCHEMA_VERSION,
+        status="ok",
+        meta=meta,
+        host=host,
+        emulators=tuple(emulators),
+        netsim=netsim,
+        warnings=(),
+        artifacts=artifacts,
+    )
+
+
+def _to_json_compatible(obj: Any) -> Any:
+    if isinstance(obj, Enum):
+        return obj.value
+    if dataclasses.is_dataclass(obj):
+        return {
+            f.name: _to_json_compatible(getattr(obj, f.name))
+            for f in dataclasses.fields(obj)
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_to_json_compatible(v) for v in obj]
+    if isinstance(obj, dict):
+        return {str(k): _to_json_compatible(v) for k, v in obj.items()}
+    return obj
+
+
+def serialize_agent_output(report: Any, *, ensure_ascii: bool = False) -> str:
+    return json.dumps(
+        _to_json_compatible(report), indent=2, allow_nan=False, ensure_ascii=ensure_ascii)
+
 
 
 _MAX_DURATION_SECS = 365.0 * 86_400.0
@@ -9294,6 +9939,33 @@ def _update_device_summary_meta(
     )
 
 
+MAX_TIME_SERIES_LEN = 43200
+_RE_HOST_RAM_GB = re.compile(r'\((\d+(?:\.\d+)?)GB/(\d+(?:\.\d+)?)GB\)')
+_RE_GPU_MEM_UNIT = re.compile(r'(\d+(?:\.\d+)?)\s*(GB|MB)', re.IGNORECASE)
+_RE_QEMU_THR = re.compile(r'(\d+)\s*thr')
+
+
+def _parse_host_ram_gb(
+        host_ram_str: str) -> tuple[Optional[float], Optional[float]]:
+    if not isinstance(host_ram_str, str):
+        return None, None
+    m = _RE_HOST_RAM_GB.search(host_ram_str)
+    if not m:
+        return None, None
+    return float(m.group(1)), float(m.group(2))
+
+
+def _parse_gpu_mem_gb(gpu_ram_str: str) -> Optional[float]:
+    if not isinstance(gpu_ram_str, str):
+        return None
+    m = _RE_GPU_MEM_UNIT.search(gpu_ram_str)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).upper()
+    return val if unit == 'GB' else (val / 1024.0)
+
+
 class _MonitorSession:
     """Stateful monitoring session mirroring Rust's `Monitor` tick pipeline."""
 
@@ -9354,6 +10026,7 @@ class _MonitorSession:
             'host_ram_iterations': 0,
             'host_ram_sum': 0.0,
             'host_ram_max': 0.0,
+            'host_ram_total_gb': 0.0,
             'netsim_cpu_iterations': 0,
             'netsim_cpu_sum': 0.0,
             'netsim_cpu_max': 0.0,
@@ -9361,7 +10034,8 @@ class _MonitorSession:
             'netsim_ram_sum': 0.0,
             'netsim_ram_max': 0.0,
             'emulators': {},
-            'time_series': deque(maxlen=43200),
+            'time_series': deque(maxlen=MAX_TIME_SERIES_LEN),
+            'extra_series': deque(maxlen=MAX_TIME_SERIES_LEN),
             'netsim_summary': None,
             'exit_reason': ExitReason.INTERRUPTED,
             'host_timeout_ticks': 0,
@@ -9894,9 +10568,10 @@ class _MonitorSession:
                                    not has_live_target),
             )
             e_data = reconciled.entry
-            if tick.devices.get(serial) == 'device' and (not had_guest_result or
-                                                         not is_fresh or
-                                                         shell_failed):
+            guest_task_pending = serial in self.active_tasks.guests
+            if tick.devices.get(serial) == 'device' and (
+                (not is_fresh and guest_task_pending) or shell_failed
+            ):
                 gt_map = self.summary_data['guest_timeout_ticks']
                 gt_map[reconciled.storage_key] = gt_map.get(
                     reconciled.storage_key, 0) + 1
@@ -10099,6 +10774,9 @@ class _MonitorSession:
 
     def _update_host_and_qemu_totals(self, tick: _TickContext) -> None:
         host = tick.host
+        _, ram_tot_val = _parse_host_ram_gb(host.host_ram)
+        if ram_tot_val is not None and ram_tot_val > 0.0:
+            self.summary_data['host_ram_total_gb'] = ram_tot_val
         if _is_valid_metric_str(host.host_total, _HOST_METRIC_INVALID_MARKERS):
             self.summary_data['host_cpu_iterations'] += 1
             h_c = get_val(host.host_total)
@@ -10184,8 +10862,48 @@ class _MonitorSession:
                  if host.unmapped_qemu else 0.0) if host_fresh else nan),
         }
 
+    def _build_host_extra_entries(self, tick: _TickContext) -> dict[str, float]:
+        host = tick.host
+        host_fresh = tick.host_fresh
+        nan = float('nan')
+        ram_used_val, _ = (_parse_host_ram_gb(host.host_ram)
+                           if host_fresh else (None, None))
+        gpu_mem_gb_val = (_parse_gpu_mem_gb(host.gpu_ram)
+                          if host_fresh else None)
+        if (host_fresh and _is_finite_number(self.paging_in_rate) and
+                _is_finite_number(self.paging_out_rate)):
+            if 'pages/s' in self.paging_str:
+                extra_swap_in = nan
+                extra_swap_out = nan
+                extra_pf = float(self.paging_in_rate + self.paging_out_rate)
+            elif 'KB/s' in self.paging_str:
+                extra_swap_in = float(self.paging_in_rate) / 1024.0
+                extra_swap_out = float(self.paging_out_rate) / 1024.0
+                extra_pf = nan
+            else:
+                extra_swap_in = nan
+                extra_swap_out = nan
+                extra_pf = nan
+        else:
+            extra_swap_in = nan
+            extra_swap_out = nan
+            extra_pf = nan
+        return {
+            'host_ram_used_gb':
+                ram_used_val if ram_used_val is not None else nan,
+            'host_gpu_mem_gb':
+                gpu_mem_gb_val if gpu_mem_gb_val is not None else nan,
+            'host_swap_in_mbs':
+                extra_swap_in,
+            'host_swap_out_mbs':
+                extra_swap_out,
+            'host_page_faults':
+                extra_pf,
+        }
+
     def _populate_emulator_series_entries(self, tick: _TickContext,
                                           ts_entry: dict[str, Any],
+                                          extra_entry: dict[str, float],
                                           guest_tick: _GuestTickResult) -> None:
         host = tick.host
         current_metrics = guest_tick.metrics
@@ -10231,8 +10949,19 @@ class _MonitorSession:
                 ts_entry[f'qemu_ram_{key}'] = get_val(
                     host.qemu_stats[curr_s][1], True)
                 m_cs = re.search(r'(\d+)\s*cs', host.qemu_stats[curr_s][1])
-                ts_entry[f'qemu_cs_{key}'] = float(
-                    m_cs.group(1)) if m_cs else 0.0
+                cs_val = int(m_cs.group(1)) if m_cs else 0
+                ts_entry[f'qemu_cs_{key}'] = float(cs_val)
+                m_thr = _RE_QEMU_THR.search(host.qemu_stats[curr_s][1])
+                thr_val = int(m_thr.group(1)) if m_thr else 0
+                extra_entry[f'qemu_threads_{key}'] = (float(thr_val)
+                                                      if thr_val > 0 else nan)
+                extra_entry[f'qemu_cs_opt_{key}'] = (
+                    float(cs_val)
+                    if (m_cs and (thr_val > 0 or cs_val > 0)) else nan)
+                raw_emu_gpu = host.emu_gpu_stats.get(curr_s)
+                extra_entry[f'qemu_gpu_opt_{key}'] = (get_val(raw_emu_gpu, True)
+                                                      if raw_emu_gpu is not None
+                                                      else nan)
                 ts_entry[f'qemu_gpu_{key}'] = get_val(
                     host.emu_gpu_stats.get(curr_s, "0.0%"), True)
             else:
@@ -10240,6 +10969,9 @@ class _MonitorSession:
                 ts_entry[f'qemu_ram_{key}'] = nan
                 ts_entry[f'qemu_cs_{key}'] = nan
                 ts_entry[f'qemu_gpu_{key}'] = nan
+                extra_entry[f'qemu_threads_{key}'] = nan
+                extra_entry[f'qemu_cs_opt_{key}'] = nan
+                extra_entry[f'qemu_gpu_opt_{key}'] = nan
 
     def _attach_netsim_series_entries(self, tick: _TickContext,
                                       ts_entry: dict[str, Any]) -> None:
@@ -10262,12 +10994,14 @@ class _MonitorSession:
                     self.bare_key_serials.add(ns_key)
 
     def _build_tick_series_entries(
-            self, tick: _TickContext,
-            guest_tick: _GuestTickResult) -> dict[str, Any]:
+            self, tick: _TickContext, guest_tick: _GuestTickResult
+    ) -> tuple[dict[str, Any], dict[str, float]]:
         ts_entry = self._build_host_series_entries(tick)
-        self._populate_emulator_series_entries(tick, ts_entry, guest_tick)
+        extra_entry = self._build_host_extra_entries(tick)
+        self._populate_emulator_series_entries(tick, ts_entry, extra_entry,
+                                               guest_tick)
         self._attach_netsim_series_entries(tick, ts_entry)
-        return ts_entry
+        return ts_entry, extra_entry
 
     def _migrate_resolved_bare_keys(self, tick: _TickContext) -> None:
         assert self.netsim_tracker is not None
@@ -10294,8 +11028,10 @@ class _MonitorSession:
                 'host_timeout_ticks', 0) + 1
         if tick.host_fresh:
             self._update_host_and_qemu_totals(tick)
-        ts_entry = self._build_tick_series_entries(tick, guest_tick)
+        ts_entry, extra_entry = self._build_tick_series_entries(
+            tick, guest_tick)
         self.summary_data['time_series'].append(ts_entry)
+        self.summary_data['extra_series'].append(extra_entry)
         self._migrate_resolved_bare_keys(tick)
 
     def _apply_trend(self, key: str, curr_str: str) -> str:
