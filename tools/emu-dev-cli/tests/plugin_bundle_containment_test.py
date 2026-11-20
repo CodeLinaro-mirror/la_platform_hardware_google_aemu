@@ -22,7 +22,6 @@ import stat
 import tempfile
 import unittest
 
-from commands.harness.goldfish_libs import REUSABLE_LIBS_CATALOG
 from commands.harness.plugin_installer import (
     REQUIRED_PLUGIN_FILES,
     SIDECAR_LIBS_CATALOG_RELPATH,
@@ -34,6 +33,7 @@ import install.plugin_bundle as pb
 import install.plugin_bundle_copy as pb_copy
 import install.plugin_bundle_fs as pb_fs
 import install.plugin_bundle_ops as pb_ops
+from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from testlib.plugin_bundle_fixtures import (
     FakeStatResult,
     build_minimal_cli_src,

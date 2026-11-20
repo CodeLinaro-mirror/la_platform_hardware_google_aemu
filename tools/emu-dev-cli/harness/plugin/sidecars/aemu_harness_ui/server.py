@@ -163,7 +163,7 @@ def _load_libs_catalog() -> List[Dict[str, str]]:
     """Loads the reusable-library catalog rendered next to this file.
 
     The sidecar runs standalone and cannot import the CLI, so `emu-dev-cli harness install`
-    writes `libs_catalog.json` from `commands.harness.goldfish_libs.REUSABLE_LIBS_CATALOG`.
+    writes `libs_catalog.json` from `lib.goldfish_libs_catalog.REUSABLE_LIBS_CATALOG`.
     Returns an empty list, with a warning, if the file is missing or malformed.
     """
     try:

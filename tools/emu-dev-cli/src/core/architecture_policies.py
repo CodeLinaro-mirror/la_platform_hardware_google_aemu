@@ -87,6 +87,7 @@ LEGACY_COMMAND_DYNAMIC_IMPORT_PATHS: Final[frozenset[str]] = frozenset({
 
 # Retired legacy facades/modules that must never be reintroduced.
 RETIRED_PATHS: Final[frozenset[str]] = frozenset({
+    "src/commands/harness/goldfish_libs.py",
     "src/lib/agent.py",
     "src/lib/android_build_client.py",
     "src/lib/batched_engine.py",

@@ -23,7 +23,6 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from commands.harness.goldfish_libs import REUSABLE_LIBS_CATALOG
 from commands.harness.ledger import get_harness_base_dir
 from commands.harness.review_aggregation import (
     SHORT_ID_DISPLAY_LEN,
@@ -72,6 +71,7 @@ from commands.harness.review_targets import (
     sanitize_target_id,
     serialize_changed_lines,
 )
+from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 MAX_SWARM_CONCURRENCY: int = 8
 COMMIT_AUDITOR_NAME: str = "commit-and-bug-auditor"
