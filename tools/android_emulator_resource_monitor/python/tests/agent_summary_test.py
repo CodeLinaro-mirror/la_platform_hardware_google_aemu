@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -500,12 +501,44 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
             self.assertEqual(ev['status'], 'error')
             self.assertEqual(ev['error']['code'], expected_code)
 
+        captured = []
+
+        class FakeCp1252Stdout:
+
+            def write(self, s):
+                s.encode('cp1252')
+                captured.append(s)
+                return len(s)
+
+            def flush(self):
+                pass
+
+        rep = erm.AgentErrorReport.create(erm.AgentErrorCode.INVALID_ARGUMENT,
+                                          'bad path 🚀')
+        with patch('sys.stdout', FakeCp1252Stdout()):
+            self.assertTrue(erm._emit_json_stdout(rep))
+        parsed = json.loads(''.join(captured))
+        self.assertEqual(parsed['error']['message'], 'bad path 🚀')
 
     def test_serialize_agent_output_rejects_non_finite_floats(self):
         with self.assertRaisesRegex(ValueError, r'Out of range float values'):
             erm.serialize_agent_output({'bad': float('nan')})
         with self.assertRaisesRegex(ValueError, r'Out of range float values'):
             erm.serialize_agent_output({'bad': float('inf')})
+
+    def test_emit_json_stdout_returns_false_and_emits_internal_error_on_failure(
+            self):
+        for bad_payload in ({'bad': float('nan')}, {'bad': object()}):
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with patch('sys.stdout', out_buf), patch('sys.stderr', err_buf):
+                ok = erm._emit_json_stdout(bad_payload)
+            self.assertFalse(ok)
+            doc = json.loads(out_buf.getvalue())
+            self.assertEqual(doc['schema_version'], 1)
+            self.assertEqual(doc['status'], 'error')
+            self.assertEqual(doc['error']['code'], 'internal_error')
+            self.assertIn('JSON serialization failed:', doc['error']['message'])
 
     def test_schema_contract_v1_keys_enums_and_rounding_match_fixture(self):
         contract_path = os.path.join(
@@ -550,12 +583,21 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
         self.assertEqual(v['meta']['tool'], contract['meta_tool'])
         self.assertIn(v['meta']['implementation'],
                       contract['meta_implementations'])
+        self.assertEqual(erm.EXIT_CODE_OK,
+                         contract['exit_codes']['normal_or_interrupted'])
+        self.assertEqual(
+            erm.EXIT_CODE_ERROR,
+            contract['exit_codes']
+            ['error_or_missing_device_or_write_error_or_internal_error'])
         with patch('sys.stderr', io.StringIO()):
             with self.assertRaises(SystemExit) as cm:
                 erm.parse_cli_args(['--once', '--duration', '5'])
         self.assertEqual(
             cm.exception.code,
             contract['exit_codes']['cli_syntax_or_flag_conflict'])
+        self.assertGreater(len(v['warnings']), 0)
+        self.assertEqual(sorted(v['warnings'][0].keys()),
+                         sorted(contract['warning_keys']))
 
         err_v = json.loads(
             erm.serialize_agent_output(
@@ -573,6 +615,28 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
                          sorted(contract['enums']['daemon_status']))
         self.assertEqual(sorted(c.value for c in erm.AgentErrorCode),
                          sorted(contract['enums']['error_code']))
+        self.assertEqual(sorted(c.value for c in erm.AgentWarningCode),
+                         sorted(contract['enums']['warning_code']))
+        self.assertEqual(sorted(s.value for s in erm.AgentWarningSeverity),
+                         sorted(contract['enums']['warning_severity']))
+
+        thresholds = contract['warning_thresholds']
+        self.assertEqual(erm._HOST_CPU_WARN_PCT,
+                         thresholds['host_cpu_warn_pct'])
+        self.assertEqual(erm._HOST_CPU_CRIT_PCT,
+                         thresholds['host_cpu_crit_pct'])
+        self.assertEqual(erm._HOST_RAM_WARN_PCT,
+                         thresholds['host_ram_warn_pct'])
+        self.assertEqual(erm._HOST_RAM_CRIT_PCT,
+                         thresholds['host_ram_crit_pct'])
+        self.assertEqual(erm._GUEST_CPU_WARN_PCT,
+                         thresholds['guest_cpu_warn_pct'])
+        self.assertEqual(erm._GUEST_RAM_WARN_PCT,
+                         thresholds['guest_ram_warn_pct'])
+        self.assertEqual(erm._GUEST_DISK_WARN_PCT,
+                         thresholds['guest_disk_warn_pct'])
+        self.assertEqual(erm._GUEST_DISK_CRIT_PCT,
+                         thresholds['guest_disk_crit_pct'])
 
         self.assertEqual(contract['rounding_rules']['mode'],
                          'half_away_from_zero')
@@ -593,6 +657,662 @@ class TestAgentSummaryJsonContract(test_support.MonitorTestCase):
             if expected == 0.0:
                 self.assertFalse(math.copysign(1.0, actual) < 0.0,
                                  f'expected +0.0 for {inp}')
+
+    def test_single_tick_once_json_keeps_cwd_quiet(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_cwd = os.getcwd()
+            out_buf = io.StringIO()
+            exit_codes = []
+            os.chdir(tmpdir)
+            try:
+                with patch('sys.argv', [
+                        'emulator_resource_monitor.py', '--once', '-f', 'json',
+                        '--no-netsim-log', '--auto-save-interval', '0'
+                ]), \
+                        patch('emulator_resource_monitor._prime_host_baseline',
+                              return_value=(100, 50, 1.0)) as mock_prime, \
+                        patch('emulator_resource_monitor.get_host_stats',
+                              return_value=_sample_host_tuple()), \
+                        patch('emulator_resource_monitor.get_devices',
+                              return_value={'emulator-5554': 'device'}), \
+                        patch('emulator_resource_monitor.get_guest_stats',
+                              return_value=(
+                                  _guest_model('Pixel 8'), False, '20.0%',
+                                  '10.0%',
+                                  '40.0% (1.0GB/4.0GB, 0 errs, '
+                                  '15% (1G used/6G avail) data)',
+                                  '0.0 MB')), \
+                        patch('emulator_resource_monitor.discover_adb_path',
+                              return_value='/usr/bin/adb'), \
+                        patch('sys.stdout', out_buf), \
+                        patch('os._exit', side_effect=exit_codes.append):
+                    erm.main()
+            finally:
+                os.chdir(prev_cwd)
+
+            self.assertEqual(exit_codes, [0])
+            self.assertTrue(mock_prime.called)
+            self.assertEqual(os.listdir(tmpdir), [],
+                             'JSON mode without -o must keep cwd untouched')
+            doc = json.loads(out_buf.getvalue())
+            self.assertEqual(doc['schema_version'], 1)
+            self.assertEqual(doc['status'], 'ok')
+            self.assertIsNone(doc['artifacts']['summary_txt'])
+            self.assertEqual(doc['meta']['iterations'], 1)
+            self.assertEqual(doc['meta']['exit_reason'], 'once_completed')
+            self.assertEqual(doc['host']['ram_total_gb'], 16.0)
+            self.assertEqual(doc['emulators'][0]['host_qemu']['threads']['avg'],
+                             32.0)
+
+    def test_json_explicit_out_dir_writes_artifacts_without_console_banner(
+            self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = os.path.join(tmpdir, 'json_artifacts')
+            art_buf = io.StringIO()
+            art_codes = []
+            with patch('sys.argv', [
+                    'emulator_resource_monitor.py', '--once', '-f', 'json',
+                    '-o', out_dir, '--csv', '--no-netsim-log',
+                    '--auto-save-interval', '0'
+            ]), \
+                    patch('emulator_resource_monitor._prime_host_baseline',
+                          return_value=(100, 50, 1.0)), \
+                    patch('emulator_resource_monitor.get_host_stats',
+                          return_value=_sample_host_tuple()), \
+                    patch('emulator_resource_monitor.get_devices',
+                          return_value={'emulator-5554': 'device'}), \
+                    patch('emulator_resource_monitor.get_guest_stats',
+                          return_value=(_guest_model('Pixel 8'), False,
+                                        '20.0%', '10.0%',
+                                        '40.0% (1.0GB/4.0GB, 0 errs, 15% (1G used/6G avail) data)',
+                                        '0.0 MB')), \
+                    patch('emulator_resource_monitor.discover_adb_path',
+                          return_value='/usr/bin/adb'), \
+                    patch('sys.stdout', art_buf), \
+                    patch('os._exit', side_effect=art_codes.append):
+                erm.main()
+            self.assertEqual(art_codes, [0])
+            art_doc = json.loads(art_buf.getvalue())
+            self.assertEqual(art_doc['status'], 'ok')
+            self.assertTrue(os.path.isfile(art_doc['artifacts']['summary_txt']))
+            self.assertTrue(os.path.isfile(art_doc['artifacts']['csv']))
+
+    def test_json_validation_and_runtime_errors_emit_single_error_report(self):
+        err_buf = io.StringIO()
+        err_codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--duration=0', '-f', 'json'
+        ]), \
+                patch('sys.stdout', err_buf), \
+                patch('os._exit', side_effect=err_codes.append):
+            erm.main()
+        self.assertEqual(err_codes, [1])
+        err_doc = json.loads(err_buf.getvalue())
+        self.assertEqual(err_doc['status'], 'error')
+        self.assertEqual(err_doc['error']['code'], 'invalid_argument')
+
+        crash_buf = io.StringIO()
+        crash_codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json',
+                '--no-netsim-log', '--auto-save-interval', '0'
+        ]), \
+                patch('emulator_resource_monitor._prime_host_baseline',
+                      side_effect=RuntimeError('boom')), \
+                patch('sys.stdout', crash_buf), \
+                patch('sys.stderr', io.StringIO()), \
+                patch('os._exit', side_effect=crash_codes.append):
+            erm.main()
+        self.assertEqual(crash_codes, [1])
+        crash_doc = json.loads(crash_buf.getvalue())
+        self.assertEqual(crash_doc['status'], 'error')
+        self.assertEqual(crash_doc['error']['code'], 'internal_error')
+        self.assertIn('boom', crash_doc['error']['message'])
+
+    def test_json_startup_interrupt_emits_zero_iter_summary(self):
+        int_buf = io.StringIO()
+        int_codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json',
+                '--no-netsim-log', '--auto-save-interval', '0'
+        ]), \
+                patch('emulator_resource_monitor.get_static_hardware_info',
+                      side_effect=KeyboardInterrupt), \
+                patch('emulator_resource_monitor.discover_adb_path',
+                      return_value='/usr/bin/adb'), \
+                patch('sys.stdout', int_buf), \
+                patch('os._exit', side_effect=int_codes.append):
+            erm.main()
+        self.assertEqual(int_codes, [0])
+        int_doc = json.loads(int_buf.getvalue())
+        self.assertEqual(int_doc['status'], 'ok')
+        self.assertEqual(int_doc['meta']['iterations'], 0)
+        self.assertEqual(int_doc['meta']['exit_reason'], 'interrupted')
+
+    def test_json_save_summary_exception_populates_write_errors(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_buf = io.StringIO()
+            save_codes = []
+            with patch('sys.argv', [
+                    'emulator_resource_monitor.py', '--once', '-f', 'json',
+                    '-o', tmpdir, '--no-netsim-log', '--auto-save-interval', '0'
+            ]), \
+                    patch('emulator_resource_monitor._prime_host_baseline',
+                          return_value=(100, 50, 1.0)), \
+                    patch('emulator_resource_monitor.get_host_stats',
+                          return_value=_sample_host_tuple()), \
+                    patch('emulator_resource_monitor.get_devices',
+                          return_value={}), \
+                    patch('emulator_resource_monitor.save_summary',
+                          side_effect=RuntimeError('write exploded')), \
+                    patch('sys.stdout', save_buf), \
+                    patch('sys.stderr', io.StringIO()), \
+                    patch('os._exit', side_effect=save_codes.append):
+                erm.main()
+            self.assertEqual(save_codes, [1])
+            save_doc = json.loads(save_buf.getvalue())
+            self.assertEqual(save_doc['status'], 'ok')
+            self.assertTrue(
+                any('write exploded' in e
+                    for e in save_doc['artifacts']['write_errors']))
+
+    def test_json_outer_main_exception_emits_internal_error_report(self):
+        outer_buf = io.StringIO()
+        outer_codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json'
+        ]), \
+                patch('emulator_resource_monitor.validate_cli_args',
+                      side_effect=RuntimeError('unexpected validation boom')), \
+                patch('sys.stdout', outer_buf), \
+                patch('sys.stderr', io.StringIO()), \
+                patch('os._exit', side_effect=outer_codes.append):
+            erm.main()
+        self.assertEqual(outer_codes, [1])
+        outer_doc = json.loads(outer_buf.getvalue())
+        self.assertEqual(outer_doc['status'], 'error')
+        self.assertEqual(outer_doc['error']['code'], 'internal_error')
+        self.assertIn('RuntimeError: unexpected validation boom',
+                      outer_doc['error']['message'])
+        self.assertIn('Unexpected error while producing the JSON report:',
+                      outer_doc['error']['message'])
+        self.assertIn('Check stderr for the traceback.',
+                      outer_doc['error']['message'])
+
+    def test_json_outer_main_keyerror_includes_context_and_type(self):
+        outer_buf = io.StringIO()
+        outer_codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json',
+                '--no-netsim-log', '--auto-save-interval', '0',
+        ]), \
+                patch('emulator_resource_monitor.build_agent_summary',
+                      side_effect=KeyError('x')), \
+                patch('emulator_resource_monitor._prime_host_baseline',
+                      return_value=(0, 0, 1.0)), \
+                patch('emulator_resource_monitor.get_host_stats',
+                      return_value=_sample_host_tuple()), \
+                patch('emulator_resource_monitor.get_devices',
+                      return_value={}), \
+                patch('emulator_resource_monitor._collect_host_environment',
+                      return_value=_sample_env()), \
+                patch('sys.stdout', outer_buf), \
+                patch('sys.stderr', io.StringIO()), \
+                patch('os._exit', side_effect=outer_codes.append):
+            erm.main()
+        self.assertEqual(outer_codes, [1])
+        doc = json.loads(outer_buf.getvalue())
+        self.assertEqual(doc['error']['code'], 'internal_error')
+        self.assertEqual(
+            doc['error']['message'],
+            "Unexpected error while producing the JSON report: "
+            "KeyError: 'x'. Check stderr for the traceback.",
+        )
+
+    def test_json_emission_masks_shutdown_signals_and_captures_end_time(self):
+        orig_int = signal.getsignal(signal.SIGINT)
+        orig_term = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGINT, orig_int)
+        self.addCleanup(signal.signal, signal.SIGTERM, orig_term)
+        sentinel = lambda *_args: None
+        signal.signal(signal.SIGINT, sentinel)
+        signal.signal(signal.SIGTERM, sentinel)
+        seen_signals = []
+        now = [1_700_000_000.0]
+
+        def fake_env(*_args, **_kwargs):
+            seen_signals.append((
+                signal.getsignal(signal.SIGINT),
+                signal.getsignal(signal.SIGTERM),
+            ))
+            # Advance clock inside env check; duration must exclude it.
+            now[0] += 5.0
+            return _sample_env()
+
+        outcome = erm.SessionOutcome(
+            summary_data={
+                'start_time': 1_700_000_000.0,
+                'iterations': 1,
+                'exit_reason': erm.ExitReason.ONCE_COMPLETED,
+                'emulators': {},
+                'device_metadata': {},
+                'time_series': [],
+                'extra_series': [],
+            },
+            exit_code=0,
+            exit_reason=erm.ExitReason.ONCE_COMPLETED,
+            target_device_seen=True,
+            save_outcome=erm.SaveOutcome(),
+        )
+        out_buf = io.StringIO()
+        codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json',
+                '--no-netsim-log', '--auto-save-interval', '0',
+        ]), \
+                patch('emulator_resource_monitor.run_session',
+                      return_value=outcome), \
+                patch('emulator_resource_monitor.time.time',
+                      side_effect=lambda: now[0]), \
+                patch('emulator_resource_monitor._collect_host_environment',
+                      side_effect=fake_env), \
+                patch('sys.stdout', out_buf), \
+                patch('os._exit', side_effect=codes.append):
+            erm.main()
+
+        self.assertEqual(codes, [0])
+        self.assertEqual(seen_signals, [(signal.SIG_IGN, signal.SIG_IGN)])
+        self.assertEqual(
+            (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)),
+            (sentinel, sentinel),
+        )
+        doc = json.loads(out_buf.getvalue())
+        self.assertEqual(doc['meta']['duration_secs'], 0.0)
+
+    def test_json_device_port_reuse_excludes_bystander_extra_series(self):
+        host_ticks = [
+            ('10.0%', {
+                'emulator-5554': ('15.0%', '1024.0 MB (12 thr, 5 cs)')
+            }, '0.0%', '30.0% (4.0GB/16.0GB)', '0.0%', 0, 0, [], '0.0MB', {
+                'emulator-5554': 101
+            }, '0.0%', '0.0MB', {
+                'emulator-5554': '10.0%'
+            }, 'N/A', '0.0MB/s', 0.0, 0.0, 'N/A', {
+                'emulator-5554': 'Target_AVD'
+            }),
+            ('10.0%', {
+                'emulator-5554': ('95.0%', '8192.0 MB (88 thr, 999 cs)')
+            }, '0.0%', '30.0% (4.0GB/16.0GB)', '0.0%', 0, 0, [], '0.0MB', {
+                'emulator-5554': 303
+            }, '0.0%', '0.0MB', {
+                'emulator-5554': '90.0%'
+            }, 'N/A', '0.0MB/s', 0.0, 0.0, 'N/A', {
+                'emulator-5554': 'Bystander_AVD'
+            }),
+        ]
+        tick_idx = [0]
+
+        def fake_host():
+            return host_ticks[min(tick_idx[0], len(host_ticks) - 1)]
+
+        def fake_sleep(_):
+            tick_idx[0] += 1
+            if tick_idx[0] >= len(host_ticks):
+                raise KeyboardInterrupt
+
+        out_buf = io.StringIO()
+        codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--device', 'Target_AVD', '-f',
+                'json', '--no-netsim-log', '--auto-save-interval', '0', '-i',
+                '1.0'
+        ]), \
+                patch('emulator_resource_monitor._prime_host_baseline',
+                      return_value=(0, 0, 1.0)), \
+                patch('emulator_resource_monitor.get_host_stats',
+                      side_effect=fake_host), \
+                patch('emulator_resource_monitor.get_devices',
+                      return_value={'emulator-5554': 'device'}), \
+                patch('emulator_resource_monitor.get_guest_stats',
+                      return_value=(_guest_model('Pixel 8'), False, '10.0%',
+                                    '10.0%',
+                                    '30.0% (1.0GB/4.0GB, 0 errs, 10% (1G used/9G avail) data)',
+                                    '0.0 MB')), \
+                patch('emulator_resource_monitor.discover_adb_path',
+                      return_value='/usr/bin/adb'), \
+                patch('time.sleep', side_effect=fake_sleep), \
+                patch('sys.stdout', out_buf), \
+                patch('os._exit', side_effect=codes.append):
+            erm.main()
+
+        self.assertEqual(codes, [0])
+        doc = json.loads(out_buf.getvalue())
+        self.assertEqual(len(doc['emulators']), 1)
+        hq = doc['emulators'][0]['host_qemu']
+        self.assertEqual(hq['cpu_pct']['peak'], 15.0)
+        self.assertEqual(hq['ram_mb']['peak'], 1024.0)
+        self.assertEqual(hq['threads']['peak'], 12.0)
+        self.assertEqual(hq['gpu_pct']['peak'], 10.0)
+
+    def test_json_blank_out_dir_keeps_cwd_quiet(self):
+        for raw in ('', '   ', '\t'):
+            args = erm.parse_cli_args(['--format', 'json', '--out-dir', raw])
+            plan = erm.OutputWritePlan.from_args(args)
+            self.assertEqual(plan.target_dir, '.')
+            self.assertFalse(plan.save_txt)
+            self.assertFalse(plan.writes_target_dir())
+
+        explicit_args = erm.parse_cli_args(
+            ['--format', 'json', '-o', '/tmp/reports'])
+        explicit_plan = erm.OutputWritePlan.from_args(explicit_args)
+        self.assertTrue(explicit_plan.save_txt)
+        self.assertTrue(explicit_plan.writes_target_dir())
+
+    def test_json_device_not_found_and_loop_crash_skip_orphan_summary_files(
+            self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_buf = io.StringIO()
+            codes = []
+            with patch('sys.argv', [
+                    'emulator_resource_monitor.py', '--once', '-f', 'json',
+                    '--device', 'Missing_AVD', '-o', tmpdir, '--csv',
+                    '--no-netsim-log', '--auto-save-interval', '0'
+            ]), \
+                    patch('emulator_resource_monitor._prime_host_baseline',
+                          return_value=(0, 0, 1.0)), \
+                    patch('emulator_resource_monitor.get_host_stats',
+                          return_value=_sample_host_tuple()), \
+                    patch('emulator_resource_monitor.get_devices',
+                          return_value={}), \
+                    patch('emulator_resource_monitor.discover_adb_path',
+                          return_value='/usr/bin/adb'), \
+                    patch('sys.stdout', out_buf), \
+                    patch('sys.stderr', io.StringIO()), \
+                    patch('os._exit', side_effect=codes.append):
+                erm.main()
+            self.assertEqual(codes, [1])
+            doc = json.loads(out_buf.getvalue())
+            self.assertEqual(doc['status'], 'error')
+            self.assertEqual(doc['error']['code'], 'device_not_found')
+            self.assertEqual(
+                doc['error']['message'],
+                "Device 'Missing_AVD' was not found in 'adb devices' "
+                "or running host emulators before the run completed. "
+                "Check 'adb devices' or verify the AVD name.",
+            )
+            self.assertEqual(os.listdir(tmpdir), [],
+                             'device_not_found must not leave orphan files')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            codes = []
+            with patch('sys.argv', [
+                    'emulator_resource_monitor.py', '--once', '-f', 'json',
+                    '-o', tmpdir, '--csv', '--no-netsim-log',
+                    '--auto-save-interval', '0'
+            ]), \
+                    patch('emulator_resource_monitor._prime_host_baseline',
+                          return_value=(0, 0, 1.0)), \
+                    patch('emulator_resource_monitor.get_host_stats',
+                          return_value=_sample_host_tuple()), \
+                    patch('emulator_resource_monitor.get_devices',
+                          return_value={}), \
+                    patch('emulator_resource_monitor._MonitorSession._apply_trends_and_render',
+                          side_effect=RuntimeError('mid-loop boom')), \
+                    patch('emulator_resource_monitor.discover_adb_path',
+                          return_value='/usr/bin/adb'), \
+                    patch('sys.stdout', out_buf), \
+                    patch('sys.stderr', err_buf), \
+                    patch('os._exit', side_effect=codes.append):
+                erm.main()
+            self.assertEqual(codes, [1])
+            doc = json.loads(out_buf.getvalue())
+            self.assertEqual(doc['status'], 'error')
+            self.assertEqual(doc['error']['code'], 'internal_error')
+            self.assertIn(
+                'Internal error in the monitoring loop: mid-loop boom',
+                doc['error']['message'])
+            self.assertIn('Skipping final summary save in JSON mode',
+                          err_buf.getvalue())
+            self.assertIn(tmpdir, err_buf.getvalue())
+            self.assertEqual(os.listdir(tmpdir), [],
+                             'JSON loop crash must not leave orphan files')
+
+    def test_json_serialization_fallback_forces_exit_code_1(self):
+        out_buf = io.StringIO()
+        codes = []
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json',
+                '--no-netsim-log', '--auto-save-interval', '0'
+        ]), \
+                patch('emulator_resource_monitor._prime_host_baseline',
+                      return_value=(0, 0, 1.0)), \
+                patch('emulator_resource_monitor.get_host_stats',
+                      return_value=_sample_host_tuple()), \
+                patch('emulator_resource_monitor.get_devices',
+                      return_value={}), \
+                patch('emulator_resource_monitor.build_agent_summary',
+                      return_value={'corrupt': float('nan')}), \
+                patch('emulator_resource_monitor.discover_adb_path',
+                      return_value='/usr/bin/adb'), \
+                patch('sys.stdout', out_buf), \
+                patch('sys.stderr', io.StringIO()), \
+                patch('os._exit', side_effect=codes.append):
+            erm.main()
+        self.assertEqual(codes, [1])
+        doc = json.loads(out_buf.getvalue())
+        self.assertEqual(doc['status'], 'error')
+        self.assertEqual(doc['error']['code'], 'internal_error')
+        self.assertIn('JSON serialization failed:', doc['error']['message'])
+
+    def test_json_stdout_broken_pipe_exits_1_once_and_terminates_children(self):
+
+        class _BrokenPipeStdout:
+
+            def __init__(self):
+                self.write_calls = 0
+
+            def write(self, _s):
+                self.write_calls += 1
+                raise BrokenPipeError(32, 'Broken pipe')
+
+            def flush(self):
+                raise BrokenPipeError(32, 'Broken pipe')
+
+        broken = _BrokenPipeStdout()
+        codes = []
+        err_buf = io.StringIO()
+        with patch('sys.argv', [
+                'emulator_resource_monitor.py', '--once', '-f', 'json',
+                '--no-netsim-log', '--auto-save-interval', '0'
+        ]), \
+                patch('emulator_resource_monitor._prime_host_baseline',
+                      return_value=(0, 0, 1.0)), \
+                patch('emulator_resource_monitor.get_host_stats',
+                      return_value=_sample_host_tuple()), \
+                patch('emulator_resource_monitor.get_devices',
+                      return_value={}), \
+                patch('emulator_resource_monitor.discover_adb_path',
+                      return_value='/usr/bin/adb'), \
+                patch('emulator_resource_monitor._terminate_active_child_procs') as mock_term, \
+                patch('sys.stdout', broken), \
+                patch('sys.stderr', err_buf), \
+                patch('os._exit', side_effect=codes.append):
+            erm.main()
+        self.assertEqual(codes, [1])
+        self.assertEqual(broken.write_calls, 1,
+                         'must not retry stdout write after BrokenPipeError')
+        self.assertTrue(mock_term.called,
+                        'child process cleanup must still run on stdout error')
+        self.assertIn('Failed to write JSON output:', err_buf.getvalue())
+
+    def test_agent_summary_warnings_and_deterministic_sorting(self):
+        summary, save_out = _rich_session_fixture()
+        _, v = _build_fixture_json(summary, save_out)
+
+        ordered = [(w['severity'], w['code'], w['scope'])
+                   for w in v['warnings']]
+        self.assertEqual(
+            ordered,
+            [
+                ('critical', 'high_host_cpu', 'host'),
+                ('critical', 'high_disk_usage', 'Pixel_8_emulator-5554'),
+                ('warning', 'high_host_ram', 'host'),
+                ('warning', 'high_guest_cpu', 'Pixel_8_emulator-5554'),
+                ('warning', 'high_guest_ram', 'Pixel_8_emulator-5554'),
+                ('warning', 'boot_incomplete', 'Pixel_8_emulator-5554'),
+                ('warning', 'host_sample_timeout', 'host'),
+                ('warning', 'guest_shell_timeout', 'Pixel_8_emulator-5554'),
+                ('warning', 'netsim_daemon_orphaned', 'netsim'),
+                ('warning', 'netsim_daemon_restarted', 'netsim'),
+                ('info', 'netsim_stale_ini', 'netsim'),
+                ('info', 'unmapped_qemu_processes', 'host'),
+                ('info', 'logcat_errors_detected', 'Pixel_8_emulator-5554'),
+            ],
+        )
+        by_code = {w['code']: w['message'] for w in v['warnings']}
+        self.assertEqual(
+            by_code['high_host_cpu'],
+            'Host CPU peaked at 96.3% (critical threshold 95%)',
+        )
+        self.assertEqual(
+            by_code['high_host_ram'],
+            'Host RAM peaked at 91.0% (warning threshold 90%)',
+        )
+        self.assertIn(
+            'timed out or failed on 2 tick(s)',
+            by_code['guest_shell_timeout'],
+        )
+
+    def test_warning_threshold_boundaries_and_tie_break_sorting(self):
+
+        def _cpu_warnings(peak: float):
+            s = {
+                'start_time': 1_700_000_000.0,
+                'iterations': 1,
+                'exit_reason': erm.ExitReason.ONCE_COMPLETED,
+                'emulators': {},
+                'device_metadata': {},
+                'time_series': [{
+                    'host_cpu': peak,
+                }],
+                'extra_series': [],
+            }
+            return erm.build_agent_summary(
+                s,
+                end_time=1_700_000_001.0,
+                interval_secs=2.0,
+                device_filter=None,
+                env=_sample_env(),
+                save_outcome=erm.SaveOutcome(),
+            ).warnings
+
+        self.assertEqual(_cpu_warnings(89.9), ())
+
+        warn_90 = _cpu_warnings(90.0)
+        self.assertEqual(len(warn_90), 1)
+        self.assertEqual(warn_90[0].severity, erm.AgentWarningSeverity.WARNING)
+        self.assertEqual(warn_90[0].code, erm.AgentWarningCode.HIGH_HOST_CPU)
+        self.assertEqual(
+            warn_90[0].message,
+            'Host CPU peaked at 90.0% (warning threshold 90%)',
+        )
+
+        crit_95 = _cpu_warnings(95.0)
+        self.assertEqual(len(crit_95), 1)
+        self.assertEqual(crit_95[0].severity, erm.AgentWarningSeverity.CRITICAL)
+        self.assertEqual(crit_95[0].code, erm.AgentWarningCode.HIGH_HOST_CPU)
+        self.assertEqual(
+            crit_95[0].message,
+            'Host CPU peaked at 95.0% (critical threshold 95%)',
+        )
+
+        s = {
+            'start_time': 1_700_000_000.0,
+            'iterations': 1,
+            'exit_reason': erm.ExitReason.ONCE_COMPLETED,
+            'emulators': {
+                'Zed_emulator-5556': {
+                    'name': 'Zed',
+                    'current_serial': 'emulator-5556',
+                },
+                'Alpha_emulator-5554': {
+                    'name': 'Alpha',
+                    'current_serial': 'emulator-5554',
+                },
+            },
+            'device_metadata': {},
+            'time_series': [{
+                'emu_cpu_adj_Zed_emulator-5556': 90.0,
+                'emu_cpu_adj_Alpha_emulator-5554': 91.0,
+                'emu_ram_Zed_emulator-5556': 90.0,
+            }],
+            'extra_series': [],
+        }
+        agent = erm.build_agent_summary(
+            s,
+            end_time=1_700_000_001.0,
+            interval_secs=2.0,
+            device_filter=None,
+            env=_sample_env(),
+            save_outcome=erm.SaveOutcome(),
+        )
+        keys = [(w.severity, w.code, w.scope) for w in agent.warnings]
+        self.assertEqual(
+            keys,
+            [
+                (erm.AgentWarningSeverity.WARNING,
+                 erm.AgentWarningCode.HIGH_GUEST_CPU, 'Alpha_emulator-5554'),
+                (erm.AgentWarningSeverity.WARNING,
+                 erm.AgentWarningCode.HIGH_GUEST_CPU, 'Zed_emulator-5556'),
+                (erm.AgentWarningSeverity.WARNING,
+                 erm.AgentWarningCode.HIGH_GUEST_RAM, 'Zed_emulator-5556'),
+            ],
+        )
+
+    def test_boot_incomplete_latch_matrix(self):
+        for label, known, obs, done, expect_warn in [
+            ('active_boot', True, True, False, True),
+            ('unknown_boot_state', False, True, False, False),
+            ('never_observed_booting', True, False, False, False),
+            ('already_booted', True, True, True, False),
+        ]:
+            summary = {
+                'start_time': 1_700_000_000.0,
+                'iterations': 1,
+                'exit_reason': erm.ExitReason.ONCE_COMPLETED,
+                'emulators': {
+                    'Pixel_8_emulator-5554': {
+                        'name': 'Pixel_8',
+                        'current_serial': 'emulator-5554',
+                        'current_pid': 101,
+                    }
+                },
+                'device_metadata': {
+                    'Pixel_8_emulator-5554':
+                        erm.DeviceSummaryMeta(
+                            serial='emulator-5554',
+                            avd_name='Pixel_8',
+                            boot_state_known=known,
+                            boot_observed_booting=obs,
+                            boot_completed=done,
+                        ),
+                },
+                'time_series': [],
+                'extra_series': [],
+            }
+            agent = erm.build_agent_summary(
+                summary,
+                end_time=1_700_000_001.0,
+                interval_secs=2.0,
+                device_filter=None,
+                env=_sample_env(),
+                save_outcome=erm.SaveOutcome(),
+            )
+            has_warn = any(w.code == erm.AgentWarningCode.BOOT_INCOMPLETE
+                           for w in agent.warnings)
+            self.assertEqual(has_warn, expect_warn, label)
 
     def test_non_ascii_utf8_keys_paths_and_dummy_avd_normalization(self):
         utf8_key = '测试_🚀_é_emulator-5554'

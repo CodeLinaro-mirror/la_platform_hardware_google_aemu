@@ -8778,9 +8778,52 @@ class ExitReason(str, Enum):
 
 
 AGENT_SUMMARY_SCHEMA_VERSION = 1
+EXIT_CODE_OK = 0
+EXIT_CODE_ERROR = 1
 
 _AGENT_TOOL_NAME = "android_emulator_resource_monitor"
 _AGENT_IMPLEMENTATION_NAME = "python"
+
+_HOST_CPU_WARN_PCT = 90.0
+_HOST_CPU_CRIT_PCT = 95.0
+_HOST_RAM_WARN_PCT = 90.0
+_HOST_RAM_CRIT_PCT = 95.0
+_GUEST_CPU_WARN_PCT = 90.0
+_GUEST_RAM_WARN_PCT = 90.0
+_GUEST_DISK_WARN_PCT = 90.0
+_GUEST_DISK_CRIT_PCT = 95.0
+
+
+class AgentWarningSeverity(str, Enum):
+    CRITICAL = "critical"
+    WARNING = "warning"
+    INFO = "info"
+
+
+_WARNING_SEVERITY_RANK = {
+    AgentWarningSeverity.CRITICAL: 0,
+    AgentWarningSeverity.WARNING: 1,
+    AgentWarningSeverity.INFO: 2,
+}
+
+
+class AgentWarningCode(str, Enum):
+    HIGH_HOST_CPU = "high_host_cpu"
+    HIGH_HOST_RAM = "high_host_ram"
+    HIGH_GUEST_CPU = "high_guest_cpu"
+    HIGH_GUEST_RAM = "high_guest_ram"
+    HIGH_DISK_USAGE = "high_disk_usage"
+    BOOT_INCOMPLETE = "boot_incomplete"
+    HOST_SAMPLE_TIMEOUT = "host_sample_timeout"
+    GUEST_SHELL_TIMEOUT = "guest_shell_timeout"
+    NETSIM_DAEMON_ORPHANED = "netsim_daemon_orphaned"
+    NETSIM_DAEMON_RESTARTED = "netsim_daemon_restarted"
+    NETSIM_STALE_INI = "netsim_stale_ini"
+    UNMAPPED_QEMU_PROCESSES = "unmapped_qemu_processes"
+    LOGCAT_ERRORS_DETECTED = "logcat_errors_detected"
+
+
+_WARNING_CODE_RANK = {code: idx for idx, code in enumerate(AgentWarningCode)}
 
 
 class AgentErrorCode(str, Enum):
@@ -8880,6 +8923,14 @@ class AgentNetsimSummary:
 
 
 @dataclasses.dataclass(frozen=True)
+class AgentWarning:
+    code: AgentWarningCode
+    severity: AgentWarningSeverity
+    scope: str
+    message: str
+
+
+@dataclasses.dataclass(frozen=True)
 class AgentArtifacts:
     summary_txt: Optional[str]
     csv: Optional[str]
@@ -8895,7 +8946,7 @@ class AgentSummary:
     host: AgentHostSummary
     emulators: tuple[AgentEmulatorSummary, ...]
     netsim: AgentNetsimSummary
-    warnings: tuple[Any, ...]
+    warnings: tuple[AgentWarning, ...]
     artifacts: AgentArtifacts
 
 
@@ -9304,6 +9355,141 @@ def _build_emulator_summary(
     )
 
 
+def _append_peak_threshold_warning(
+    warnings: list[AgentWarning],
+    metric: Optional[MetricSummary],
+    warn_pct: float,
+    crit_pct: Optional[float],
+    code: AgentWarningCode,
+    scope: str,
+    label: str,
+) -> None:
+    if metric is not None and metric.peak >= warn_pct:
+        if crit_pct is not None and metric.peak >= crit_pct:
+            sev = AgentWarningSeverity.CRITICAL
+            note = f"critical threshold {crit_pct:.0f}%"
+        else:
+            sev = AgentWarningSeverity.WARNING
+            note = f"warning threshold {warn_pct:.0f}%"
+        warnings.append(
+            AgentWarning(
+                code=code,
+                severity=sev,
+                scope=scope,
+                message=f"{label} peaked at {metric.peak:.1f}% ({note})",
+            ))
+
+
+def _collect_emulator_warnings(warnings: list[AgentWarning],
+                               emu: AgentEmulatorSummary,
+                               boot_flags: _BootFlags) -> None:
+    _append_peak_threshold_warning(warnings, emu.guest.cpu_pct,
+                                   _GUEST_CPU_WARN_PCT, None,
+                                   AgentWarningCode.HIGH_GUEST_CPU, emu.key,
+                                   "Guest CPU")
+    _append_peak_threshold_warning(warnings, emu.guest.ram_pct,
+                                   _GUEST_RAM_WARN_PCT, None,
+                                   AgentWarningCode.HIGH_GUEST_RAM, emu.key,
+                                   "Guest RAM")
+    _append_peak_threshold_warning(warnings, emu.guest.data_disk_pct,
+                                   _GUEST_DISK_WARN_PCT, _GUEST_DISK_CRIT_PCT,
+                                   AgentWarningCode.HIGH_DISK_USAGE, emu.key,
+                                   "Guest /data disk usage")
+    if (boot_flags.state_known and boot_flags.observed_booting and
+            not boot_flags.completed):
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.BOOT_INCOMPLETE,
+                severity=AgentWarningSeverity.WARNING,
+                scope=emu.key,
+                message="Device was still booting when monitoring ended",
+            ))
+    if emu.guest_timeout_ticks > 0:
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.GUEST_SHELL_TIMEOUT,
+                severity=AgentWarningSeverity.WARNING,
+                scope=emu.key,
+                message=(f"Guest ADB shell timed out or failed on "
+                         f"{emu.guest_timeout_ticks} tick(s)"),
+            ))
+    if emu.guest.emu_errors_peak is not None and emu.guest.emu_errors_peak > 0:
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.LOGCAT_ERRORS_DETECTED,
+                severity=AgentWarningSeverity.INFO,
+                scope=emu.key,
+                message=(f"Guest logcat reported up to "
+                         f"{emu.guest.emu_errors_peak} error(s)"),
+            ))
+
+
+def _collect_host_warnings(warnings: list[AgentWarning],
+                           host: AgentHostSummary) -> None:
+    _append_peak_threshold_warning(warnings, host.cpu_pct, _HOST_CPU_WARN_PCT,
+                                   _HOST_CPU_CRIT_PCT,
+                                   AgentWarningCode.HIGH_HOST_CPU, "host",
+                                   "Host CPU")
+    _append_peak_threshold_warning(warnings, host.ram_pct, _HOST_RAM_WARN_PCT,
+                                   _HOST_RAM_CRIT_PCT,
+                                   AgentWarningCode.HIGH_HOST_RAM, "host",
+                                   "Host RAM")
+    if host.host_timeout_ticks > 0:
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.HOST_SAMPLE_TIMEOUT,
+                severity=AgentWarningSeverity.WARNING,
+                scope="host",
+                message=(f"Host sampler timed out on "
+                         f"{host.host_timeout_ticks} tick(s)"),
+            ))
+    if ((host.unmapped_qemu_cpu_pct is not None and
+         host.unmapped_qemu_cpu_pct.peak > 0.0) or
+        (host.unmapped_qemu_ram_mb is not None and
+         host.unmapped_qemu_ram_mb.peak > 0.0)):
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.UNMAPPED_QEMU_PROCESSES,
+                severity=AgentWarningSeverity.INFO,
+                scope="host",
+                message=
+                ("Detected QEMU emulator process(es) without an assigned ADB console port"
+                ),
+            ))
+
+
+def _collect_netsim_warnings(warnings: list[AgentWarning],
+                             snapshot: NetsimSummarySnapshot) -> None:
+    orphaned_count = sum(
+        1 for d in snapshot.daemons if d.status == DaemonStatus.ORPHANED)
+    if orphaned_count > 0:
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.NETSIM_DAEMON_ORPHANED,
+                severity=AgentWarningSeverity.WARNING,
+                scope="netsim",
+                message=f"Detected {orphaned_count} orphaned netsimd daemon(s)",
+            ))
+    if snapshot.restart_count > 0:
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.NETSIM_DAEMON_RESTARTED,
+                severity=AgentWarningSeverity.WARNING,
+                scope="netsim",
+                message=(f"netsimd restarted {snapshot.restart_count} time(s) "
+                         "during session"),
+            ))
+    if snapshot.stale_inis:
+        warnings.append(
+            AgentWarning(
+                code=AgentWarningCode.NETSIM_STALE_INI,
+                severity=AgentWarningSeverity.INFO,
+                scope="netsim",
+                message=(f"Detected {len(snapshot.stale_inis)} stale netsim "
+                         ".ini file(s)"),
+            ))
+
+
 def build_agent_summary(
     summary_data: Mapping[str, Any],
     *,
@@ -9369,6 +9555,7 @@ def build_agent_summary(
         emu_count_per_serial[ser] = emu_count_per_serial.get(ser, 0) + 1
 
     emulators: list[AgentEmulatorSummary] = []
+    warnings: list[AgentWarning] = []
     dev_meta = summary_data.get('device_metadata', {})
     emus_map = summary_data.get('emulators', {})
     for key, serial in key_serial_pairs:
@@ -9380,7 +9567,13 @@ def build_agent_summary(
                                          emus_map.get(key, {}))
         emu = _build_emulator_summary(summary_data, ts, extra, key, serial,
                                       netsim_rec, boot_flags)
+        _collect_emulator_warnings(warnings, emu, boot_flags)
         emulators.append(emu)
+
+    _collect_host_warnings(warnings, host)
+    _collect_netsim_warnings(warnings, snapshot)
+    warnings.sort(key=lambda w: (_WARNING_SEVERITY_RANK[
+        w.severity], _WARNING_CODE_RANK[w.code], w.scope, w.message))
 
     pcap_files = tuple(sorted(f.path for f in snapshot.pcap.files))
     artifacts = AgentArtifacts(
@@ -9402,7 +9595,7 @@ def build_agent_summary(
         host=host,
         emulators=tuple(emulators),
         netsim=netsim,
-        warnings=(),
+        warnings=tuple(warnings),
         artifacts=artifacts,
     )
 
@@ -9426,6 +9619,41 @@ def serialize_agent_output(report: Any, *, ensure_ascii: bool = False) -> str:
     return json.dumps(
         _to_json_compatible(report), indent=2, allow_nan=False, ensure_ascii=ensure_ascii)
 
+
+def _emit_json_stdout(report: Any) -> bool:
+    """Writes strictly one UTF-8/cp1252-safe JSON document to stdout.
+
+    Returns `True` when `report` serialized and flushed cleanly, or `False`
+    when serialization fell back to `internal_error` or stdout I/O failed.
+    """
+    emitted_ok = True
+    effective_report = report
+    try:
+        payload = serialize_agent_output(effective_report, ensure_ascii=False)
+    except (TypeError, ValueError) as err:
+        try:
+            print(f"Failed to serialize JSON output: {err}", file=sys.stderr)
+        except OSError:
+            pass
+        emitted_ok = False
+        effective_report = AgentErrorReport.create(
+            AgentErrorCode.INTERNAL_ERROR, f"JSON serialization failed: {err}")
+        payload = serialize_agent_output(effective_report, ensure_ascii=True)
+    try:
+        try:
+            sys.stdout.write(payload + '\n')
+        except UnicodeEncodeError:
+            ascii_payload = serialize_agent_output(effective_report,
+                                                   ensure_ascii=True)
+            sys.stdout.write(ascii_payload + '\n')
+        sys.stdout.flush()
+    except OSError as err:
+        try:
+            print(f"Failed to write JSON output: {err}", file=sys.stderr)
+        except OSError:
+            pass
+        return False
+    return emitted_ok
 
 
 _MAX_DURATION_SECS = 365.0 * 86_400.0
@@ -9506,10 +9734,16 @@ class OutputWritePlan(NamedTuple):
         else:
             pcap_mode = PcapOutputMode.CUSTOM_DIR
             custom_pcap = _expand_tilde_path(str(raw_pcap).strip(), home=home)
+        fmt = getattr(args, 'format', 'text')
+        no_summary = bool(getattr(args, 'no_summary', False))
+        out_dir_raw = getattr(args, 'out_dir', None)
+        has_explicit_out_dir = (out_dir_raw is not None and
+                                bool(str(out_dir_raw).strip()))
+        save_txt = ((has_explicit_out_dir and not no_summary)
+                    if fmt == 'json' else (not no_summary))
         return cls(
-            target_dir=_resolve_output_dir(getattr(args, 'out_dir', None),
-                                           home=home),
-            save_txt=not bool(getattr(args, 'no_summary', False)),
+            target_dir=_resolve_output_dir(out_dir_raw, home=home),
+            save_txt=save_txt,
             save_csv=bool(getattr(args, 'csv', False)),
             pcap_mode=pcap_mode,
             custom_pcap_dir_path=custom_pcap,
@@ -9722,6 +9956,13 @@ def parse_cli_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=None,
         help="Scope monitoring to one device serial, AVD ID, or AVD display name"
     )
+    parser.add_argument(
+        '-f',
+        '--format',
+        choices=('text', 'json'),
+        default='text',
+        help="Output format: interactive text (default) or machine-readable json"
+    )
     return parser.parse_args(argv)
 
 
@@ -9731,7 +9972,7 @@ def validate_cli_args(
     cwd: Optional[str] = None,
     home: Optional[str] = None,
     is_windows: Optional[bool] = None,
-    discover_adb=None,
+    discover_adb: Optional[Callable[[], Optional[str]]] = None,
 ) -> ValidatedCliConfig:
     if cwd is None:
         try:
@@ -9782,7 +10023,7 @@ def validate_cli_args(
 def _emulator_identity(
         serial: str, qemu_avds: Mapping[str, Any],
         emu_group_info: Mapping[str,
-                                Any]) -> Tuple[Optional[str], Optional[str]]:
+                                Any]) -> tuple[Optional[str], Optional[str]]:
     info = emu_group_info.get(serial)
     avd_id = None
     display_name = None
@@ -9974,6 +10215,9 @@ class _MonitorSession:
         self.args = args
         self.config = config
         self.interval: float = _sanitize_interval(args.interval)
+        self.is_json: bool = (getattr(args, 'format', 'text') == 'json')
+        self.target_once_iterations: int = (1 if (args.once and self.is_json)
+                                            else 2)
         self.device_filter = config.device_filter
         self.explicit_adb = config.adb_path
         self.output_plan = config.output_plan
@@ -10067,8 +10311,9 @@ class _MonitorSession:
             out_dir=self.out_dir_resolved,
         )
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=40)
-        if self.config.duration is not None:
-            prime_wait = 0.0 if self.config.duration < 0.2 else 0.2
+        if self.is_json or self.config.duration is not None:
+            prime_wait = (0.0 if (self.config.duration is not None and
+                                  self.config.duration < 0.2) else 0.2)
             self.last_pgin, self.last_pgout, self.last_time = (
                 _prime_host_baseline(self.os_name, wait_secs=prime_wait))
         self.end_deadline = (time.monotonic() + self.config.duration
@@ -11085,8 +11330,8 @@ class _MonitorSession:
         force_clear = (self.iter_count == 0) or (term_width !=
                                                  self.prev_term_width)
 
-        if not self.args.headless and (not self.args.once or
-                                       self.iter_count > 0):
+        if not self.args.headless and not self.is_json and (
+                not self.args.once or self.iter_count > 0):
             scoped_qemu_stats = (host.qemu_stats if self.device_filter is None
                                  else {
                                      s: v
@@ -11236,23 +11481,41 @@ class _MonitorSession:
                         final_snap))
             except Exception:
                 traceback.print_exc(file=sys.stderr)
-        if not self._runtime_ready:
+        if self.netsim_tracker is None and self.summary_data.get(
+                'netsim_summary') is None:
+            self.summary_data['netsim_summary'] = NetsimSummarySnapshot()
+        if not self._runtime_ready and self.exit_code == 0:
             sys.stdout.flush()
             sys.stderr.flush()
             return
-
         bounded_missing_device = (
             self.device_filter is not None and
             self.exit_reason in (ExitReason.ONCE_COMPLETED,
                                  ExitReason.DURATION_ELAPSED) and
             not self.target_device_seen)
-        if not bounded_missing_device:
+        skip_save_on_json_error = (
+            self.is_json and self.error_message is not None)
+        if skip_save_on_json_error and (self.output_plan.save_txt or
+                                        self.output_plan.save_csv):
+            print(
+                "Warning: Skipping final summary save in JSON mode after "
+                "monitoring loop error; any existing autosave files under "
+                f"'{self.out_dir_resolved}' were left intact.",
+                file=sys.stderr,
+            )
+        skip_save = (bounded_missing_device or skip_save_on_json_error or
+                     (self.is_json and not self.output_plan.save_txt and
+                      not self.output_plan.save_csv))
+        if not skip_save:
             try:
                 save_kw = {
                     'save_csv': self.output_plan.save_csv,
                     'save_txt': self.output_plan.save_txt,
                     'out_dir': self.out_dir_resolved,
                 }
+                if self.is_json:
+                    save_kw['print_console'] = False
+                    save_kw['print_status_lines'] = False
                 if self.explicit_adb is not None:
                     save_kw['adb_path'] = self.explicit_adb
                 save_res = save_summary(self.summary_data, time.time(),
@@ -11272,15 +11535,12 @@ class _MonitorSession:
                 self.exit_code = 1
 
         if bounded_missing_device and self.error_message is None:
-            print(
-                f"Error: Device '{self.device_filter.raw}' was not found in "
-                "'adb devices' or running host emulators before the run "
-                "completed. Check 'adb devices' or verify the AVD name.",
-                file=sys.stderr,
-            )
+            if not self.is_json:
+                msg = _format_device_not_found_message(self.device_filter.raw)
+                print(f"Error: {msg}", file=sys.stderr)
             self.exit_code = 1
 
-        if self.exit_code == 0:
+        if self.exit_code == 0 and not self.is_json:
             print(
                 f"{Colors.GREEN}Monitoring stopped cleanly. Goodbye!{Colors.RESET}\033[K"
             )
@@ -11291,7 +11551,7 @@ class _MonitorSession:
         _reset_child_proc_shutdown()
         try:
             self._init_runtime()
-            if not self.args.headless:
+            if not self.args.headless and not self.is_json:
                 setup_alt_screen(self.args.once, self.args.headless)
                 self._alt_screen_entered = True
             while True:
@@ -11307,9 +11567,10 @@ class _MonitorSession:
                 tick = self._revalidate_device_scope(tick)
                 live_group_procs_map = self._reconcile_device_cache(tick)
 
-                # Bounded --duration runs prime baseline counters before Tick 1
-                # and always record Tick 1 so jitter cannot yield 0 iterations.
-                record_first_tick = (self.config.duration is not None)
+                # JSON and bounded --duration runs prime baseline counters
+                # before Tick 1 and always record Tick 1.
+                record_first_tick = (self.is_json or
+                                     self.config.duration is not None)
                 guest_tick = self._reconcile_guest_tasks(
                     tick, record_first_tick=record_first_tick)
 
@@ -11331,7 +11592,8 @@ class _MonitorSession:
                 self._apply_trends_and_render(tick.host, guest_results,
                                               netsim_snapshot)
 
-                if self.args.once and self.iter_count > 0:
+                if (self.args.once and
+                        (self.iter_count + 1) >= self.target_once_iterations):
                     self.exit_reason = ExitReason.ONCE_COMPLETED
                     break
                 if (self.end_deadline is not None and
@@ -11345,7 +11607,7 @@ class _MonitorSession:
 
         except KeyboardInterrupt:
             self.exit_reason = ExitReason.INTERRUPTED
-            if not self._runtime_ready:
+            if not self._runtime_ready and not self.is_json:
                 raise
         except Exception as e:
             if self._alt_screen_entered:
@@ -11376,46 +11638,142 @@ def run_session(args: argparse.Namespace,
 
 
 @contextlib.contextmanager
-def _signal_guard() -> Iterator[None]:
-    """Installs clean shutdown signal handlers (incl. Windows SIGBREAK) and always restores them."""
+def _override_shutdown_signals(handler: Any) -> Iterator[None]:
+    """Temporarily sets shutdown signal handlers and always restores them."""
     handled = [signal.SIGTERM, signal.SIGINT]
     if hasattr(signal, 'SIGBREAK'):
         handled.append(signal.SIGBREAK)
-    originals = {}
+    saved: dict[int, Any] = {}
     for sig in handled:
         try:
-            originals[sig] = signal.getsignal(sig)
-            signal.signal(sig, handle_sigterm)
+            prev = signal.getsignal(sig)
+            signal.signal(sig, handler)
+            saved[sig] = prev
         except (ValueError, OSError):
             # Signal registration is unavailable off the main thread.
             pass
     try:
         yield
     finally:
-        for sig, orig in originals.items():
+        for sig, orig in saved.items():
             try:
                 signal.signal(sig, orig)
             except (ValueError, OSError):
                 pass
 
 
+def _signal_guard() -> contextlib.AbstractContextManager[None]:
+    """Installs clean shutdown signal handlers and always restores them."""
+    return _override_shutdown_signals(handle_sigterm)
+
+
+def _format_device_not_found_message(raw_target: str) -> str:
+    return (
+        f"Device '{raw_target}' was not found in 'adb devices' or running "
+        "host emulators before the run completed. Check 'adb devices' or "
+        "verify the AVD name."
+    )
+
+
+def _format_loop_error_message(detail: str) -> str:
+    return (
+        f"Internal error in the monitoring loop: {detail}. "
+        "No summary was produced; check stderr for the traceback."
+    )
+
+
+def _format_json_report_error_message(exc: BaseException) -> str:
+    detail = str(exc)
+    exc_info = (f"{type(exc).__name__}: {detail}"
+                if detail else type(exc).__name__)
+    return (
+        f"Unexpected error while producing the JSON report: {exc_info}. "
+        "Check stderr for the traceback."
+    )
+
+
+def _emit_json_outcome(
+    args: argparse.Namespace,
+    config: ValidatedCliConfig,
+    outcome: SessionOutcome,
+    end_time: float,
+) -> int:
+    """Emits the terminal JSON document with shutdown signals masked."""
+    with _override_shutdown_signals(signal.SIG_IGN):
+        if outcome.error_message is not None:
+            _emit_json_stdout(
+                AgentErrorReport.create(
+                    AgentErrorCode.INTERNAL_ERROR,
+                    _format_loop_error_message(outcome.error_message)))
+            return EXIT_CODE_ERROR
+        bounded = outcome.exit_reason in (
+            ExitReason.ONCE_COMPLETED, ExitReason.DURATION_ELAPSED)
+        if (config.device_filter is not None and bounded and
+                not outcome.target_device_seen):
+            _emit_json_stdout(
+                AgentErrorReport.create(
+                    AgentErrorCode.DEVICE_NOT_FOUND,
+                    _format_device_not_found_message(
+                        config.device_filter.raw)))
+            return EXIT_CODE_ERROR
+        env = _collect_host_environment(outcome.summary_data,
+                                        adb_path=config.adb_path)
+        device_filter = (config.device_filter.raw
+                         if config.device_filter is not None else None)
+        agent_summary = build_agent_summary(
+            outcome.summary_data,
+            end_time=end_time,
+            interval_secs=_sanitize_interval(args.interval),
+            device_filter=device_filter,
+            env=env,
+            save_outcome=outcome.save_outcome,
+        )
+        if not _emit_json_stdout(agent_summary):
+            return EXIT_CODE_ERROR
+        return outcome.exit_code
+
+
 def main() -> None:
     args = parse_cli_args()
+    is_json = (getattr(args, 'format', 'text') == 'json')
     try:
-        config = validate_cli_args(args)
-    except CliValidationError as err:
-        print(f"Error: {err.message}", file=sys.stderr)
-        sys.stderr.flush()
-        os._exit(1)
-        return
+        try:
+            config = validate_cli_args(args)
+        except CliValidationError as err:
+            if is_json:
+                _emit_json_stdout(AgentErrorReport.from_validation_error(err))
+            else:
+                print(f"Error: {err.message}", file=sys.stderr)
+                sys.stderr.flush()
+            os._exit(EXIT_CODE_ERROR)
+            return
 
-    with _signal_guard():
-        outcome = run_session(args, config)
+        with _signal_guard():
+            outcome = run_session(args, config)
+
+        exit_code = outcome.exit_code
+        if is_json:
+            end_time = time.time()
+            exit_code = _emit_json_outcome(args, config, outcome, end_time)
+    except Exception as exc:
+        if not is_json:
+            raise
+        # Guarantee JSON callers always receive one valid error document.
+        with _override_shutdown_signals(signal.SIG_IGN):
+            traceback.print_exc(file=sys.stderr)
+            _emit_json_stdout(
+                AgentErrorReport.create(
+                    AgentErrorCode.INTERNAL_ERROR,
+                    _format_json_report_error_message(exc)))
+        exit_code = EXIT_CODE_ERROR
 
     _terminate_active_child_procs()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(outcome.exit_code)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except OSError:
+            pass
+    os._exit(exit_code)
 
 
 if __name__ == "__main__":
