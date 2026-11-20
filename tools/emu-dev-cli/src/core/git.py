@@ -21,8 +21,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import threading
 from typing import Any, Optional
 
+from core.actor_policy import ActorPolicy, PrePushHook as PrePushHook
 from core.errors import SubprocessError
 from core.git_argv import (
     DEFAULT_PUSH_OPTION_POLICY as DEFAULT_PUSH_OPTION_POLICY, HasPushOptions as
@@ -36,12 +38,8 @@ from core.git_argv import (
     parse_push_refspec as parse_push_refspec, parse_repo_argv as
     parse_repo_argv, validate_push_options_for_actor as
     validate_push_options_for_actor)
-from core.process import (
-    FakeProcessRunner,
-    ProcessResult,
-    ProcessRunner,
-    SubprocessRunner,
-)
+from core.git_policy_guard import build_gerrit_push_args, enforce_git_invocation_policy
+from core.process import FakeProcessRunner, ProcessResult, ProcessRunner, SubprocessRunner
 
 DEFAULT_GIT_TIMEOUT_SEC: float = 30.0
 DEFAULT_GIT_FETCH_TIMEOUT_SEC: float = 120.0
@@ -447,23 +445,10 @@ class GitService(ABC):
         check: bool = False,
     ) -> ProcessResult:
         """Pushes `ref` to `refs/for/<target_branch>` with Gerrit push options."""
-        cmd = ["push", remote, f"{ref}:refs/for/{target_branch}"]
-        options: list[str] = []
-        if notify:
-            options.append(f"notify={notify}")
-        options.append("nokeycheck")
-        if topic:
-            options.append(f"topic={topic}")
-        if presubmit_ready:
-            options.append("l=Presubmit-Ready+1")
-        for opt in extra_options:
-            if opt and opt not in options:
-                options.append(opt)
-        for opt in options:
-            cmd.extend(["-o", opt])
-        return self.run_git(
-            cmd, cwd=cwd, check=check, timeout_sec=timeout_sec
-        )
+        cmd = build_gerrit_push_args(
+            remote, ref, target_branch, topic=topic, notify=notify,
+            presubmit_ready=presubmit_ready, extra_options=extra_options)
+        return self.run_git(cmd, cwd=cwd, check=check, timeout_sec=timeout_sec)
 
 
 class ProdGitService(GitService):
@@ -474,14 +459,31 @@ class ProdGitService(GitService):
         process_runner: ProcessRunner | None = None,
         *,
         default_cwd: Path | str | None = None,
+        actor_policy: ActorPolicy | None = None,
+        pre_push_hook: PrePushHook | None = None,
+        push_option_policy: PushOptionPolicy | None = None,
     ) -> None:
         self._runner: ProcessRunner = process_runner or SubprocessRunner()
         self._default_cwd: Path | str | None = default_cwd
+        self._actor_policy: ActorPolicy | None = actor_policy
+        self._pre_push_hook: PrePushHook | None = pre_push_hook
+        self._push_option_policy: PushOptionPolicy | None = push_option_policy
+        self._hook_state = threading.local()
 
     @property
     def process_runner(self) -> ProcessRunner:
         """Returns the underlying `ProcessRunner`."""
         return self._runner
+
+    @property
+    def actor_policy(self) -> ActorPolicy | None:
+        """Returns the bound `ActorPolicy`, or `None` for lazy resolution."""
+        return self._actor_policy
+
+    @property
+    def pre_push_hook(self) -> PrePushHook | None:
+        """Returns the registered `PrePushHook`, if any."""
+        return self._pre_push_hook
 
     def run_git(
         self,
@@ -493,13 +495,13 @@ class ProdGitService(GitService):
         env: Mapping[str, str] | None = None,
     ) -> ProcessResult:
         target_cwd = cwd if cwd is not None else self._default_cwd
-        return self._runner.run(
-            ["git", *args],
-            cwd=target_cwd,
-            env=env,
-            timeout_sec=timeout_sec,
-            check=check,
-        )
+        enforce_git_invocation_policy(
+            args, cwd=target_cwd, env=env, actor_policy=self._actor_policy,
+            pre_push_hook=self._pre_push_hook,
+            push_option_policy=self._push_option_policy,
+            hook_state=self._hook_state)
+        return self._runner.run(["git", *args], cwd=target_cwd, env=env,
+                                timeout_sec=timeout_sec, check=check)
 
 
 @dataclass

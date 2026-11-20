@@ -127,11 +127,8 @@ def _handle_version_flag(args) -> None:
     sys.exit(0)
 
 
-def main():
-    ensure_utf8_stdio()
-    parser = argparse.ArgumentParser(
-        prog="emu-dev-cli", description="Android Emulator Developer Assistant CLI"
-    )
+def register_global_flags(parser: argparse.ArgumentParser) -> None:
+    """Registers top-level CLI flags shared by all `emu-dev-cli` invocations."""
     parser.add_argument(
         "--version",
         action="store_true",
@@ -152,6 +149,23 @@ def main():
         "--log-file",
         help="Path to write execution log trace file for debugging",
     )
+    parser.add_argument(
+        "--enforce-formal-state-gate",
+        action="store_true",
+        default=False,
+        help=(
+            "Enforce the formal state verification gate (monotonic "
+            "ADVISORY -> ENFORCE) and block review-gate bypasses"
+        ),
+    )
+
+
+def main():
+    ensure_utf8_stdio()
+    parser = argparse.ArgumentParser(
+        prog="emu-dev-cli", description="Android Emulator Developer Assistant CLI"
+    )
+    register_global_flags(parser)
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 
