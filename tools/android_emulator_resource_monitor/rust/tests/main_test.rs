@@ -90,7 +90,7 @@ async fn test_main_headless_flag() {
     let args = Args {
         once: true,
         no_summary: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -108,7 +108,7 @@ async fn test_main_no_summary_flag() {
     let args = Args {
         once: true,
         no_summary: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -154,7 +154,7 @@ async fn test_main_loop_booting_device() {
     let args = Args {
         once: true,
         no_summary: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -195,7 +195,7 @@ async fn test_main_loop_offline_device() {
     let args = Args {
         once: true,
         no_summary: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -214,7 +214,7 @@ async fn test_main_csv_flag() {
         once: true,
         no_summary: true,
         csv: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -242,7 +242,7 @@ async fn test_main_out_dir_flag() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let args = Args {
         once: true,
-        out_dir: out_dir.clone(),
+        out_dir: Some(out_dir.clone()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -266,7 +266,7 @@ async fn test_main_loop_serial_migration() {
     let args = Args {
         once: true,
         no_summary: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -363,7 +363,7 @@ async fn test_main_loop_physical_device() {
     let args = Args {
         once: true,
         no_summary: true,
-        out_dir: dir.path().to_path_buf(),
+        out_dir: Some(dir.path().to_path_buf()),
         interval: 1.0,
         headless: true,
         no_netsim_log: true,
@@ -2064,6 +2064,18 @@ async fn test_non_finite_interval_time_series_cap_and_sudo_adb_resolution() {
         guest::adb_invocation(std::ffi::OsStr::new("/usr/bin/adb"), Some("-bad")),
         (std::ffi::OsString::from("/usr/bin/adb"), vec![])
     );
+    // Leading-dash and VAR=val-shaped paths remain protected after `--`.
+    let (_, var_args) = guest::adb_invocation(std::ffi::OsStr::new("./PATH=evil"), Some("alice"));
+    assert_eq!(
+        var_args,
+        vec![
+            std::ffi::OsString::from("-n"),
+            std::ffi::OsString::from("-u"),
+            std::ffi::OsString::from("alice"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("./PATH=evil"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -3372,4 +3384,479 @@ async fn test_catch_unwind_normal_panic_and_never_repolls_after_panic() {
     }));
     assert!(repoll.is_err());
     assert_eq!(polls.load(Ordering::SeqCst), 1, "panicked inner future must never be repolled");
+}
+
+#[derive(Clone, Default)]
+struct RecordingGuestProvider {
+    devices: Arc<Mutex<HashMap<String, String>>>,
+    queried_serials: Arc<Mutex<Vec<String>>>,
+    model_prefix: Arc<Mutex<String>>,
+    delay: Duration,
+}
+
+impl provider::GuestProvider for RecordingGuestProvider {
+    async fn get_devices(&self) -> HashMap<String, String> {
+        self.devices.lock().unwrap().clone()
+    }
+
+    async fn get_guest_stats(
+        &self,
+        serial: &str,
+        _known_model: &str,
+        _is_booting: bool,
+        status: &str,
+    ) -> GuestStats {
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+        self.queried_serials.lock().unwrap().push(serial.to_string());
+        if status != "device" {
+            return GuestStats::unavailable("Unknown", false, status);
+        }
+        let prefix = self.model_prefix.lock().unwrap().clone();
+        let label = if prefix.is_empty() { format!("Model-{serial}") } else { prefix };
+        scripted_guest_stats(&label, false)
+    }
+}
+
+#[tokio::test]
+async fn test_device_filter_two_phase_avd_excludes_bystander_and_handles_port_reuse() {
+    let host = ScriptedHostProvider::default();
+    let guest = RecordingGuestProvider::default();
+
+    // Tick 1: Target AVD on 5554 + bystander AVD on 5556.
+    *host.emulators.lock().unwrap() = vec![
+        EmulatorProcess { avd_name: Some("Pixel_8".to_string()), ..scripted_emulator(101, 5554) },
+        EmulatorProcess {
+            avd_name: Some("Bystander_AVD".to_string()),
+            ..scripted_emulator(202, 5556)
+        },
+    ];
+    host.emu_groups.lock().unwrap().insert(
+        "emulator-5554".to_string(),
+        netsim::EmuGroupNetsimInfo {
+            serial: "emulator-5554".to_string(),
+            primary_pid: 101,
+            pids: vec![101],
+            avd_id: Some("Pixel_8".to_string()),
+            display_name: Some("Pixel 8".to_string()),
+            ..Default::default()
+        },
+    );
+    host.emu_groups.lock().unwrap().insert(
+        "emulator-5556".to_string(),
+        netsim::EmuGroupNetsimInfo {
+            serial: "emulator-5556".to_string(),
+            primary_pid: 202,
+            pids: vec![202],
+            avd_id: Some("Bystander_AVD".to_string()),
+            display_name: Some("Bystander AVD".to_string()),
+            ..Default::default()
+        },
+    );
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+    guest.devices.lock().unwrap().insert("emulator-5556".to_string(), "device".to_string());
+
+    let args = Args {
+        device: Some("Pixel 8".to_string()),
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host.clone(), guest.clone(), args, "Specs".to_string());
+    monitor.tick(Instant::now()).await;
+
+    assert!(monitor.target_device_seen);
+    assert!(monitor.device_states["emulator-5554"].online_indicator_until.is_some());
+    assert!(monitor.summary.device_names.contains_key("Pixel_8_emulator-5554"));
+    assert!(
+        !monitor.summary.device_names.keys().any(|k| k.contains("5556") || k.contains("Bystander")),
+        "bystander must be excluded from summary: {:?}",
+        monitor.summary.device_names
+    );
+    let queried = guest.queried_serials.lock().unwrap().clone();
+    assert_eq!(queried, vec!["emulator-5554".to_string()]);
+
+    // Tick 2: Port 5554 is reused by a different AVD (bystander takes over 5554).
+    // Phase-2 revalidation must drop 5554 from matched_serials, abort the speculative
+    // guest task before collect_guest_samples runs, and keep bystander stats out of
+    // both device_states and summary.
+    *guest.model_prefix.lock().unwrap() = "BystanderModel".to_string();
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Other_AVD".to_string()),
+        ..scripted_emulator(303, 5554)
+    }];
+    host.emu_groups.lock().unwrap().clear();
+    host.emu_groups.lock().unwrap().insert(
+        "emulator-5554".to_string(),
+        netsim::EmuGroupNetsimInfo {
+            serial: "emulator-5554".to_string(),
+            primary_pid: 303,
+            pids: vec![303],
+            avd_id: Some("Other_AVD".to_string()),
+            display_name: Some("Other AVD".to_string()),
+            ..Default::default()
+        },
+    );
+    monitor.tick(Instant::now()).await;
+    assert!(!monitor.matched_serials.contains("emulator-5554"));
+    assert!(
+        !monitor.active_guest_tasks.contains_key("emulator-5554"),
+        "speculative guest task on reused port must be aborted"
+    );
+    assert_ne!(
+        monitor
+            .device_states
+            .get("emulator-5554")
+            .and_then(|s| s.last_guest_res.as_ref())
+            .map(|r| r.model.as_str()),
+        Some("BystanderModel"),
+        "aborted speculative bystander task must never overwrite target last_guest_res"
+    );
+    assert!(
+        !monitor.summary.device_names.keys().any(|k| k.contains("Other_AVD")),
+        "reused port bystander must not leak into summary: {:?}",
+        monitor.summary.device_names
+    );
+}
+
+#[tokio::test]
+async fn test_device_filter_matches_multiple_instances_of_same_avd() {
+    let host = ScriptedHostProvider::default();
+    let guest = RecordingGuestProvider::default();
+    *host.emulators.lock().unwrap() = vec![
+        EmulatorProcess { avd_name: Some("Pixel_8".to_string()), ..scripted_emulator(101, 5554) },
+        EmulatorProcess { avd_name: Some("Pixel_8".to_string()), ..scripted_emulator(102, 5556) },
+    ];
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+    guest.devices.lock().unwrap().insert("emulator-5556".to_string(), "device".to_string());
+
+    let args = Args {
+        device: Some("Pixel_8".to_string()),
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host, guest, args, "Specs".to_string());
+    monitor.tick(Instant::now()).await;
+
+    assert!(monitor.matched_serials.contains("emulator-5554"));
+    assert!(monitor.matched_serials.contains("emulator-5556"));
+    assert!(monitor.summary.device_names.contains_key("Pixel_8_emulator-5554"));
+    assert!(monitor.summary.device_names.contains_key("Pixel_8_emulator-5556"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_short_duration_completes_tick1_and_reports_missing_device() {
+    let host = ScriptedHostProvider::default();
+    let guest = RecordingGuestProvider { delay: Duration::from_millis(60), ..Default::default() };
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+
+    // Short --duration (0.02s) must still let Tick 1 finish cleanly without starving guest resolution.
+    let args = Args {
+        duration: Some(0.02),
+        device: Some("Pixel_8".to_string()),
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let cfg = cli::ValidatedCliConfig {
+        adb_path: None,
+        device_filter: Some(cli::DeviceTarget::parse("Pixel_8").unwrap()),
+        duration: Some(Duration::from_millis(20)),
+        output_plan: cli::OutputWritePlan::from_args(&args, None),
+    };
+    let outcome =
+        run_with_config(host.clone(), guest.clone(), args, "Specs".to_string(), cfg).await;
+    assert_eq!(outcome.exit_reason, cli::ExitReason::DurationElapsed);
+    assert_eq!(outcome.summary.iterations, 1);
+    assert!(outcome.target_device_seen);
+
+    // Unknown --device on completed bounded run sets target_device_seen = false and must not
+    // persist orphan .txt/.csv summary files into --out-dir.
+    let missing_dir = tempfile::tempdir().unwrap();
+    let args_missing = Args {
+        duration: Some(0.02),
+        device: Some("Nonexistent_AVD".to_string()),
+        out_dir: Some(missing_dir.path().to_path_buf()),
+        csv: true,
+        no_summary: false,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let cfg_missing = cli::ValidatedCliConfig {
+        adb_path: None,
+        device_filter: Some(cli::DeviceTarget::parse("Nonexistent_AVD").unwrap()),
+        duration: Some(Duration::from_millis(20)),
+        output_plan: cli::OutputWritePlan::from_args(&args_missing, None),
+    };
+    let missing_out =
+        run_with_config(host, guest, args_missing, "Specs".to_string(), cfg_missing).await;
+    assert_eq!(missing_out.exit_reason, cli::ExitReason::DurationElapsed);
+    assert!(!missing_out.target_device_seen);
+    assert!(missing_out.save_outcome.txt_path.is_none());
+    assert!(missing_out.save_outcome.csv_path.is_none());
+    assert_eq!(
+        std::fs::read_dir(missing_dir.path()).unwrap().count(),
+        0,
+        "bounded missing-device run must not leave orphan summary or CSV files"
+    );
+}
+
+#[test]
+fn test_save_summary_with_options_records_paths_and_write_errors() {
+    let mut summary = summary::SessionSummary::new();
+    summary.iterations = 1;
+    summary
+        .time_series
+        .push(HashMap::from([("time".to_string(), 1.0), ("host_cpu".to_string(), 20.0)]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = summary::SaveOptions {
+        out_dir: dir.path(),
+        save_csv: true,
+        save_txt: true,
+        print_console: false,
+        print_status_lines: false,
+        hardware_specs: "Mock",
+        cpu_cores: 4,
+        is_autosave: false,
+        adb_path: None,
+    };
+    let ok = summary::save_summary_with_options(&summary, &opts);
+    assert!(ok.txt_path.as_ref().is_some_and(|p| p.is_file()));
+    assert!(ok.csv_path.as_ref().is_some_and(|p| p.is_file()));
+    assert!(ok.errors.is_empty());
+
+    // Passing a regular file as out_dir surfaces errors in SaveOutcome.errors.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, "x").unwrap();
+    let bad_opts = summary::SaveOptions { out_dir: &blocker, ..opts };
+    let bad = summary::save_summary_with_options(&summary, &bad_opts);
+    assert!(bad.txt_path.is_none());
+    assert!(bad.csv_path.is_none());
+    assert_eq!(bad.errors.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_tick1_unbounded_wait_and_duration_sleep_clamping() {
+    let host = ScriptedHostProvider::default();
+    let guest = RecordingGuestProvider { delay: Duration::from_millis(90), ..Default::default() };
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+
+    // Tick 1 must wait without per-tick deadline clamping even when guest latency exceeds interval.
+    let args = Args {
+        duration: Some(5.0),
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host, guest, args, "Specs".to_string());
+    monitor.interval = 0.02;
+    monitor.tick(Instant::now()).await;
+    assert_eq!(monitor.summary.iterations, 1);
+    assert!(
+        monitor.summary.time_series[0]
+            .get("emu_cpu_adj_Pixel_8_emulator-5554")
+            .is_some_and(|v| v.is_finite()),
+        "Tick 1 must record finite guest metrics: {:?}",
+        monitor.summary.time_series[0]
+    );
+
+    // Monitor::sleep must clamp inter-tick sleep to end_deadline rather than sleeping full interval.
+    monitor.interval = 5.0;
+    monitor.end_deadline = Some(Instant::now() + Duration::from_millis(35));
+    let t0 = Instant::now();
+    monitor.sleep(t0, false).await;
+    assert_eq!(t0.elapsed(), Duration::from_millis(35));
+}
+
+#[tokio::test]
+async fn test_device_filter_retains_netsim_state_csv_after_target_exit() {
+    let host = ScriptedHostProvider::default();
+    let guest = RecordingGuestProvider::default();
+    {
+        let mut devs = guest.devices.lock().unwrap();
+        devs.insert("emulator-5554".to_string(), "device".to_string());
+        devs.insert("emulator-5556".to_string(), "device".to_string());
+    }
+    *host.emulators.lock().unwrap() = vec![
+        EmulatorProcess {
+            avd_name: Some("Target_AVD".to_string()),
+            ..scripted_emulator(101, 5554)
+        },
+        EmulatorProcess {
+            avd_name: Some("Bystander_AVD".to_string()),
+            ..scripted_emulator(202, 5556)
+        },
+    ];
+
+    let args = Args {
+        device: Some("Target_AVD".to_string()),
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host.clone(), guest.clone(), args, "Specs".to_string());
+    monitor.tick(Instant::now()).await;
+
+    let target_col = "netsim_state_Target_AVD_emulator-5554";
+    let bystander_col = "netsim_state_Bystander_AVD_emulator-5556";
+    assert!(
+        monitor.summary.time_series_str[0].contains_key(target_col),
+        "Tick 1 must record target netsim_state CSV column: {:?}",
+        monitor.summary.time_series_str[0]
+    );
+    assert!(!monitor.summary.time_series_str[0].contains_key(bystander_col));
+
+    // Target exits on Tick 2 while bystander remains alive; CSV must retain Target_AVD's
+    // post-exit netsim_state transition and continue excluding Bystander_AVD.
+    guest.devices.lock().unwrap().remove("emulator-5554");
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Bystander_AVD".to_string()),
+        ..scripted_emulator(202, 5556)
+    }];
+    monitor.tick(Instant::now()).await;
+
+    assert!(
+        monitor.summary.time_series_str[1].contains_key(target_col),
+        "Post-exit tick must retain target netsim_state CSV column: {:?}",
+        monitor.summary.time_series_str[1]
+    );
+    assert!(!monitor.summary.time_series_str[1].contains_key(bystander_col));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_bounded_missing_device_defers_autosave_and_late_match_autosaves_immediately() {
+    let host = ScriptedHostProvider::default();
+    let guest = RecordingGuestProvider::default();
+
+    // Part 1: --duration > --auto-save-interval with an unseen --device must leave zero orphan
+    // autosave files in --out-dir.
+    let unseen_dir = tempfile::tempdir().unwrap();
+    let unseen_args = Args {
+        duration: Some(130.0),
+        interval: 30.0,
+        device: Some("Nonexistent_AVD".to_string()),
+        out_dir: Some(unseen_dir.path().to_path_buf()),
+        csv: true,
+        no_summary: false,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 1,
+        ..Args::default()
+    };
+    let unseen_cfg = cli::ValidatedCliConfig::for_test(&unseen_args);
+    let outcome =
+        run_with_config(host.clone(), guest.clone(), unseen_args, "Specs".to_string(), unseen_cfg)
+            .await;
+    assert_eq!(outcome.exit_reason, cli::ExitReason::DurationElapsed);
+    assert!(!outcome.target_device_seen);
+    assert_eq!(
+        std::fs::read_dir(unseen_dir.path()).unwrap().count(),
+        0,
+        "bounded missing-device run must not leave orphan autosave files"
+    );
+
+    // Part 2: Preserving last_auto_save while unseen ensures a late match autosaves immediately.
+    let late_dir = tempfile::tempdir().unwrap();
+    let late_args = Args {
+        duration: Some(300.0),
+        interval: 10.0,
+        device: Some("Pixel_8".to_string()),
+        out_dir: Some(late_dir.path().to_path_buf()),
+        csv: true,
+        no_summary: false,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 1,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host.clone(), guest.clone(), late_args, "Specs".to_string());
+    monitor.tick(Instant::now()).await;
+    tokio::time::advance(Duration::from_secs(65)).await;
+    monitor.tick(Instant::now()).await;
+    assert!(!monitor.target_device_seen);
+    assert_eq!(
+        std::fs::read_dir(late_dir.path()).unwrap().count(),
+        0,
+        "unseen target must defer autosave even past auto_save_interval"
+    );
+
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+    monitor.tick(Instant::now()).await;
+    assert!(monitor.target_device_seen);
+    assert!(
+        late_dir.path().join("device_monitor_summary_autosave.txt").is_file(),
+        "late device match must immediately write txt autosave"
+    );
+    assert!(
+        late_dir.path().join("device_monitor_summary_autosave.csv").is_file(),
+        "late device match must immediately write csv autosave"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_tick2_clamps_probe_deadline_to_end_deadline() {
+    let serial = "emulator-5554";
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+    guest.devices.lock().unwrap().insert(serial.to_string(), "device".to_string());
+    guest
+        .results
+        .lock()
+        .unwrap()
+        .insert(serial.to_string(), scripted_guest_stats("Pixel 8", false));
+
+    let args = Args {
+        duration: Some(10.0),
+        interval: 2.0,
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host.clone(), guest.clone(), args, "Specs".to_string());
+    // Tick 1 establishes iterations == 1 without deadline clamping.
+    monitor.tick(Instant::now()).await;
+    assert_eq!(monitor.summary.iterations, 1);
+
+    // Tick 2 starts 300ms before end_deadline with a 2.0s interval and a 1.5s guest probe.
+    // Clamping deadline to end_deadline must bound Tick 2 to 300ms instead of overshooting.
+    *guest.query_time.lock().unwrap() = Duration::from_millis(1500);
+    let t0 = Instant::now();
+    monitor.end_deadline = Some(t0 + Duration::from_millis(300));
+    monitor.tick(t0).await;
+    assert_eq!(t0.elapsed(), Duration::from_millis(300));
+
+    monitor.finish(Ok(())).await;
 }
