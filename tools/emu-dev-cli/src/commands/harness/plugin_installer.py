@@ -14,14 +14,21 @@
 
 """Installer and status inspector for the `aemu-harness` Jetski plugin."""
 
+from __future__ import annotations
+
 import json
+import logging
 import os
 from pathlib import Path
-import shlex
 import shutil
 import sys
-from typing import Any, Dict, List, Optional, Union
+import types
+from typing import Any
 
+# Old-process contract: all first-party imports in this file (module-level and
+# lazy function-level) must match the literal `(module, name)` table in
+# `tests/plugin_bundle_loader_contract_test.py`. Never import
+# `install.plugin_bundle` at module top or use `@dataclass` here.
 from commands.harness.constants import PLUGIN_DIR_NAME
 from commands.harness.goldfish_libs import REUSABLE_LIBS_CATALOG
 from commands.source_directory import (
@@ -29,18 +36,36 @@ from commands.source_directory import (
     get_source_directory,
 )
 
+LOGGER = logging.getLogger(__name__)
 PLUGIN_EXECUTABLE_MODE: int = 0o755
 # Rendered from `REUSABLE_LIBS_CATALOG` for the standalone AuxPane sidecar, which
 # cannot import the CLI; the bundled file is an empty placeholder.
-SIDECAR_LIBS_CATALOG_FILENAME: str = "libs_catalog.json"
+SIDECAR_LIBS_CATALOG_RELPATH: str = "sidecars/aemu_harness_ui/libs_catalog.json"
 # The standalone AuxPane sidecar also gets a copy of the CLI's request checks.
 SIDECAR_WEB_SECURITY_RELPATH: str = "sidecars/aemu_harness_ui/web_security.py"
 _WEB_SECURITY_SRC: Path = Path(__file__).resolve().parents[2] / "core" / "web" / "security.py"
+REQUIRED_PLUGIN_FILES: tuple[str, ...] = (
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "rules/AGENTS.md",
+    "rules/goldfish-library-reuse.md",
+    "rules/error-messages-and-statusor.md",
+    "rules/flake-and-sanitizer-debugging.md",
+    "agents/aemu-harness-orchestrator.md",
+    "agents/aemu-code-reviewer.md",
+    "agents/aemu-flake-hunter.md",
+    "sidecars/aemu_harness_ui/sidecar.json",
+    "sidecars/aemu_harness_ui/server.py",
+    SIDECAR_WEB_SECURITY_RELPATH,
+    "sidecars/aemu_gerrit_ui/sidecar.json",
+    "sidecars/aemu_gerrit_ui/server.py",
+)
 
 def get_default_plugin_dest_dir(
-    home_dir: Optional[Union[Path, str]] = None,
+    home_dir: Path | str | None = None,
     scope: str = "global",
-    workspace_dir: Optional[Union[Path, str]] = None,
+    workspace_dir: Path | str | None = None,
 ) -> Path:
     """Returns `~/.gemini/config/plugins/aemu-harness` (global) or `<workspace>/.agent/plugins/aemu-harness` (workspace)."""
     if (scope or "global").strip().lower() == "workspace":
@@ -50,7 +75,7 @@ def get_default_plugin_dest_dir(
     return base_home / ".gemini" / "config" / "plugins" / PLUGIN_DIR_NAME
 
 
-def _candidate_plugin_dirs_for_root(root: Path) -> List[Path]:
+def _candidate_plugin_dirs_for_root(root: Path) -> list[Path]:
     """Returns candidate `harness/plugin` paths relative to a workspace or tool root."""
     return [
         root / "hardware" / "google" / "aemu" / "tools" / "emu-dev-cli" / "harness" / "plugin",
@@ -61,17 +86,31 @@ def _candidate_plugin_dirs_for_root(root: Path) -> List[Path]:
 
 
 def resolve_bundled_plugin_source_dir(
-    explicit_source_dir: Optional[Union[Path, str]] = None,
-) -> Optional[Path]:
-    """Locates the bundled `harness/plugin` directory in the checkout or installed release."""
-    if explicit_source_dir:
-        explicit_path = Path(explicit_source_dir)
+    explicit_source_dir: Path | str | None = None,
+) -> Path | None:
+    """Locates the bundled `harness/plugin` directory.
+
+    Args:
+        explicit_source_dir: Explicit plugin/workspace root, or `None` to
+            auto-discover from this tree, cwd, and configured source dirs.
+
+    Returns:
+        Matching `harness/plugin` directory `Path`, or `None` if not found.
+    """
+    if explicit_source_dir is not None:
+        explicit_str = str(explicit_source_dir)
+        if not explicit_str:
+            return None
+        explicit_path = Path(explicit_str)
         for cand in _candidate_plugin_dirs_for_root(explicit_path):
-            if (cand / "plugin.json").is_file():
+            # Use lexists (not is_file) so broken-symlink or directory
+            # `plugin.json` entries reach strict validation.
+            if os.path.lexists(cand / "plugin.json"):
                 return cand
+        return None
 
     here = Path(__file__).resolve()
-    candidates: List[Path] = [
+    candidates: list[Path] = [
         here.parents[3] / "harness" / "plugin",
         here.parents[2] / "harness" / "plugin",
         Path.home() / ".android" / "emu-dev-cli" / "lib" / "harness" / "plugin",
@@ -130,165 +169,253 @@ def resolve_emu_dev_cli_command() -> str:
     return "emu-dev-cli"
 
 
-def _compute_sidecar_bundle_stamp(src_file: Path, cli_src_dir: Optional[Union[Path, str]] = None) -> str:
-    """Computes an 8-char SHA-256 stamp over UI templates and sidecar scripts so Jetski reloads on update."""
-    import hashlib
-
-    h = hashlib.sha256()
-    src_root = Path(cli_src_dir).resolve() if cli_src_dir else Path(__file__).resolve().parents[2]
-    watched = [
-        src_root / "templates" / "gerrit_ui_polygerrit.html",
-        src_root / "templates" / "gerrit_ui_react.bundle.js",
-        src_root / "commands" / "gerrit" / "ui_server.py",
-        src_root / "commands" / "gerrit" / "handlers" / "ui_handler.py",
-        src_root / "commands" / "gerrit" / "services" / "ui_assets.py",
-        src_root / "commands" / "gerrit" / "presubmit_targets.py",
-        src_root / "commands" / "gerrit" / "ai_analysis.py",
-        src_root / "commands" / "gerrit" / "sidecar_updater.py",
-        src_root / "core" / "web" / "security.py",
-        src_root / "core" / "web" / "router.py",
-        src_root / "core" / "web" / "assets.py",
-        src_root / "core" / "web" / "handler.py",
-        src_root / "core" / "web" / "agent_proxy.py",
-        src_root / "core" / "web" / "server.py",
-        src_root / "lib" / "web_security.py",
-        src_file.parent / "sidecars" / "aemu_gerrit_ui" / "server.py",
-        src_file.parent / "sidecars" / "aemu_harness_ui" / "server.py",
-    ]
-    for asset_subdir, pattern in (
-        (src_root / "ui" / "gerrit" / "styles", "*.css"),
-        (src_root / "ui" / "gerrit" / "scripts", "*.js"),
-        (src_root / "ui" / "gerrit" / "partials", "*.html"),
-    ):
-        if asset_subdir.is_dir():
-            watched.extend(sorted(p for p in asset_subdir.glob(pattern) if p.is_file()))
-    for p in watched:
-        try:
-            if p.is_file():
-                h.update(p.read_bytes())
-        except OSError:
-            pass
-    return h.hexdigest()[:8]
-
-
-def _render_plugin_file(
-    src_file: Path,
-    dst_file: Path,
-    resolved_cli: str,
-    cli_src_dir: Optional[Union[Path, str]] = None,
-) -> None:
-    """Renders or copies a single plugin file with JSON-safe cross-platform paths."""
-    if src_file.name == "plugin.json":
-        try:
-            manifest = json.loads(src_file.read_text(encoding="utf-8"))
-            base_ver = str(manifest.get("version") or "0.1.0").split("+", 1)[0]
-            stamp = _compute_sidecar_bundle_stamp(src_file, cli_src_dir=cli_src_dir)
-            manifest["version"] = f"{base_ver}+{stamp}"
-            dst_file.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            return
-        except Exception:
-            shutil.copy2(src_file, dst_file)
-            return
-    if src_file.name == "hooks.json":
-        escaped_cli = json.dumps(resolved_cli, ensure_ascii=False)[1:-1]
-        rendered = src_file.read_text(encoding="utf-8").replace("__EMU_DEV_CLI_BIN__", escaped_cli)
-        dst_file.write_text(rendered, encoding="utf-8")
-    elif src_file.name == "mcp_config.json":
-        use_posix = os.name != "nt" and "\\" not in resolved_cli
-        cli_parts = [t.strip("\"'") for t in shlex.split(resolved_cli, posix=use_posix)] or ["emu-dev-cli"]
-        mcp_payload = {
-            "mcpServers": {
-                "aemu-harness-mcp": {
-                    "command": cli_parts[0],
-                    "args": cli_parts[1:] + ["harness", "mcp-server"],
-                }
-            }
-        }
-        dst_file.write_text(json.dumps(mcp_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    elif src_file.suffix == ".py":
-        src_root_str = str(Path(cli_src_dir).resolve() if cli_src_dir else Path(__file__).resolve().parents[2])
-        escaped_src_root = json.dumps(src_root_str, ensure_ascii=False)[1:-1]
-        rendered = src_file.read_text(encoding="utf-8").replace("__EMU_DEV_CLI_SRC_DIR__", escaped_src_root)
-        dst_file.write_text(rendered, encoding="utf-8")
-    elif src_file.name == SIDECAR_LIBS_CATALOG_FILENAME:
-        dst_file.write_text(
-            json.dumps(REUSABLE_LIBS_CATALOG, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-    else:
-        shutil.copy2(src_file, dst_file)
-
-    if dst_file.suffix == ".py":
-        try:
-            os.chmod(dst_file, PLUGIN_EXECUTABLE_MODE)
-        except OSError:
-            pass
-
-
-def install_harness_plugin(
-    target_dir: Optional[Union[Path, str]] = None,
-    source_plugin_dir: Optional[Union[Path, str]] = None,
-    cli_command: Optional[str] = None,
-    scope: str = "global",
-    workspace_dir: Optional[Union[Path, str]] = None,
-    cli_src_dir: Optional[Union[Path, str]] = None,
-) -> Dict[str, Any]:
-    """Installs the `aemu-harness` plugin bundle into global or workspace plugin dir."""
-    dest_dir = (
-        Path(target_dir)
-        if target_dir
-        else get_default_plugin_dest_dir(scope=scope, workspace_dir=workspace_dir)
+def _is_plugin_bundle_module(module_name: str) -> bool:
+    """Returns True iff `module_name` belongs to `install.plugin_bundle*`."""
+    return module_name == "install.plugin_bundle" or module_name.startswith(
+        "install.plugin_bundle_"
     )
-    src_dir = resolve_bundled_plugin_source_dir(source_plugin_dir)
-    if not src_dir or not src_dir.is_dir():
-        return {
-            "installed": False,
-            "error": "Could not locate bundled 'harness/plugin' directory.",
-            "plugin_dir": str(dest_dir),
-            "installed_files": [],
-        }
 
-    resolved_cli = cli_command or resolve_emu_dev_cli_command()
-    installed_files: List[str] = []
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    for root, _, files in os.walk(src_dir):
-        target_root = dest_dir / Path(root).relative_to(src_dir)
-        target_root.mkdir(parents=True, exist_ok=True)
-        for filename in sorted(files):
-            dst_file = target_root / filename
-            _render_plugin_file(
-                Path(root) / filename,
-                dst_file,
-                resolved_cli,
-                cli_src_dir=cli_src_dir,
-            )
-            installed_files.append(str(dst_file))
 
-    web_security_copy = dest_dir / SIDECAR_WEB_SECURITY_RELPATH
-    web_security_copy.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(_WEB_SECURITY_SRC, web_security_copy)
-    installed_files.append(str(web_security_copy))
+def _evict_mismatched_bundle_modules(
+    sibling_dir: Path,
+    install_pkg: Any,
+) -> None:
+    """Evicts cached `install.plugin_bundle*` modules from other trees."""
+    for full_name in list(sys.modules):
+        if not _is_plugin_bundle_module(full_name):
+            continue
+        mod_name = full_name.removeprefix("install.")
+        sibling_file = sibling_dir / f"{mod_name}.py"
+        cached = sys.modules.get(full_name)
+        cached_file = getattr(cached, "__file__", None) if cached else None
+        if sibling_file.is_file() and isinstance(cached_file, str):
+            if Path(cached_file).resolve() != sibling_file.resolve():
+                sys.modules.pop(full_name, None)
+                if install_pkg is not None and hasattr(install_pkg, mod_name):
+                    delattr(install_pkg, mod_name)
 
-    _enable_plugin_and_sidecar_in_config(dest_dir)
+
+def _load_plugin_bundle() -> types.ModuleType:
+    """Lazily imports `install.plugin_bundle`, preferring this tree's copy."""
+    sibling_dir = Path(__file__).resolve().parents[2] / "install"
+    sibling_str, sibling_resolved = str(sibling_dir), sibling_dir.resolve()
+    has_sibling = sibling_dir.is_dir()
+
+    for use_stub in (False, True):
+        install_pkg = sys.modules.get("install")
+        pkg_path = getattr(install_pkg, "__path__", None)
+        inserted_pkg_path = False
+        pre_existing: set[str] = set()
+        if has_sibling:
+            _evict_mismatched_bundle_modules(sibling_dir, install_pkg)
+            if use_stub:
+                # Cold-install sibling fallback without mutating `sys.path`.
+                pre_existing = {
+                    n for n in sys.modules if _is_plugin_bundle_module(n)
+                }
+                stub_pkg = types.ModuleType("install")
+                stub_pkg.__path__ = [sibling_str]
+                sys.modules["install"] = stub_pkg
+            elif pkg_path is not None and (
+                not pkg_path or pkg_path[0] != sibling_str):
+                pkg_path.insert(0, sibling_str)
+                inserted_pkg_path = True
+        try:
+            from install import plugin_bundle
+        except ImportError:
+            if (not use_stub and has_sibling and install_pkg is None and
+                    sys.modules.get("install.plugin_bundle", True) is not None):
+                for name in [
+                        "install",
+                        *[
+                            n for n in sys.modules
+                            if _is_plugin_bundle_module(n)
+                        ],
+                ]:
+                    sys.modules.pop(name, None)
+                continue
+            raise
+        finally:
+            if use_stub:
+                for name in ["install", *[n for n in sys.modules
+                             if _is_plugin_bundle_module(n) and
+                             n not in pre_existing]]:
+                    sys.modules.pop(name, None)
+            if inserted_pkg_path and pkg_path and sibling_str in pkg_path:
+                pkg_path.remove(sibling_str)
+        loaded_file = getattr(plugin_bundle, "__file__", None)
+        if (not use_stub and has_sibling and install_pkg is None and
+                isinstance(loaded_file, str) and
+                Path(loaded_file).resolve().parent != sibling_resolved):
+            for name in ["install", *[n for n in sys.modules
+                         if _is_plugin_bundle_module(n)]]:
+                sys.modules.pop(name, None)
+            continue
+        return plugin_bundle
+    raise ModuleNotFoundError("install.plugin_bundle")
+
+
+def _resolve_cli_root(cli_src_dir: Path | str | None) -> Path:
+    """Resolves `cli_src_dir` or falls back to this file's `src/` root."""
+    if cli_src_dir:
+        return Path(cli_src_dir).resolve()
+    return Path(__file__).resolve().parents[2]
+
+
+def _build_bundle_spec(bundle: Any) -> Any:
+    """Builds the frozen `PluginBundleSpec` from module layout constants."""
+    return bundle.PluginBundleSpec(
+        required_plugin_files=REQUIRED_PLUGIN_FILES,
+        sidecar_libs_catalog_relpath=SIDECAR_LIBS_CATALOG_RELPATH,
+        sidecar_web_security_relpath=SIDECAR_WEB_SECURITY_RELPATH,
+        reusable_libs_catalog=REUSABLE_LIBS_CATALOG,
+        executable_mode=PLUGIN_EXECUTABLE_MODE,
+    )
+
+
+def _log_bundle_problems(problems: Any) -> None:
+    """Logs each structured `BundleProblem` at WARNING level off stdout."""
+    for p in problems:
+        LOGGER.warning(
+            "aemu-harness plugin problem [%s] %s: %s", p.code, p.path, p.detail
+        )
+
+
+def _make_fallback_install_report(
+    dest_dir_str: str,
+    resolved_cli: str,
+    pstack_skills: str | None,
+    error: str,
+    extra_problem: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Builds fallback install report matching `plugin_bundle.py` schema."""
+    req_mode = "auto" if pstack_skills is None else str(pstack_skills)
+    none_keys = ("effective_mode", "decision_origin", "sibling_target")
     return {
-        "installed": True,
-        "plugin_dir": str(dest_dir),
+        "installed": False,
+        "plugin_dir": dest_dir_str,
         "cli_command": resolved_cli,
-        "installed_files": installed_files,
+        "installed_files": [],
+        "error": error,
+        "pstack_skills": {
+            **dict.fromkeys(none_keys),
+            "requested_mode": req_mode,
+            "sibling_kind": "unknown",
+            "pruned": [],
+            "problems": [extra_problem] if extra_problem is not None else [],
+        },
     }
 
 
-def _enable_plugin_and_sidecar_in_config(dest_dir: Path) -> None:
-    """Ensures `aemu-harness` and `aemu-harness/aemu_harness_ui` are enabled in `config.json`."""
+def _make_fallback_status(
+    dest_dir_str: str, cli_cmd: str, refresh_reason: str, error: str
+) -> dict[str, Any]:
+    """Builds fallback status dict matching `plugin_bundle.py` schema."""
+    none_keys = (
+        "installed_version", "stamped_mode", "sibling_target",
+        "probed_mode", "expected_version",
+    )
+    entry = {"code": "status_exception", "path": dest_dir_str, "detail": error}
+    return {
+        **dict.fromkeys(none_keys),
+        "installed": False,
+        "plugin_dir": dest_dir_str,
+        "present_files": [],
+        "missing_files": list(REQUIRED_PLUGIN_FILES),
+        "cli_command": cli_cmd,
+        "stamp_kind": "unknown",
+        "sibling_kind": "unknown",
+        "refresh_due": "unknown",
+        "refresh_reason": refresh_reason,
+        "problems": [entry],
+    }
+
+
+def install_harness_plugin(
+    target_dir: Path | str | None = None,
+    source_plugin_dir: Path | str | None = None,
+    cli_command: str | None = None,
+    scope: str = "global",
+    workspace_dir: Path | str | None = None,
+    cli_src_dir: Path | str | None = None,
+    pstack_skills: str | None = None,
+    fs: Any = None,
+) -> dict[str, Any]:
+    """Installs the `aemu-harness` plugin into global or workspace dir."""
+    dest_dir_str = str(target_dir) if target_dir else ""
+    resolved_cli = cli_command or ""
+    report: dict[str, Any] | None = None
+    problems: list[Any] = []
+    try:
+        dest_dir = (
+            Path(target_dir) if target_dir else get_default_plugin_dest_dir(
+                scope=scope, workspace_dir=workspace_dir))
+        dest_dir_str = str(dest_dir)
+        resolved_cli = cli_command or resolve_emu_dev_cli_command()
+        src_dir = resolve_bundled_plugin_source_dir(source_plugin_dir)
+        if not src_dir or not src_dir.is_dir():
+            err = "Could not locate bundled 'harness/plugin' directory."
+            LOGGER.warning("aemu-harness plugin install refused: %s", err)
+            return _make_fallback_install_report(
+                dest_dir_str, resolved_cli, pstack_skills, err)
+        bundle = _load_plugin_bundle()
+        use_fs = fs if fs is not None else bundle.DEFAULT_FS
+        res = bundle.execute_reconciled_install(
+            src_dir=src_dir,
+            dest_dir=dest_dir,
+            cli_root=_resolve_cli_root(cli_src_dir),
+            resolved_cli=resolved_cli,
+            requested_mode=pstack_skills,
+            spec=_build_bundle_spec(bundle),
+            fallback_web_security_src=_WEB_SECURITY_SRC,
+            fs=use_fs,
+        )
+        report = res.report
+        problems = list(res.problems)
+        if report["installed"]:
+            _enable_plugin_and_sidecar_in_config(dest_dir, use_fs)
+        _log_bundle_problems(problems)
+        if not report["installed"] and "error" in report:
+            LOGGER.warning(
+                "aemu-harness plugin install %s: %s",
+                res.outcome, report["error"])
+        return report
+    except Exception as exc:
+        _log_bundle_problems(problems)
+        err = f"Plugin install failed: {type(exc).__name__}: {exc}"
+        LOGGER.warning("aemu-harness plugin install failed: %s", err)
+        extra = {
+            "code": "install_exception",
+            "path": dest_dir_str,
+            "detail": err,
+        }
+        if report is None:
+            return _make_fallback_install_report(
+                dest_dir_str, resolved_cli, pstack_skills, err, extra)
+        report["installed"] = False
+        report["error"] = err
+        report["pstack_skills"]["problems"] = [
+            p._asdict() for p in problems
+        ] + [extra]
+        return report
+
+
+def _enable_plugin_and_sidecar_in_config(dest_dir: Path, fs: Any) -> None:
+    """Enables `aemu-harness` and its UI sidecars in `config.json`."""
     try:
         if dest_dir.parent.name != "plugins":
             return
         config_json = dest_dir.parents[1] / "config.json"
-        data: Dict[str, Any] = {}
-        if config_json.is_file():
-            raw = config_json.read_text(encoding="utf-8").strip()
+        data: dict[str, Any] = {}
+        try:
+            raw = fs.read_bytes(config_json).decode("utf-8").strip()
             if raw:
-                data = json.loads(raw)
+                loaded = json.loads(raw)
+                if not isinstance(loaded, dict):
+                    return
+                data = loaded
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            pass
         plugins_cfg = data.setdefault("plugins", {})
         if isinstance(plugins_cfg, dict):
             plugin_entry = plugins_cfg.setdefault(PLUGIN_DIR_NAME, {})
@@ -302,16 +429,16 @@ def _enable_plugin_and_sidecar_in_config(dest_dir: Path) -> None:
                 )
                 if isinstance(sidecar_entry, dict):
                     sidecar_entry["enabled"] = True
-        config_json.write_text(
-            json.dumps(data, indent=2) + "\n", encoding="utf-8"
-        )
-    except (OSError, ValueError, TypeError):
+        fs.write_text(config_json, json.dumps(data, indent=2) + "\n")
+    except (OSError, ValueError, TypeError, RecursionError):
+        # Auto-enabling plugin/sidecars in config.json is best-effort so a
+        # corrupt or read-only user config never fails bundle installation.
         pass
 
 
 def uninstall_harness_plugin(
-    target_dir: Optional[Union[Path, str]] = None,
-) -> Dict[str, Any]:
+    target_dir: Path | str | None = None,
+) -> dict[str, Any]:
     """Removes the installed `aemu-harness` plugin directory."""
     dest_dir = Path(target_dir) if target_dir else get_default_plugin_dest_dir()
     if dest_dir.exists():
@@ -327,37 +454,42 @@ def uninstall_harness_plugin(
 
 
 def get_harness_plugin_status(
-    target_dir: Optional[Union[Path, str]] = None,
-) -> Dict[str, Any]:
-    """Inspects whether `aemu-harness` is installed and verifies its core components."""
-    dest_dir = Path(target_dir) if target_dir else get_default_plugin_dest_dir()
-    required_files = [
-        "plugin.json",
-        "hooks.json",
-        "mcp_config.json",
-        "rules/AGENTS.md",
-        "rules/goldfish-library-reuse.md",
-        "rules/error-messages-and-statusor.md",
-        "rules/flake-and-sanitizer-debugging.md",
-        "agents/aemu-harness-orchestrator.md",
-        "agents/aemu-code-reviewer.md",
-        "agents/aemu-flake-hunter.md",
-        "sidecars/aemu_harness_ui/sidecar.json",
-        "sidecars/aemu_harness_ui/server.py",
-        SIDECAR_WEB_SECURITY_RELPATH,
-        "sidecars/aemu_gerrit_ui/sidecar.json",
-        "sidecars/aemu_gerrit_ui/server.py",
-    ]
-    present_files = [
-        rel for rel in required_files if (dest_dir / rel).is_file()
-    ]
-    missing_files = [
-        rel for rel in required_files if not (dest_dir / rel).is_file()
-    ]
-    return {
-        "installed": dest_dir.is_dir() and len(missing_files) == 0,
-        "plugin_dir": str(dest_dir),
-        "present_files": present_files,
-        "missing_files": missing_files,
-        "cli_command": resolve_emu_dev_cli_command(),
-    }
+    target_dir: Path | str | None = None,
+    source_plugin_dir: Path | str | None = None,
+    cli_src_dir: Path | str | None = None,
+    fs: Any = None,
+) -> dict[str, Any]:
+    """Inspects `aemu-harness` install state, stamp mode, and refresh status."""
+    dest_dir_str = str(target_dir) if target_dir else ""
+    cli_cmd = ""
+    loading_bundle = False
+    try:
+        dest_dir = (
+            Path(target_dir) if target_dir else get_default_plugin_dest_dir()
+        )
+        dest_dir_str = str(dest_dir)
+        cli_cmd = resolve_emu_dev_cli_command()
+        loading_bundle = True
+        bundle = _load_plugin_bundle()
+        loading_bundle = False
+        use_fs = fs if fs is not None else bundle.DEFAULT_FS
+        src_dir = resolve_bundled_plugin_source_dir(source_plugin_dir)
+        valid_src = src_dir if src_dir and src_dir.is_dir() else None
+        res = bundle.inspect_installed_plugin_status(
+            dest_dir=dest_dir,
+            src_dir=valid_src,
+            cli_root=_resolve_cli_root(cli_src_dir),
+            cli_command=cli_cmd,
+            spec=_build_bundle_spec(bundle),
+            fs=use_fs,
+        )
+        _log_bundle_problems(res.problems)
+        if res.error is not None:
+            LOGGER.warning("aemu-harness plugin status failed: %s", res.error)
+        return res.status
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+        LOGGER.warning("aemu-harness plugin status failed: %s", err)
+        reason = ("plugin_bundle_unavailable"
+                  if loading_bundle else "status_exception")
+        return _make_fallback_status(dest_dir_str, cli_cmd, reason, err)
