@@ -6,6 +6,8 @@ Requires: pip install psutil
 Optional: pip install GPUtil plotille (for discrete GPU tracking and ASCII charts)
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import signal
@@ -36,8 +38,8 @@ import stat
 import traceback
 import dataclasses
 from collections import deque, namedtuple
-from typing import (Any, Dict, Iterable, List, Mapping, NamedTuple, Optional,
-                    Set, Tuple)
+from collections.abc import Callable, Iterable, Mapping
+from typing import (Any, Dict, List, NamedTuple, Optional, Set, Tuple)
 
 missing_deps = []
 
@@ -8036,13 +8038,22 @@ def _reconcile_emulator_session_entry(
                                       effective_avd=effective_avd)
 
 
-def main():
-    exit_code = 0
-    orig_sigterm = signal.getsignal(signal.SIGTERM)
-    orig_sigint = signal.getsignal(signal.SIGINT)
-    signal.signal(signal.SIGTERM, handle_sigterm)
-    signal.signal(signal.SIGINT, handle_sigterm)
+_GUEST_METRIC_INVALID_MARKERS = ("N/A", "Error", "Timeout", "Hang",
+                                 "Calculating")
+_HOST_METRIC_INVALID_MARKERS = ("Calculating", "N/A", "Unsupported", "Error",
+                                "Timeout")
 
+
+def _is_valid_metric_str(value: str,
+                         markers: Tuple[str, ...] = _GUEST_METRIC_INVALID_MARKERS,
+                         *,
+                         first_segment: bool = False) -> bool:
+    """Returns True when `value` contains none of the placeholder/error `markers`."""
+    target = value.split(',', 1)[0] if first_segment else value
+    return not any(marker in target for marker in markers)
+
+
+def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Cross-platform Android Emulator & Device Resource Monitor."
     )
@@ -8096,854 +8107,1072 @@ def main():
         help=
         "Disable tailing netsimd stderr logs (process, ini, lock, and socket tracking continue)"
     )
-    args = parser.parse_args()
-    args.interval = max(1.0, min(10.0, args.interval))
+    return parser.parse_args(argv)
 
-    os_name = platform.system()
-    hardware_specs = get_static_hardware_info()
-    iter_count, last_pgin, last_pgout, prev_term_width = 0, 0, 0, 0
-    paging_str, paging_in_rate, paging_out_rate = "Calculating...", 0.0, 0.0
-    last_time = time.monotonic()
-    prev_paging_sample = _LAST_PAGING_SAMPLE_TIME
-    last_auto_save = time.time()
-    prev_stats, device_names = {}, {}
-    disconnect_times, serial_pids, serial_group_pids = {}, {}, {}
-    serial_group_procs = {}
-    seen_offline_without_host, host_exited_serials = set(), set()
-    bare_key_serials = set()
-    _LAST_NETSIMD_PROCS.clear()
-    _LAST_EMU_GROUP_PIDS.clear()
-    _LAST_EMU_GROUP_INFO.clear()
-    _LAST_PRIMARY_PROC_ID.clear()
 
-    netsim_tracker = NetsimTracker(
-        pcap_dir=getattr(args, 'netsim_pcap', None),
-        pcap_max_mb=getattr(args, 'netsim_pcap_max_mb', 500),
-        enable_log=not getattr(args, 'no_netsim_log', False),
-        out_dir=args.out_dir,
-    )
+@dataclasses.dataclass(frozen=True)
+class _HostSample:
+    """Typed container for the 19-element tuple returned by `get_host_stats()`."""
 
-    summary_data = {
-        'start_time': time.time(),
-        'start_time_monotonic': time.monotonic(),
-        'iterations': 0,
-        'hardware_specs': hardware_specs,
-        'host_cpu_iterations': 0,
-        'host_cpu_sum': 0.0,
-        'host_cpu_max': 0.0,
-        'host_ram_iterations': 0,
-        'host_ram_sum': 0.0,
-        'host_ram_max': 0.0,
-        'netsim_cpu_iterations': 0,
-        'netsim_cpu_sum': 0.0,
-        'netsim_cpu_max': 0.0,
-        'netsim_ram_iterations': 0,
-        'netsim_ram_sum': 0.0,
-        'netsim_ram_max': 0.0,
-        'emulators': {},
-        'time_series': deque(maxlen=43200)
-    }
+    host_total: str = "Calculating..."
+    qemu_stats: dict[str, Any] = dataclasses.field(default_factory=dict)
+    netsim_cpu: str = "N/A"
+    host_ram: str = "N/A"
+    host_swap: str = "N/A"
+    pgin: int = 0
+    pgout: int = 0
+    unmapped_qemu: list[Any] = dataclasses.field(default_factory=list)
+    netsim_ram: str = "N/A"
+    qemu_pids: dict[str, Any] = dataclasses.field(default_factory=dict)
+    gpu_load: str = "N/A"
+    gpu_ram: str = "N/A"
+    emu_gpu_stats: dict[str, Any] = dataclasses.field(default_factory=dict)
+    temp_str: str = "N/A"
+    disk_str: str = "N/A"
+    read_mb: float = 0.0
+    write_mb: float = 0.0
+    batt_str: str = "N/A"
+    qemu_avds: dict[str, Any] = dataclasses.field(default_factory=dict)
 
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=40)
-    timeout_bound = args.interval + 1.0
+    @classmethod
+    def initial(cls) -> _HostSample:
+        return cls()
 
-    # State Dictionaries securely resolve the critical Thread Pool Starvation bugs
-    active_tasks = {'host': None, 'devices': None, 'guests': {}}
-    last_devices = {}
-    last_host_res = ("Calculating...", {}, "N/A", "N/A", "N/A", 0, 0, [], "N/A",
-                     {}, "N/A", "N/A", {}, "N/A", "N/A", 0.0, 0.0, "N/A", {})
-    last_guest_res = {}
+    @classmethod
+    def error(cls, exc: BaseException) -> _HostSample:
+        return cls(host_total=f"Error: {exc}")
 
-    try:
-        if not args.headless:
-            setup_alt_screen(args.once, args.headless)
-        while True:
-            loop_start = time.monotonic()
-            has_deadline = iter_count > 0 and not args.once
+    @classmethod
+    def from_tuple(cls, raw: tuple[Any, ...]) -> _HostSample:
+        return cls(
+            host_total=raw[0] if len(raw) > 0 else "N/A",
+            qemu_stats=raw[1] if len(raw) > 1 else {},
+            netsim_cpu=raw[2] if len(raw) > 2 else "N/A",
+            host_ram=raw[3] if len(raw) > 3 else "N/A",
+            host_swap=raw[4] if len(raw) > 4 else "N/A",
+            pgin=raw[5] if len(raw) > 5 else 0,
+            pgout=raw[6] if len(raw) > 6 else 0,
+            unmapped_qemu=raw[7] if len(raw) > 7 else [],
+            netsim_ram=raw[8] if len(raw) > 8 else "N/A",
+            qemu_pids=raw[9] if len(raw) > 9 else {},
+            gpu_load=raw[10] if len(raw) > 10 else "N/A",
+            gpu_ram=raw[11] if len(raw) > 11 else "N/A",
+            emu_gpu_stats=raw[12] if len(raw) > 12 else {},
+            temp_str=raw[13] if len(raw) > 13 else "N/A",
+            disk_str=raw[14] if len(raw) > 14 else "N/A",
+            read_mb=raw[15] if len(raw) > 15 else 0.0,
+            write_mb=raw[16] if len(raw) > 16 else 0.0,
+            batt_str=raw[17] if len(raw) > 17 else "N/A",
+            qemu_avds=raw[18] if len(raw) > 18 else {},
+        )
 
-            # Asynchronously deduce host-level states strictly separated from main rendering thread
-            if active_tasks['host'] is None:
-                active_tasks['host'] = executor.submit(get_host_stats)
+    def with_timeout_marker(self) -> _HostSample:
+        ht = self.host_total
+        if "Timeout" not in ht and "Calculating" not in ht:
+            return dataclasses.replace(self, host_total=f"{ht} (Timeout)")
+        return self
 
-            # Poll active devices attached to host asynchronously, but give
-            # this tick's query until the tick deadline so new guests are
-            # queried on the tick adb first lists them.
-            if active_tasks['devices'] is None:
-                active_tasks['devices'] = executor.submit(get_devices)
-            if not active_tasks['devices'].done():
-                devices_timeout = (max(
-                    0.0, args.interval -
-                    (time.monotonic() - loop_start)) if has_deadline else None)
-                concurrent.futures.wait([active_tasks['devices']],
-                                        timeout=devices_timeout)
-            if active_tasks['devices'].done():
-                try:
-                    last_devices = active_tasks['devices'].result()
-                except Exception:
-                    pass
-                active_tasks['devices'] = None
 
-            devices = last_devices
-            connected = set(devices.keys())
+@dataclasses.dataclass
+class _ActiveTasks:
+    """In-flight background futures managed by `_MonitorSession`."""
 
-            for s, e_data in summary_data['emulators'].items():
-                if e_data.get('current_serial', s) not in connected:
-                    e_data['last_status'] = 'offline'
-                    e_data['online_indicator_until'] = 0
+    host: Optional[concurrent.futures.Future[Any]] = None
+    devices: Optional[concurrent.futures.Future[dict[str, str]]] = None
+    guests: dict[str, concurrent.futures.Future[Any]] = dataclasses.field(
+        default_factory=dict)
 
-            for s in list(active_tasks['guests'].keys()):
-                if s not in devices:
-                    active_tasks['guests'][s].cancel()
-                    del active_tasks['guests'][s]
 
-            # Submits tasks cleanly while avoiding uncompleted background threads from compounding latency
-            clean_spawned_guests = set()
-            for s in devices:
-                if s not in active_tasks['guests']:
-                    storage_key = _storage_key_for_serial(
-                        summary_data.get('emulators', {}), s) or s
-                    e_entry = summary_data.get('emulators',
-                                               {}).get(storage_key, {})
-                    stale_prior = bool(
-                        e_entry.get('evicted') or
-                        ((e_entry.get('host_exited') or s in host_exited_serials
-                          or s in seen_offline_without_host) and
-                         (devices[s] == 'device' or s in disconnect_times)))
-                    known_model = "" if stale_prior else device_names.get(s, "")
-                    is_booting = (None if stale_prior else
-                                  (e_entry.get('is_booting', False) if
-                                   e_entry.get('boot_state_known') else None))
-                    if stale_prior:
-                        clean_spawned_guests.add(s)
-                    active_tasks['guests'][s] = executor.submit(
-                        get_guest_stats, s, known_model, is_booting,
-                        devices[s])
+@dataclasses.dataclass(frozen=True)
+class _GuestTickResult:
+    """Per-tick guest metric strings and freshness flags keyed by ADB serial."""
 
-            futures_to_wait = [active_tasks['host']] + [
-                active_tasks['guests'][s]
-                for s in devices
-                if s in active_tasks['guests']
-            ]
+    metrics: dict[str, tuple[str, str, str, str]]
+    fresh: dict[str, bool]
 
-            # Ensures absolute UI refresh pacing natively without abandoning lingering threads
-            pending_futures = [f for f in futures_to_wait if not f.done()]
-            if pending_futures:
-                wait_timeout = (max(
-                    0.1, args.interval -
-                    (time.monotonic() - loop_start)) if has_deadline else None)
-                concurrent.futures.wait(pending_futures, timeout=wait_timeout)
 
-            host_fresh = False
-            if active_tasks['host'].done():
-                try:
-                    last_host_res = active_tasks['host'].result()
-                    host_fresh = True
-                except Exception as e:
-                    last_host_res = (f"Error: {e}", {}, "N/A", "N/A", "N/A", 0,
-                                     0, [], "N/A", {}, "N/A", "N/A", {}, "N/A",
-                                     "N/A", 0.0, 0.0, "N/A", {})
-                active_tasks['host'] = None
-                host_res = last_host_res
-            else:
-                ht = last_host_res[0]
-                if "Timeout" not in ht and "Calculating" not in ht:
-                    ht += " (Timeout)"
-                host_res = (ht,) + last_host_res[1:]
+@dataclasses.dataclass(frozen=True)
+class _TickContext:
+    """Immutable per-tick snapshot passed across `_MonitorSession` pipeline stages."""
 
-            host_scan_pending = bool(not host_fresh and
-                                     active_tasks['host'] is not None)
-            qemu_pids = host_res[9] if len(host_res) > 9 else {}
-            (_, last_emu_group_pids, last_emu_group_info,
-             last_primary_proc_id) = _snapshot_process_state()
-            if host_fresh:
-                for e_ex in summary_data['emulators'].values():
-                    if e_ex.get('retired'):
-                        continue
-                    curr_s = e_ex.get('current_serial')
-                    if curr_s not in qemu_pids:
-                        e_ex.pop('_pending_host_scan', None)
-                    if e_ex.get('current_pid') and curr_s not in qemu_pids:
-                        e_ex['host_exited'] = True
-                        e_ex['group_pids'] = set()
-                        e_ex['group_procs'] = {}
-            live_group_procs_map = {
-                s_k:
-                    _build_live_group_procs(
-                        qemu_pids.get(s_k),
-                        last_primary_proc_id.get(s_k,
-                                                 (qemu_pids.get(s_k), None)),
-                        last_emu_group_pids.get(s_k),
-                        last_emu_group_info.get(s_k),
-                    ) for s_k in (set(qemu_pids) | set(last_emu_group_pids))
-            }
-            forgotten = update_device_cache(
-                device_names,
-                disconnect_times,
-                serial_pids,
-                connected,
-                qemu_pids,
-                time.monotonic(),
-                serial_group_pids=serial_group_pids,
-                live_group_pids=last_emu_group_pids,
-                serial_group_procs=serial_group_procs,
-                live_group_procs=live_group_procs_map,
-                host_fresh=host_fresh,
-                devices=devices,
-                seen_offline_without_host=seen_offline_without_host,
-                host_exited_serials=host_exited_serials)
-            respawned_guests = []
-            for s in forgotten:
-                # A query started for the previous emulator on this serial
-                # must not be shown or recorded for the one there now.
-                if s not in connected or s not in qemu_pids:
-                    for e_ev in summary_data['emulators'].values():
-                        if (not e_ev.get('retired') and
-                                e_ev.get('current_serial') == s):
-                            e_ev['evicted'] = True
-                last_guest_res.pop(s, None)
-                if s not in qemu_pids or s in devices:
-                    bare_key_serials.discard(s)
-                prev_stats.pop(f'{s}_real', None)
-                prev_stats.pop(f'{s}_ram', None)
-                prev_stats.pop(f'{s}_swap', None)
-                if s not in clean_spawned_guests:
-                    f_old = active_tasks['guests'].pop(s, None)
-                    if f_old is not None:
-                        f_old.cancel()
-                    if s in devices and (not has_deadline or
-                                         (args.interval -
-                                          (time.monotonic() - loop_start))
-                                         > 0.05):
-                        f_new = executor.submit(get_guest_stats, s, "", None,
-                                                devices[s])
-                        active_tasks['guests'][s] = f_new
-                        respawned_guests.append(f_new)
-            if respawned_guests:
-                pending_respawn = [f for f in respawned_guests if not f.done()]
-                if pending_respawn:
-                    respawn_timeout = (max(
-                        0.05, args.interval - (time.monotonic() - loop_start))
-                                       if has_deadline else None)
-                    concurrent.futures.wait(pending_respawn,
-                                            timeout=respawn_timeout)
+    loop_start: float
+    has_deadline: bool
+    devices: dict[str, str]
+    connected: set[str]
+    host: _HostSample
+    host_fresh: bool
+    host_scan_pending: bool
+    clean_spawned_guests: set[str]
+    last_emu_group_pids: dict[str, Any]
+    last_emu_group_info: dict[str, Any]
+    last_primary_proc_id: dict[str, Any]
 
-            guest_results, current_metrics, guest_fresh = {}, {}, {}
-            qemu_avds = host_res[-1] if len(host_res) > 18 else {}
 
-            # De-reference dead devices cleanly from tracking memory
-            for s in list(active_tasks['guests'].keys()):
-                if s not in devices and active_tasks['guests'][s].done():
-                    del active_tasks['guests'][s]
+class _MonitorSession:
+    """Stateful monitoring session encapsulating the main tick loop."""
 
-            for serial in devices:
-                f = active_tasks['guests'].get(serial)
-                is_fresh = False
-                if f and f.done():
-                    active_tasks['guests'].pop(serial, None)
-                    try:
-                        model, is_booting, g_diff, g_real, g_ram, g_swap = f.result(
-                        )
-                        last_guest_res[serial] = (model, is_booting, g_diff,
-                                                  g_real, g_ram, g_swap)
-                        is_fresh = True
-                    except Exception as e:
-                        storage_key = _storage_key_for_serial(
-                            summary_data.get('emulators', {}), serial) or serial
-                        last_b = summary_data.get('emulators', {}).get(
-                            storage_key, {}).get('is_booting', False)
-                        last_guest_res[serial] = (device_names.get(
-                            serial, "Unknown"), last_b, "N/A", f"Error: {e}",
-                                                  "N/A", "N/A")
-                guest_fresh[serial] = is_fresh
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.interval: float = max(1.0, min(10.0, args.interval))
+        self.exit_code = 0
 
-                if serial in last_guest_res:
-                    model, is_booting, g_diff, g_real, g_ram, g_swap = last_guest_res[
-                        serial]
-                    if f and not f.done(
-                    ) and "Timeout" not in g_real and "Calculating" not in g_real:
-                        g_real += " (Timeout)"
-                else:
-                    storage_key = _storage_key_for_serial(
-                        summary_data.get('emulators', {}), serial) or serial
-                    last_b = summary_data.get('emulators', {}).get(
-                        storage_key, {}).get('is_booting', False)
-                    model, is_booting, g_diff, g_real, g_ram, g_swap = device_names.get(
-                        serial, "Unknown"
-                    ), last_b, "Calculating...", "Calculating...", "Calculating...", "Calculating..."
+        self.os_name = platform.system()
+        self.hardware_specs = get_static_hardware_info()
+        self.iter_count = 0
+        self.last_pgin = 0
+        self.last_pgout = 0
+        self.prev_term_width = 0
+        self.paging_str = "Calculating..."
+        self.paging_in_rate = 0.0
+        self.paging_out_rate = 0.0
+        self.last_time = time.monotonic()
+        self.prev_paging_sample = _LAST_PAGING_SAMPLE_TIME
+        self.last_auto_save = time.time()
 
-                current_metrics[serial] = (g_diff, g_real, g_ram, g_swap)
-                if is_fresh and model and (not model.startswith("Unknown") or
-                                           serial not in device_names):
-                    device_names[serial] = model
+        self.prev_stats: dict[str, float] = {}
+        self.device_names: dict[str, str] = {}
+        self.disconnect_times: dict[str, float] = {}
+        self.serial_pids: dict[str, Any] = {}
+        self.serial_group_pids: dict[str, Any] = {}
+        self.serial_group_procs: dict[str, Any] = {}
+        self.seen_offline_without_host: set[str] = set()
+        self.host_exited_serials: set[str] = set()
+        self.bare_key_serials: set[str] = set()
+        _LAST_NETSIMD_PROCS.clear()
+        _LAST_EMU_GROUP_PIDS.clear()
+        _LAST_EMU_GROUP_INFO.clear()
+        _LAST_PRIMARY_PROC_ID.clear()
 
-                avd_name = qemu_avds.get(serial)
-                new_pid = host_res[9].get(serial) if len(host_res) > 9 else None
-                host_group = _HostGroupIdentity.from_scan(
-                    serial=serial,
-                    pid=new_pid,
-                    primary_proc_ids=last_primary_proc_id,
-                    emu_group_pids=last_emu_group_pids,
-                    emu_group_info=last_emu_group_info)
-                has_live_target = bool(new_pid or
-                                       devices.get(serial) == 'device')
-                known_boot = bool(is_fresh and
-                                  devices.get(serial) == 'device' and
-                                  is_booting is not None)
-                model_part = device_names.get(serial, 'Unknown Device')
-                reconciled = _reconcile_emulator_session_entry(
-                    summary_data=summary_data,
-                    netsim_tracker=netsim_tracker,
-                    bare_key_serials=bare_key_serials,
-                    serial=serial,
-                    avd_name=avd_name,
-                    model_part=model_part,
-                    host_group=host_group,
-                    adb_seen=True,
-                    has_live_target=has_live_target,
-                    host_fresh=host_fresh,
-                    known_boot=known_boot,
-                    is_booting=bool(is_booting),
-                    track_boot_stats_on_init=(bool(is_booting)
-                                              if known_boot else
-                                              devices.get(serial) == 'offline'),
-                    track_boot_stats_on_reset=(
-                        devices.get(serial) == 'offline'),
-                    pending_host_scan=(host_scan_pending and
-                                       not has_live_target))
-                e_data = reconciled.entry
-                if not reconciled.created:
-                    if (is_fresh and devices.get(serial) == 'device' and
-                            is_booting is not None):
-                        if not e_data.get('boot_state_known', False):
-                            e_data['boot_state_known'] = True
-                            e_data['is_booting'] = bool(is_booting)
-                            e_data.pop('boot_finished_time', None)
-                            if is_booting:
-                                e_data['boot_completed'] = False
-                                e_data['track_boot_stats'] = True
-                            else:
-                                e_data['boot_completed'] = True
-                                e_data['track_boot_stats'] = False
-                        elif e_data.get('boot_completed'):
-                            e_data['is_booting'] = False
-                        else:
-                            was_booting = e_data.get('is_booting', False)
-                            e_data['is_booting'] = bool(is_booting)
-                            if was_booting and not is_booting:
-                                e_data['boot_finished_time'] = time.monotonic()
-                                e_data['boot_completed'] = True
-                            elif not is_booting:
-                                e_data['boot_completed'] = True
-                            else:
-                                e_data['track_boot_stats'] = True
-                    elif is_fresh:
-                        if e_data.get('boot_completed'):
-                            e_data['is_booting'] = False
-                        elif (devices.get(serial) == 'offline' and
-                              not e_data.get('boot_state_known', False)):
-                            e_data['track_boot_stats'] = True
+        self.netsim_tracker = NetsimTracker(
+            pcap_dir=getattr(args, 'netsim_pcap', None),
+            pcap_max_mb=getattr(args, 'netsim_pcap_max_mb', 500),
+            enable_log=not getattr(args, 'no_netsim_log', False),
+            out_dir=args.out_dir,
+        )
 
-                if iter_count > 0 and is_fresh:
-                    # Dynamically capture Boot Phase Resource Profiling automatically
-                    if e_data.get('track_boot_stats') and e_data.get(
-                            'first_seen') is not None and (
-                                time.monotonic() - e_data['first_seen'] < 900):
-                        if not e_data.get('boot_completed') or (
-                                'boot_finished_time' in e_data and
-                                time.monotonic() - e_data['boot_finished_time']
-                                < 300):
-                            if time.monotonic() - e_data.get(
-                                    'last_boot_log_time', 0) >= 5.0 and not any(
-                                        x in s
-                                        for s in (g_real,
-                                                  g_ram.split(',', 1)[0])
-                                        for x in ("N/A", "Error", "Timeout",
-                                                  "Hang", "Calculating")):
-                                elapsed_boot = int(time.monotonic() -
-                                                   e_data['first_seen'])
-                                e_data['boot_log'].append(
-                                    (f"+{elapsed_boot}s", g_real, g_ram,
-                                     g_swap))
-                                e_data['last_boot_log_time'] = time.monotonic()
+        self.summary_data: dict[str, Any] = {
+            'start_time': time.time(),
+            'start_time_monotonic': time.monotonic(),
+            'iterations': 0,
+            'hardware_specs': self.hardware_specs,
+            'host_cpu_iterations': 0,
+            'host_cpu_sum': 0.0,
+            'host_cpu_max': 0.0,
+            'host_ram_iterations': 0,
+            'host_ram_sum': 0.0,
+            'host_ram_max': 0.0,
+            'netsim_cpu_iterations': 0,
+            'netsim_cpu_sum': 0.0,
+            'netsim_cpu_max': 0.0,
+            'netsim_ram_iterations': 0,
+            'netsim_ram_sum': 0.0,
+            'netsim_ram_max': 0.0,
+            'emulators': {},
+            'time_series': deque(maxlen=43200),
+        }
 
-                    if not any(x in g_real for x in ("N/A", "Error", "Timeout",
-                                                     "Hang", "Calculating")):
-                        e_data['cpu_iterations'] += 1
-                        g_c = get_val(g_real)
-                        e_data['cpu_sum'] += g_c
-                        e_data['cpu_max'] = max(e_data['cpu_max'], g_c)
-                    if not any(x in g_ram.split(',', 1)[0]
-                               for x in ("N/A", "Error", "Timeout", "Hang",
-                                         "Calculating")):
-                        e_data['ram_iterations'] += 1
-                        g_r = get_val(g_ram)
-                        e_data['ram_sum'] += g_r
-                        e_data['ram_max'] = max(e_data['ram_max'], g_r)
-                    if not any(x in g_swap for x in ("N/A", "Error", "Timeout",
-                                                     "Hang", "Calculating")):
-                        e_data['swap_iterations'] += 1
-                        g_sw = get_val(g_swap)
-                        e_data['swap_sum'] += g_sw
-                        e_data['swap_max'] = max(e_data.get('swap_max', 0.0),
-                                                 g_sw)
+        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=40)
+        self.active_tasks = _ActiveTasks()
+        self.last_devices: dict[str, str] = {}
+        self.last_host_sample: _HostSample = _HostSample.initial()
+        self.last_guest_res: dict[str, Any] = {}
 
-            host_total, qemu_stats, netsim_cpu, host_ram, host_swap, pgin, pgout, unmapped_qemu, netsim_ram, qemu_pids, gpu_load, gpu_ram, emu_gpu_stats, temp_str, disk_str, read_mb, write_mb, batt_str, qemu_avds = host_res
+    def _spawn_guest_for_serial(self, serial: str, status_map: dict[str, str],
+                                clean_set: set[str]) -> None:
+        storage_key = _storage_key_for_serial(
+            self.summary_data.get('emulators', {}), serial) or serial
+        e_entry = self.summary_data.get('emulators', {}).get(storage_key, {})
+        stale_prior = bool(
+            e_entry.get('evicted') or
+            ((e_entry.get('host_exited') or
+              serial in self.host_exited_serials or
+              serial in self.seen_offline_without_host) and
+             (status_map[serial] == 'device' or
+              serial in self.disconnect_times)))
+        known_model = "" if stale_prior else self.device_names.get(serial, "")
+        is_booting = (None if stale_prior else (e_entry.get(
+            'is_booting', False) if e_entry.get('boot_state_known') else None))
+        if stale_prior:
+            clean_set.add(serial)
+        self.active_tasks.guests[serial] = self.executor.submit(
+            get_guest_stats, serial, known_model, is_booting,
+            status_map[serial])
 
-            if host_fresh:
-                for serial in qemu_stats:
-                    if serial in devices:
-                        continue
-                    avd_name = qemu_avds.get(serial)
-                    new_pid = qemu_pids.get(serial)
-                    host_group = _HostGroupIdentity.from_scan(
-                        serial=serial,
-                        pid=new_pid,
-                        primary_proc_ids=last_primary_proc_id,
-                        emu_group_pids=last_emu_group_pids,
-                        emu_group_info=last_emu_group_info)
-                    host_model_part = device_names.get(serial, 'Unknown Device')
-                    _reconcile_emulator_session_entry(
-                        summary_data=summary_data,
-                        netsim_tracker=netsim_tracker,
-                        bare_key_serials=bare_key_serials,
-                        serial=serial,
-                        avd_name=avd_name,
-                        model_part=host_model_part,
-                        host_group=host_group,
-                        adb_seen=False,
-                        has_live_target=bool(new_pid),
-                        host_fresh=True)
+    def _collect_tick_samples(self, loop_start: float,
+                              has_deadline: bool) -> _TickContext:
+        if self.active_tasks.host is None:
+            self.active_tasks.host = self.executor.submit(get_host_stats)
 
+        if self.active_tasks.devices is None:
+            self.active_tasks.devices = self.executor.submit(get_devices)
+        if not self.active_tasks.devices.done():
+            devices_timeout = (max(
+                0.0, self.interval -
+                (time.monotonic() - loop_start)) if has_deadline else None)
+            concurrent.futures.wait([self.active_tasks.devices],
+                                    timeout=devices_timeout)
+        if self.active_tasks.devices.done():
             try:
-                netsim_tracker.update(summary_data['emulators'],
-                                      devices,
-                                      now_wall=time.time(),
-                                      now_mono=time.monotonic())
+                self.last_devices = self.active_tasks.devices.result()
+            except Exception:
+                pass
+            self.active_tasks.devices = None
+
+        devices = self.last_devices
+        connected = set(devices.keys())
+
+        for s, e_data in self.summary_data['emulators'].items():
+            if e_data.get('current_serial', s) not in connected:
+                e_data['last_status'] = 'offline'
+                e_data['online_indicator_until'] = 0
+
+        for s in list(self.active_tasks.guests.keys()):
+            if s not in devices:
+                self.active_tasks.guests[s].cancel()
+                del self.active_tasks.guests[s]
+
+        clean_spawned_guests: set[str] = set()
+        for s in devices:
+            if s not in self.active_tasks.guests:
+                self._spawn_guest_for_serial(s, devices, clean_spawned_guests)
+
+        futures_to_wait = [self.active_tasks.host] + [
+            self.active_tasks.guests[s]
+            for s in devices
+            if s in self.active_tasks.guests
+        ]
+        pending_futures = [f for f in futures_to_wait if not f.done()]
+        if pending_futures:
+            wait_timeout = (max(
+                0.1, self.interval -
+                (time.monotonic() - loop_start)) if has_deadline else None)
+            concurrent.futures.wait(pending_futures, timeout=wait_timeout)
+
+        host_fresh = False
+        if self.active_tasks.host.done():
+            try:
+                self.last_host_sample = _HostSample.from_tuple(
+                    self.active_tasks.host.result())
+                host_fresh = True
             except Exception as e:
-                # As in Rust, a failed netsim pass does not end host and guest
-                # sampling. It is kept in the netsim timeline.
-                netsim_tracker.record_tracking_failure(time.time(), e)
-            netsim_snapshot = netsim_tracker.get_dashboard_snapshot(
-                now_wall=time.time())
-            summary_data[
-                'netsim_summary_lines'] = netsim_tracker.format_summary_sections(
-                    now_mono=time.monotonic())
+                self.last_host_sample = _HostSample.error(e)
+            self.active_tasks.host = None
+            host_sample = self.last_host_sample
+        else:
+            host_sample = self.last_host_sample.with_timeout_marker()
 
-            for storage_key, e_data in summary_data['emulators'].items():
-                if e_data.get('retired'):
+        host_scan_pending = bool(not host_fresh and
+                                 self.active_tasks.host is not None)
+        (_, last_emu_group_pids, last_emu_group_info,
+         last_primary_proc_id) = _snapshot_process_state()
+        return _TickContext(
+            loop_start=loop_start,
+            has_deadline=has_deadline,
+            devices=devices,
+            connected=connected,
+            host=host_sample,
+            host_fresh=host_fresh,
+            host_scan_pending=host_scan_pending,
+            clean_spawned_guests=clean_spawned_guests,
+            last_emu_group_pids=last_emu_group_pids,
+            last_emu_group_info=last_emu_group_info,
+            last_primary_proc_id=last_primary_proc_id,
+        )
+
+    def _reconcile_device_cache(self, tick: _TickContext) -> dict[str, Any]:
+        qemu_pids = tick.host.qemu_pids
+        if tick.host_fresh:
+            for e_ex in self.summary_data['emulators'].values():
+                if e_ex.get('retired'):
                     continue
-                name = e_data['name']
-                current_serial = e_data.get('current_serial', storage_key)
-                if current_serial in connected:
-                    g_diff, g_real, g_ram, g_swap = current_metrics[
-                        current_serial]
-                    current_status = ('online' if (
-                        devices.get(current_serial) == 'device' and
-                        "No ADB" not in g_diff and
-                        "offline" not in g_diff.lower()) else 'offline')
+                curr_s = e_ex.get('current_serial')
+                if curr_s not in qemu_pids:
+                    e_ex.pop('_pending_host_scan', None)
+                if e_ex.get('current_pid') and curr_s not in qemu_pids:
+                    e_ex['host_exited'] = True
+                    e_ex['group_pids'] = set()
+                    e_ex['group_procs'] = {}
+        live_group_procs_map = {
+            s_k:
+                _build_live_group_procs(
+                    qemu_pids.get(s_k),
+                    tick.last_primary_proc_id.get(s_k,
+                                                  (qemu_pids.get(s_k), None)),
+                    tick.last_emu_group_pids.get(s_k),
+                    tick.last_emu_group_info.get(s_k),
+                ) for s_k in (set(qemu_pids) | set(tick.last_emu_group_pids))
+        }
+        forgotten = update_device_cache(
+            self.device_names,
+            self.disconnect_times,
+            self.serial_pids,
+            tick.connected,
+            qemu_pids,
+            time.monotonic(),
+            serial_group_pids=self.serial_group_pids,
+            live_group_pids=tick.last_emu_group_pids,
+            serial_group_procs=self.serial_group_procs,
+            live_group_procs=live_group_procs_map,
+            host_fresh=tick.host_fresh,
+            devices=tick.devices,
+            seen_offline_without_host=self.seen_offline_without_host,
+            host_exited_serials=self.host_exited_serials,
+        )
+        respawned_guests = []
+        for s in forgotten:
+            if s not in tick.connected or s not in qemu_pids:
+                for e_ev in self.summary_data['emulators'].values():
+                    if (not e_ev.get('retired') and
+                            e_ev.get('current_serial') == s):
+                        e_ev['evicted'] = True
+            self.last_guest_res.pop(s, None)
+            if s not in qemu_pids or s in tick.devices:
+                self.bare_key_serials.discard(s)
+            self.prev_stats.pop(f'{s}_real', None)
+            self.prev_stats.pop(f'{s}_ram', None)
+            self.prev_stats.pop(f'{s}_swap', None)
+            if s not in tick.clean_spawned_guests:
+                f_old = self.active_tasks.guests.pop(s, None)
+                if f_old is not None:
+                    f_old.cancel()
+                if s in tick.devices and (
+                        not tick.has_deadline or
+                    (self.interval -
+                     (time.monotonic() - tick.loop_start)) > 0.05):
+                    f_new = self.executor.submit(get_guest_stats, s, "", None,
+                                                 tick.devices[s])
+                    self.active_tasks.guests[s] = f_new
+                    respawned_guests.append(f_new)
+        if respawned_guests:
+            pending_respawn = [f for f in respawned_guests if not f.done()]
+            if pending_respawn:
+                respawn_timeout = (max(
+                    0.05, self.interval -
+                    (time.monotonic() - tick.loop_start))
+                                   if tick.has_deadline else None)
+                concurrent.futures.wait(pending_respawn,
+                                        timeout=respawn_timeout)
+        return live_group_procs_map
 
-                    if e_data.get('last_status'
-                                 ) == 'offline' and current_status == 'online':
-                        e_data['online_indicator_until'] = time.monotonic() + 10
-                    elif current_status != 'online':
-                        e_data['online_indicator_until'] = 0
-                    e_data['last_status'] = current_status
-
-                    tags = f" {Colors.GREEN}[ONLINE]{Colors.RESET}" if time.monotonic(
-                    ) < e_data.get('online_indicator_until', 0) else ""
-                    if e_data.get('track_boot_stats') and (
-                            e_data.get('first_seen') is None or
-                            time.monotonic() - e_data['first_seen'] < 900):
-                        if e_data.get('is_booting') or (
-                                not e_data.get('boot_state_known') and
-                                devices.get(current_serial) == 'offline') or (
-                                    'boot_finished_time' in e_data and
-                                    time.monotonic() -
-                                    e_data['boot_finished_time'] < 300):
-                            tags += f" {Colors.YELLOW}[RECORDING BOOT STATS]{Colors.RESET}"
-                    guest_results[current_serial] = (name, tags, g_diff, g_real,
-                                                     g_ram, g_swap)
+    def _update_boot_latches(self, e_data: dict[str, Any], *, is_fresh: bool,
+                             status: Optional[str],
+                             is_booting: Optional[bool]) -> None:
+        if not is_fresh:
+            return
+        if status == 'device' and is_booting is not None:
+            if not e_data.get('boot_state_known', False):
+                e_data['boot_state_known'] = True
+                e_data['is_booting'] = bool(is_booting)
+                e_data.pop('boot_finished_time', None)
+                if is_booting:
+                    e_data['boot_completed'] = False
+                    e_data['track_boot_stats'] = True
                 else:
-                    last_seen = e_data.get('last_seen', 0)
-                    if e_data.get('adb_seen',
-                                  True) and time.monotonic() - last_seen < 120:
-                        tags = f" {Colors.RED}[DISCONNECTED]{Colors.RESET}"
-                        guest_results[current_serial] = (name, tags, "N/A",
-                                                         "N/A", "N/A", "N/A")
-
-            retired_disc = {}
-            now_disc = time.monotonic()
-            for storage_key, e_data in summary_data['emulators'].items():
-                candidates = []
-                if e_data.get('retired'):
-                    candidates.append(e_data)
-                if e_data.get('_retired_prior_bare'):
-                    candidates.append(e_data['_retired_prior_bare'])
-                for cand in candidates:
-                    c_serial = cand.get('current_serial', storage_key)
-                    if c_serial in connected or c_serial in guest_results:
-                        continue
-                    c_last = cand.get('last_seen', 0)
-                    if (cand.get('adb_seen', False) and c_last > 0 and
-                            now_disc - c_last < 120):
-                        prev_best = retired_disc.get(c_serial)
-                        if prev_best is None or c_last >= prev_best[0]:
-                            retired_disc[c_serial] = (c_last, cand['name'])
-            for c_serial, (_, c_name) in retired_disc.items():
-                tags = f" {Colors.RED}[DISCONNECTED]{Colors.RESET}"
-                guest_results[c_serial] = (c_name, tags, "N/A", "N/A", "N/A",
-                                           "N/A")
-
-            curr_time = time.monotonic()
-            if host_fresh:
-                sample_now = _LAST_PAGING_SAMPLE_TIME
-                if sample_now is not None and sample_now != prev_paging_sample:
-                    prev_paging_sample = sample_now
-                    paging_now = sample_now
+                    e_data['boot_completed'] = True
+                    e_data['track_boot_stats'] = False
+            elif e_data.get('boot_completed'):
+                e_data['is_booting'] = False
+            else:
+                was_booting = e_data.get('is_booting', False)
+                e_data['is_booting'] = bool(is_booting)
+                if was_booting and not is_booting:
+                    e_data['boot_finished_time'] = time.monotonic()
+                    e_data['boot_completed'] = True
+                elif not is_booting:
+                    e_data['boot_completed'] = True
                 else:
-                    paging_now = curr_time
-                elapsed = paging_now - last_time
-                (paging_str, paging_in_rate, paging_out_rate, last_pgin,
-                 last_pgout) = compute_paging_stats(pgin, pgout, last_pgin,
-                                                    last_pgout, elapsed,
-                                                    os_name, iter_count)
-                last_time = paging_now
+                    e_data['track_boot_stats'] = True
+        elif e_data.get('boot_completed'):
+            e_data['is_booting'] = False
+        elif status == 'offline' and not e_data.get('boot_state_known', False):
+            e_data['track_boot_stats'] = True
 
-            if iter_count > 0:
-                summary_data['iterations'] += 1
-                if host_fresh:
-                    if not any(x in host_total
-                               for x in ("Calculating", "N/A", "Unsupported",
-                                         "Error", "Timeout")):
-                        summary_data['host_cpu_iterations'] += 1
-                        h_c = get_val(host_total)
-                        summary_data['host_cpu_sum'] += h_c
-                        summary_data['host_cpu_max'] = max(
-                            summary_data['host_cpu_max'], h_c)
-                    if not any(x in host_ram
-                               for x in ("Calculating", "N/A", "Unsupported",
-                                         "Error", "Timeout")):
-                        summary_data['host_ram_iterations'] += 1
-                        h_r = get_val(host_ram)
-                        summary_data['host_ram_sum'] += h_r
-                        summary_data['host_ram_max'] = max(
-                            summary_data['host_ram_max'], h_r)
+    def _record_boot_log_and_guest_totals(self, e_data: dict[str, Any],
+                                          g_real: str, g_ram: str,
+                                          g_swap: str) -> None:
+        if (e_data.get('track_boot_stats') and
+                e_data.get('first_seen') is not None and
+                (time.monotonic() - e_data['first_seen'] < 900)):
+            if not e_data.get('boot_completed') or (
+                    'boot_finished_time' in e_data and
+                    time.monotonic() - e_data['boot_finished_time'] < 300):
+                if (time.monotonic() - e_data.get('last_boot_log_time', 0)
+                        >= 5.0 and _is_valid_metric_str(g_real) and
+                        _is_valid_metric_str(g_ram, first_segment=True)):
+                    elapsed_boot = int(time.monotonic() - e_data['first_seen'])
+                    e_data['boot_log'].append(
+                        (f"+{elapsed_boot}s", g_real, g_ram, g_swap))
+                    e_data['last_boot_log_time'] = time.monotonic()
 
-                    if netsim_cpu != "N/A" and "Calculating" not in netsim_cpu:
-                        summary_data['netsim_cpu_iterations'] += 1
-                        n_c = get_val(netsim_cpu)
-                        summary_data['netsim_cpu_sum'] += n_c
-                        summary_data['netsim_cpu_max'] = max(
-                            summary_data.get('netsim_cpu_max', 0.0), n_c)
+        if _is_valid_metric_str(g_real):
+            e_data['cpu_iterations'] += 1
+            g_c = get_val(g_real)
+            e_data['cpu_sum'] += g_c
+            e_data['cpu_max'] = max(e_data['cpu_max'], g_c)
+        if _is_valid_metric_str(g_ram, first_segment=True):
+            e_data['ram_iterations'] += 1
+            g_r = get_val(g_ram)
+            e_data['ram_sum'] += g_r
+            e_data['ram_max'] = max(e_data['ram_max'], g_r)
+        if _is_valid_metric_str(g_swap):
+            e_data['swap_iterations'] += 1
+            g_sw = get_val(g_swap)
+            e_data['swap_sum'] += g_sw
+            e_data['swap_max'] = max(e_data.get('swap_max', 0.0), g_sw)
 
-                    if netsim_ram != "N/A" and "Calculating" not in netsim_ram:
-                        summary_data['netsim_ram_iterations'] += 1
-                        n_r = get_val(netsim_ram)
-                        summary_data['netsim_ram_sum'] += n_r
-                        summary_data['netsim_ram_max'] = max(
-                            summary_data.get('netsim_ram_max', 0.0), n_r)
+    def _reap_guest_future(
+            self, serial: str) -> tuple[bool, tuple[Any, ...]]:
+        f = self.active_tasks.guests.get(serial)
+        is_fresh = False
+        if f and f.done():
+            self.active_tasks.guests.pop(serial, None)
+            try:
+                model, is_booting, g_diff, g_real, g_ram, g_swap = f.result()
+                self.last_guest_res[serial] = (model, is_booting, g_diff,
+                                               g_real, g_ram, g_swap)
+                is_fresh = True
+            except Exception as e:
+                storage_key = _storage_key_for_serial(
+                    self.summary_data.get('emulators', {}), serial) or serial
+                last_b = self.summary_data.get('emulators', {}).get(
+                    storage_key, {}).get('is_booting', False)
+                self.last_guest_res[serial] = (self.device_names.get(
+                    serial, "Unknown"), last_b, "N/A", f"Error: {e}", "N/A",
+                                               "N/A")
 
-                    for key, e_data in summary_data['emulators'].items():
-                        curr_s = (None if e_data.get('retired') else e_data.get(
-                            'current_serial', key))
-                        if curr_s in qemu_stats:
-                            q_cpu_val = get_val(qemu_stats[curr_s][0])
-                            q_ram_val = get_val(qemu_stats[curr_s][1])
-                            e_data['qemu_cpu_iterations'] += 1
-                            e_data['qemu_cpu_sum'] += q_cpu_val
-                            e_data['qemu_cpu_max'] = max(
-                                e_data.get('qemu_cpu_max', 0.0), q_cpu_val)
-                            e_data['qemu_ram_iterations'] += 1
-                            e_data['qemu_ram_sum'] += q_ram_val
-                            e_data['qemu_ram_max'] = max(
-                                e_data.get('qemu_ram_max', 0.0), q_ram_val)
+        if serial in self.last_guest_res:
+            model, is_booting, g_diff, g_real, g_ram, g_swap = (
+                self.last_guest_res[serial])
+            if (f and not f.done() and "Timeout" not in g_real and
+                    "Calculating" not in g_real):
+                g_real += " (Timeout)"
+            return is_fresh, (model, is_booting, g_diff, g_real, g_ram, g_swap)
 
-                nan = float('nan')
-                ts_entry = {
-                    'time':
-                        time.monotonic(),
-                    'host_cpu':
-                        get_val(host_total, True) if host_fresh else nan,
-                    'host_ram':
-                        get_val(host_ram, True) if host_fresh else nan,
-                    'netsim_cpu':
-                        get_val(netsim_cpu, True) if host_fresh else nan,
-                    'netsim_ram':
-                        get_val(netsim_ram, True) if host_fresh else nan,
-                    'host_gpu':
-                        get_val(gpu_load, True) if host_fresh else nan,
-                    'host_gpu_mem':
-                        get_val(gpu_ram, True) if host_fresh else nan,
-                    'host_swap':
-                        get_val(host_swap, True) if host_fresh else nan,
-                    'host_thermal_c':
-                        get_val(temp_str, True) if host_fresh else nan,
-                    'host_disk_read_mbs':
-                        read_mb if host_fresh else nan,
-                    'host_disk_write_mbs':
-                        write_mb if host_fresh else nan,
-                    'host_paging_in':
-                        paging_in_rate if host_fresh else nan,
-                    'host_paging_out':
-                        paging_out_rate if host_fresh else nan,
-                    'host_battery':
-                        get_val(batt_str, True) if host_fresh else nan,
-                    'host_unmapped_qemu_cpu': (
-                        (sum(get_val(c) for p, c, r in unmapped_qemu)
-                         if unmapped_qemu else 0.0) if host_fresh else nan),
-                    'host_unmapped_qemu_ram': (
-                        (sum(get_val(r) for p, c, r in unmapped_qemu)
-                         if unmapped_qemu else 0.0) if host_fresh else nan),
-                }
+        storage_key = _storage_key_for_serial(
+            self.summary_data.get('emulators', {}), serial) or serial
+        last_b = self.summary_data.get('emulators', {}).get(
+            storage_key, {}).get('is_booting', False)
+        return is_fresh, (
+            self.device_names.get(serial, "Unknown"),
+            last_b,
+            "Calculating...",
+            "Calculating...",
+            "Calculating...",
+            "Calculating...",
+        )
 
-                for key, e_data in summary_data['emulators'].items():
-                    curr_s = (None if e_data.get('retired') else e_data.get(
-                        'current_serial', key))
-                    if curr_s in current_metrics and guest_fresh.get(
-                            curr_s, False):
-                        ts_entry[f'emu_cpu_tot_{key}'] = get_val(
-                            current_metrics[curr_s][0], True)
-                        ts_entry[f'emu_cpu_adj_{key}'] = get_val(
-                            current_metrics[curr_s][1], True)
-                        emu_ram_val = get_val(current_metrics[curr_s][2], True)
-                        ts_entry[f'emu_ram_{key}'] = emu_ram_val
-                        ts_entry[f'emu_swap_{key}'] = get_val(
-                            current_metrics[curr_s][3], True)
-                        if math.isnan(emu_ram_val):
-                            ts_entry[f'emu_errs_{key}'] = nan
-                        else:
-                            m_err = RE_GUEST_ERRS.search(
-                                current_metrics[curr_s][2])
-                            ts_entry[f'emu_errs_{key}'] = float(
-                                m_err.group(1)) if m_err else 0.0
-                        m_pct = None
-                        ram_parts = current_metrics[curr_s][2].split(',')
-                        if len(ram_parts) >= 3:
-                            m_pct = RE_GUEST_PCT_EXTRACT.search(ram_parts[2])
-                        ts_entry[f'emu_disk_pct_{key}'] = float(
-                            m_pct.group(1)) if m_pct else nan
-                    else:
-                        ts_entry[f'emu_cpu_tot_{key}'] = nan
-                        ts_entry[f'emu_cpu_adj_{key}'] = nan
-                        ts_entry[f'emu_ram_{key}'] = nan
-                        ts_entry[f'emu_swap_{key}'] = nan
-                        ts_entry[f'emu_errs_{key}'] = nan
-                        ts_entry[f'emu_disk_pct_{key}'] = nan
+    def _reconcile_guest_tasks(self, tick: _TickContext) -> _GuestTickResult:
+        current_metrics: dict[str, tuple[str, str, str, str]] = {}
+        guest_fresh: dict[str, bool] = {}
+        for s in list(self.active_tasks.guests.keys()):
+            if s not in tick.devices and self.active_tasks.guests[s].done():
+                del self.active_tasks.guests[s]
 
-                    if host_fresh and curr_s in qemu_stats:
-                        ts_entry[f'qemu_cpu_{key}'] = get_val(
-                            qemu_stats[curr_s][0], True)
-                        ts_entry[f'qemu_ram_{key}'] = get_val(
-                            qemu_stats[curr_s][1], True)
-                        m_cs = re.search(r'(\d+)\s*cs', qemu_stats[curr_s][1])
-                        ts_entry[f'qemu_cs_{key}'] = float(
-                            m_cs.group(1)) if m_cs else 0.0
-                        ts_entry[f'qemu_gpu_{key}'] = get_val(
-                            emu_gpu_stats.get(curr_s, "0.0%"), True)
-                    else:
-                        ts_entry[f'qemu_cpu_{key}'] = nan
-                        ts_entry[f'qemu_ram_{key}'] = nan
-                        ts_entry[f'qemu_cs_{key}'] = nan
-                        ts_entry[f'qemu_gpu_{key}'] = nan
+        for serial in tick.devices:
+            is_fresh, (model, is_booting, g_diff, g_real, g_ram,
+                       g_swap) = self._reap_guest_future(serial)
+            guest_fresh[serial] = is_fresh
+            current_metrics[serial] = (g_diff, g_real, g_ram, g_swap)
+            if is_fresh and model and (not model.startswith("Unknown") or
+                                       serial not in self.device_names):
+                self.device_names[serial] = model
 
-                netsim_fields = netsim_tracker.get_csv_fields()
-                ts_entry.update(netsim_fields)
-                for ns_col in netsim_fields:
-                    if ns_col.startswith('netsim_state_'):
-                        ns_key = ns_col[len('netsim_state_'):]
-                        if ns_key not in summary_data['emulators'] and (
-                                ns_key in qemu_pids or ns_key in connected):
-                            bare_key_serials.add(ns_key)
-                summary_data['time_series'].append(ts_entry)
-                for bare_s in list(bare_key_serials):
-                    avd_s = qemu_avds.get(bare_s)
-                    if avd_s and not summary_data['emulators'].get(
-                            bare_s, {}).get('retired'):
-                        s_pid = qemu_pids.get(bare_s)
-                        s_raw_grp = set(last_emu_group_pids.get(bare_s) or ())
-                        s_live_grp = (s_raw_grp | {s_pid} if
-                                      (s_pid and s_pid in s_raw_grp) else
-                                      ({s_pid} if s_pid else set()))
-                        s_live_procs = _build_live_group_procs(
-                            s_pid,
-                            last_primary_proc_id.get(bare_s, (s_pid, None)),
-                            s_raw_grp, last_emu_group_info.get(bare_s))
-                        if _can_migrate_bare_serial(
-                                summary_data,
-                                netsim_tracker,
-                                bare_s,
-                                s_pid,
-                                s_live_grp,
-                                live_group_procs=s_live_procs):
-                            bare_key_serials.discard(bare_s)
-                            dst_key = f"{avd_s}_{bare_s}"
-                            _migrate_summary_keys(summary_data, bare_s, dst_key)
-                            netsim_tracker.migrate_bare_record(
-                                bare_s, dst_key, time.monotonic())
+            avd_name = tick.host.qemu_avds.get(serial)
+            new_pid = tick.host.qemu_pids.get(serial)
+            host_group = _HostGroupIdentity.from_scan(
+                serial=serial,
+                pid=new_pid,
+                primary_proc_ids=tick.last_primary_proc_id,
+                emu_group_pids=tick.last_emu_group_pids,
+                emu_group_info=tick.last_emu_group_info,
+            )
+            has_live_target = bool(new_pid or
+                                   tick.devices.get(serial) == 'device')
+            known_boot = bool(is_fresh and
+                              tick.devices.get(serial) == 'device' and
+                              is_booting is not None)
+            model_part = self.device_names.get(serial, 'Unknown Device')
+            reconciled = _reconcile_emulator_session_entry(
+                summary_data=self.summary_data,
+                netsim_tracker=self.netsim_tracker,
+                bare_key_serials=self.bare_key_serials,
+                serial=serial,
+                avd_name=avd_name,
+                model_part=model_part,
+                host_group=host_group,
+                adb_seen=True,
+                has_live_target=has_live_target,
+                host_fresh=tick.host_fresh,
+                known_boot=known_boot,
+                is_booting=bool(is_booting),
+                track_boot_stats_on_init=(bool(is_booting) if known_boot else
+                                          tick.devices.get(serial)
+                                          == 'offline'),
+                track_boot_stats_on_reset=(tick.devices.get(serial)
+                                           == 'offline'),
+                pending_host_scan=(tick.host_scan_pending and
+                                   not has_live_target),
+            )
+            e_data = reconciled.entry
+            if not reconciled.created:
+                self._update_boot_latches(e_data,
+                                          is_fresh=is_fresh,
+                                          status=tick.devices.get(serial),
+                                          is_booting=is_booting)
+            if self.iter_count > 0 and is_fresh:
+                self._record_boot_log_and_guest_totals(e_data, g_real, g_ram,
+                                                       g_swap)
 
-            def apply_trend(key, curr_str):
-                head = curr_str.split(',', 1)[0]
-                if (head.split('(', 1)[0].lstrip().startswith("N/A") or
-                        any(x in curr_str for x in [
-                            "Unsupported", "Calculating", "No ADB", "Error",
-                            "Timeout", "Hang"
-                        ])):
-                    return curr_str
-                curr_val, prev_val = get_val(curr_str), prev_stats.get(
-                    key, get_val(curr_str))
-                prev_stats[key] = curr_val
-                return f"{curr_str} {'↑' if curr_val > prev_val + 0.5 else '↓' if curr_val < prev_val - 0.5 else '→'}"
+        return _GuestTickResult(metrics=current_metrics, fresh=guest_fresh)
 
-            if iter_count > 0:
-                host_total = apply_trend('h_cpu', host_total)
-                host_ram = apply_trend('h_ram', host_ram)
-                host_swap = apply_trend('h_swap', host_swap)
-                netsim_cpu = apply_trend('n_cpu', netsim_cpu)
-                for serial in list(guest_results.keys()):
-                    disp, tags, g_diff, g_real, g_ram, g_swap = guest_results[
-                        serial]
-                    guest_results[serial] = (disp, tags, g_diff,
-                                             apply_trend(
-                                                 f'{serial}_real', g_real),
-                                             apply_trend(
-                                                 f'{serial}_ram', g_ram),
-                                             apply_trend(
-                                                 f'{serial}_swap', g_swap))
+    def _reconcile_host_only_emulators(self, tick: _TickContext) -> None:
+        for serial in tick.host.qemu_stats:
+            if serial in tick.devices:
+                continue
+            avd_name = tick.host.qemu_avds.get(serial)
+            new_pid = tick.host.qemu_pids.get(serial)
+            host_group = _HostGroupIdentity.from_scan(
+                serial=serial,
+                pid=new_pid,
+                primary_proc_ids=tick.last_primary_proc_id,
+                emu_group_pids=tick.last_emu_group_pids,
+                emu_group_info=tick.last_emu_group_info,
+            )
+            host_model_part = self.device_names.get(serial, 'Unknown Device')
+            _reconcile_emulator_session_entry(
+                summary_data=self.summary_data,
+                netsim_tracker=self.netsim_tracker,
+                bare_key_serials=self.bare_key_serials,
+                serial=serial,
+                avd_name=avd_name,
+                model_part=host_model_part,
+                host_group=host_group,
+                adb_seen=False,
+                has_live_target=bool(new_pid),
+                host_fresh=True,
+            )
+
+    def _record_netsim(self, devices: dict[str, str]) -> dict[str, Any]:
+        try:
+            self.netsim_tracker.update(self.summary_data['emulators'],
+                                       devices,
+                                       now_wall=time.time(),
+                                       now_mono=time.monotonic())
+        except Exception as e:
+            # As in Rust, a failed netsim pass does not end host and guest
+            # sampling. It is kept in the netsim timeline.
+            self.netsim_tracker.record_tracking_failure(time.time(), e)
+        netsim_snapshot = self.netsim_tracker.get_dashboard_snapshot(
+            now_wall=time.time())
+        self.summary_data[
+            'netsim_summary_lines'] = self.netsim_tracker.format_summary_sections(
+                now_mono=time.monotonic())
+        return netsim_snapshot
+
+    def _build_dashboard_guest_results(
+        self,
+        devices: dict[str, str],
+        connected: set[str],
+        guest_tick: _GuestTickResult,
+    ) -> dict[str, tuple[str, str, str, str, str, str]]:
+        current_metrics = guest_tick.metrics
+        guest_results: dict[str, tuple[str, str, str, str, str, str]] = {}
+        for storage_key, e_data in self.summary_data['emulators'].items():
+            if e_data.get('retired'):
+                continue
+            name = e_data['name']
+            current_serial = e_data.get('current_serial', storage_key)
+            if current_serial in connected:
+                g_diff, g_real, g_ram, g_swap = current_metrics[current_serial]
+                current_status = ('online' if (
+                    devices.get(current_serial) == 'device' and
+                    "No ADB" not in g_diff and
+                    "offline" not in g_diff.lower()) else 'offline')
+
+                if (e_data.get('last_status') == 'offline' and
+                        current_status == 'online'):
+                    e_data['online_indicator_until'] = time.monotonic() + 10
+                elif current_status != 'online':
+                    e_data['online_indicator_until'] = 0
+                e_data['last_status'] = current_status
+
+                tags = (f" {Colors.GREEN}[ONLINE]{Colors.RESET}" if
+                        time.monotonic() < e_data.get('online_indicator_until',
+                                                      0) else "")
+                if e_data.get('track_boot_stats') and (
+                        e_data.get('first_seen') is None or
+                        time.monotonic() - e_data['first_seen'] < 900):
+                    if e_data.get('is_booting') or (
+                            not e_data.get('boot_state_known') and
+                            devices.get(current_serial) == 'offline') or (
+                                'boot_finished_time' in e_data and
+                                time.monotonic() -
+                                e_data['boot_finished_time'] < 300):
+                        tags += f" {Colors.YELLOW}[RECORDING BOOT STATS]{Colors.RESET}"
+                guest_results[current_serial] = (name, tags, g_diff, g_real,
+                                                 g_ram, g_swap)
             else:
-                for k, v in zip(['h_cpu', 'h_ram', 'h_swap', 'n_cpu'],
-                                [host_total, host_ram, host_swap, netsim_cpu]):
-                    prev_stats[k] = get_val(v)
-                for serial, stats in guest_results.items():
-                    prev_stats[f'{serial}_real'] = get_val(stats[3])
-                    prev_stats[f'{serial}_ram'] = get_val(stats[4])
-                    prev_stats[f'{serial}_swap'] = get_val(stats[5])
+                last_seen = e_data.get('last_seen', 0)
+                if e_data.get('adb_seen',
+                              True) and time.monotonic() - last_seen < 120:
+                    tags = f" {Colors.RED}[DISCONNECTED]{Colors.RESET}"
+                    guest_results[current_serial] = (name, tags, "N/A", "N/A",
+                                                     "N/A", "N/A")
 
-            term_width = shutil.get_terminal_size(fallback=(86, 24)).columns
-            force_clear = (iter_count == 0) or (term_width != prev_term_width)
+        retired_disc = {}
+        now_disc = time.monotonic()
+        for storage_key, e_data in self.summary_data['emulators'].items():
+            candidates = []
+            if e_data.get('retired'):
+                candidates.append(e_data)
+            if e_data.get('_retired_prior_bare'):
+                candidates.append(e_data['_retired_prior_bare'])
+            for cand in candidates:
+                c_serial = cand.get('current_serial', storage_key)
+                if c_serial in connected or c_serial in guest_results:
+                    continue
+                c_last = cand.get('last_seen', 0)
+                if (cand.get('adb_seen', False) and c_last > 0 and
+                        now_disc - c_last < 120):
+                    prev_best = retired_disc.get(c_serial)
+                    if prev_best is None or c_last >= prev_best[0]:
+                        retired_disc[c_serial] = (c_last, cand['name'])
+        for c_serial, (_, c_name) in retired_disc.items():
+            tags = f" {Colors.RED}[DISCONNECTED]{Colors.RESET}"
+            guest_results[c_serial] = (c_name, tags, "N/A", "N/A", "N/A", "N/A")
+        return guest_results
 
-            if not args.headless and (not args.once or iter_count > 0):
-                print_dashboard(os_name,
-                                host_total,
-                                qemu_stats,
-                                netsim_cpu,
-                                guest_results,
-                                host_ram,
-                                host_swap,
-                                paging_str,
-                                iter_count,
-                                term_width,
-                                force_clear,
-                                unmapped_qemu,
-                                netsim_ram,
-                                gpu_load,
-                                gpu_ram,
-                                emu_gpu_stats,
-                                temp_str=temp_str,
-                                disk_str=disk_str,
-                                is_once=args.once,
-                                batt_str=batt_str,
-                                hw_specs=hardware_specs,
-                                netsim_snapshot=netsim_snapshot)
+    def _update_paging_stats(self, tick: _TickContext) -> None:
+        curr_time = time.monotonic()
+        if not tick.host_fresh:
+            return
+        sample_now = _LAST_PAGING_SAMPLE_TIME
+        if sample_now is not None and sample_now != self.prev_paging_sample:
+            self.prev_paging_sample = sample_now
+            paging_now = sample_now
+        else:
+            paging_now = curr_time
+        elapsed = paging_now - self.last_time
+        (self.paging_str, self.paging_in_rate, self.paging_out_rate,
+         self.last_pgin, self.last_pgout) = compute_paging_stats(
+             tick.host.pgin, tick.host.pgout, self.last_pgin, self.last_pgout,
+             elapsed, self.os_name, self.iter_count)
+        self.last_time = paging_now
 
-            prev_term_width = term_width
-            if args.once and iter_count > 0:
-                break
-            iter_count += 1
+    def _update_host_and_qemu_totals(self, host: _HostSample) -> None:
+        if _is_valid_metric_str(host.host_total, _HOST_METRIC_INVALID_MARKERS):
+            self.summary_data['host_cpu_iterations'] += 1
+            h_c = get_val(host.host_total)
+            self.summary_data['host_cpu_sum'] += h_c
+            self.summary_data['host_cpu_max'] = max(
+                self.summary_data['host_cpu_max'], h_c)
+        if _is_valid_metric_str(host.host_ram, _HOST_METRIC_INVALID_MARKERS):
+            self.summary_data['host_ram_iterations'] += 1
+            h_r = get_val(host.host_ram)
+            self.summary_data['host_ram_sum'] += h_r
+            self.summary_data['host_ram_max'] = max(
+                self.summary_data['host_ram_max'], h_r)
 
-            if args.auto_save_interval > 0 and (
-                    time.time() -
-                    last_auto_save) >= args.auto_save_interval * 60:
-                try:
-                    summary_data['netsim_summary_lines'] = (
-                        netsim_tracker.format_summary_sections(
-                            now_mono=time.monotonic()))
-                    save_summary(summary_data,
-                                 time.time(),
-                                 save_csv=args.csv,
-                                 save_txt=not args.no_summary,
-                                 out_dir=args.out_dir,
-                                 is_autosave=True)
-                except Exception:
-                    pass
-                last_auto_save = time.time()
+        if host.netsim_cpu != "N/A" and "Calculating" not in host.netsim_cpu:
+            self.summary_data['netsim_cpu_iterations'] += 1
+            n_c = get_val(host.netsim_cpu)
+            self.summary_data['netsim_cpu_sum'] += n_c
+            self.summary_data['netsim_cpu_max'] = max(
+                self.summary_data.get('netsim_cpu_max', 0.0), n_c)
 
-            # Subtly corrects cadence offset natively, ensuring exact timer intervals
-            sleep_time = max(0.1,
-                             args.interval - (time.monotonic() - loop_start))
-            if netsim_tracker.has_any_connecting() and sleep_time > 0.25:
-                deadline = time.monotonic() + sleep_time
-                while time.monotonic() < deadline:
-                    step = min(0.25, max(0.01, deadline - time.monotonic()))
-                    t_before = time.monotonic()
-                    time.sleep(step)
-                    if time.monotonic() - t_before < step * 0.5:
-                        break
-                    if netsim_tracker.has_any_connecting():
-                        try:
-                            netsim_tracker.poll_sockets_fast(
-                                now_wall=time.time())
-                        except Exception as e:
-                            netsim_tracker.record_tracking_failure(
-                                time.time(), e)
-                    else:
-                        rem = deadline - time.monotonic()
-                        if rem > 0:
-                            time.sleep(rem)
-                        break
+        if host.netsim_ram != "N/A" and "Calculating" not in host.netsim_ram:
+            self.summary_data['netsim_ram_iterations'] += 1
+            n_r = get_val(host.netsim_ram)
+            self.summary_data['netsim_ram_sum'] += n_r
+            self.summary_data['netsim_ram_max'] = max(
+                self.summary_data.get('netsim_ram_max', 0.0), n_r)
+
+        for key, e_data in self.summary_data['emulators'].items():
+            curr_s = (None if e_data.get('retired') else
+                      e_data.get('current_serial', key))
+            if curr_s in host.qemu_stats:
+                q_cpu_val = get_val(host.qemu_stats[curr_s][0])
+                q_ram_val = get_val(host.qemu_stats[curr_s][1])
+                e_data['qemu_cpu_iterations'] += 1
+                e_data['qemu_cpu_sum'] += q_cpu_val
+                e_data['qemu_cpu_max'] = max(
+                    e_data.get('qemu_cpu_max', 0.0), q_cpu_val)
+                e_data['qemu_ram_iterations'] += 1
+                e_data['qemu_ram_sum'] += q_ram_val
+                e_data['qemu_ram_max'] = max(
+                    e_data.get('qemu_ram_max', 0.0), q_ram_val)
+
+    def _build_host_series_entries(self, tick: _TickContext) -> dict[str, Any]:
+        host = tick.host
+        host_fresh = tick.host_fresh
+        nan = float('nan')
+        return {
+            'time':
+                time.monotonic(),
+            'host_cpu':
+                get_val(host.host_total, True) if host_fresh else nan,
+            'host_ram':
+                get_val(host.host_ram, True) if host_fresh else nan,
+            'netsim_cpu':
+                get_val(host.netsim_cpu, True) if host_fresh else nan,
+            'netsim_ram':
+                get_val(host.netsim_ram, True) if host_fresh else nan,
+            'host_gpu':
+                get_val(host.gpu_load, True) if host_fresh else nan,
+            'host_gpu_mem':
+                get_val(host.gpu_ram, True) if host_fresh else nan,
+            'host_swap':
+                get_val(host.host_swap, True) if host_fresh else nan,
+            'host_thermal_c':
+                get_val(host.temp_str, True) if host_fresh else nan,
+            'host_disk_read_mbs':
+                host.read_mb if host_fresh else nan,
+            'host_disk_write_mbs':
+                host.write_mb if host_fresh else nan,
+            'host_paging_in':
+                self.paging_in_rate if host_fresh else nan,
+            'host_paging_out':
+                self.paging_out_rate if host_fresh else nan,
+            'host_battery':
+                get_val(host.batt_str, True) if host_fresh else nan,
+            'host_unmapped_qemu_cpu': (
+                (sum(get_val(c) for p, c, r in host.unmapped_qemu)
+                 if host.unmapped_qemu else 0.0) if host_fresh else nan),
+            'host_unmapped_qemu_ram': (
+                (sum(get_val(r) for p, c, r in host.unmapped_qemu)
+                 if host.unmapped_qemu else 0.0) if host_fresh else nan),
+        }
+
+    def _populate_emulator_series_entries(self, tick: _TickContext,
+                                          ts_entry: dict[str, Any],
+                                          guest_tick: _GuestTickResult) -> None:
+        host = tick.host
+        current_metrics = guest_tick.metrics
+        guest_fresh = guest_tick.fresh
+        nan = float('nan')
+        for key, e_data in self.summary_data['emulators'].items():
+            curr_s = (None if e_data.get('retired') else
+                      e_data.get('current_serial', key))
+            if curr_s in current_metrics and guest_fresh.get(curr_s, False):
+                ts_entry[f'emu_cpu_tot_{key}'] = get_val(
+                    current_metrics[curr_s][0], True)
+                ts_entry[f'emu_cpu_adj_{key}'] = get_val(
+                    current_metrics[curr_s][1], True)
+                emu_ram_val = get_val(current_metrics[curr_s][2], True)
+                ts_entry[f'emu_ram_{key}'] = emu_ram_val
+                ts_entry[f'emu_swap_{key}'] = get_val(
+                    current_metrics[curr_s][3], True)
+                if math.isnan(emu_ram_val):
+                    ts_entry[f'emu_errs_{key}'] = nan
+                else:
+                    m_err = RE_GUEST_ERRS.search(current_metrics[curr_s][2])
+                    ts_entry[f'emu_errs_{key}'] = float(
+                        m_err.group(1)) if m_err else 0.0
+                m_pct = None
+                ram_parts = current_metrics[curr_s][2].split(',')
+                if len(ram_parts) >= 3:
+                    m_pct = RE_GUEST_PCT_EXTRACT.search(ram_parts[2])
+                ts_entry[f'emu_disk_pct_{key}'] = float(
+                    m_pct.group(1)) if m_pct else nan
             else:
-                time.sleep(sleep_time)
+                ts_entry[f'emu_cpu_tot_{key}'] = nan
+                ts_entry[f'emu_cpu_adj_{key}'] = nan
+                ts_entry[f'emu_ram_{key}'] = nan
+                ts_entry[f'emu_swap_{key}'] = nan
+                ts_entry[f'emu_errs_{key}'] = nan
+                ts_entry[f'emu_disk_pct_{key}'] = nan
 
-    except KeyboardInterrupt:
-        pass
-    except Exception:
-        # Guarantee trace visibility by dropping out of Alternate Screen Buffer before logging crashes
-        if not args.headless:
-            restore_screen(args.once, args.headless)
-        print(f"\n{Colors.RED}[Fatal Error] Application Crashed:{Colors.RESET}")
-        traceback.print_exc()
-        exit_code = 1  # Safely track the failure
-    finally:
+            if tick.host_fresh and curr_s in host.qemu_stats:
+                ts_entry[f'qemu_cpu_{key}'] = get_val(
+                    host.qemu_stats[curr_s][0], True)
+                ts_entry[f'qemu_ram_{key}'] = get_val(
+                    host.qemu_stats[curr_s][1], True)
+                m_cs = re.search(r'(\d+)\s*cs', host.qemu_stats[curr_s][1])
+                ts_entry[f'qemu_cs_{key}'] = float(
+                    m_cs.group(1)) if m_cs else 0.0
+                ts_entry[f'qemu_gpu_{key}'] = get_val(
+                    host.emu_gpu_stats.get(curr_s, "0.0%"), True)
+            else:
+                ts_entry[f'qemu_cpu_{key}'] = nan
+                ts_entry[f'qemu_ram_{key}'] = nan
+                ts_entry[f'qemu_cs_{key}'] = nan
+                ts_entry[f'qemu_gpu_{key}'] = nan
+
+    def _attach_netsim_series_entries(self, tick: _TickContext,
+                                      ts_entry: dict[str, Any]) -> None:
+        netsim_fields = self.netsim_tracker.get_csv_fields()
+        ts_entry.update(netsim_fields)
+        for ns_col in netsim_fields:
+            if ns_col.startswith('netsim_state_'):
+                ns_key = ns_col[len('netsim_state_'):]
+                if ns_key not in self.summary_data['emulators'] and (
+                        ns_key in tick.host.qemu_pids or
+                        ns_key in tick.connected):
+                    self.bare_key_serials.add(ns_key)
+
+    def _build_tick_series_entries(
+            self, tick: _TickContext,
+            guest_tick: _GuestTickResult) -> dict[str, Any]:
+        ts_entry = self._build_host_series_entries(tick)
+        self._populate_emulator_series_entries(tick, ts_entry, guest_tick)
+        self._attach_netsim_series_entries(tick, ts_entry)
+        return ts_entry
+
+    def _migrate_resolved_bare_keys(self, tick: _TickContext) -> None:
+        for bare_s in list(self.bare_key_serials):
+            avd_s = tick.host.qemu_avds.get(bare_s)
+            if avd_s and not self.summary_data['emulators'].get(
+                    bare_s, {}).get('retired'):
+                host_group = _HostGroupIdentity.from_scan(
+                    serial=bare_s,
+                    pid=tick.host.qemu_pids.get(bare_s),
+                    primary_proc_ids=tick.last_primary_proc_id,
+                    emu_group_pids=tick.last_emu_group_pids,
+                    emu_group_info=tick.last_emu_group_info,
+                )
+                if _can_migrate_bare_serial(
+                        self.summary_data,
+                        self.netsim_tracker,
+                        bare_s,
+                        host_group.pid,
+                        host_group.group_pids,
+                        live_group_procs=host_group.group_procs):
+                    self.bare_key_serials.discard(bare_s)
+                    dst_key = f"{avd_s}_{bare_s}"
+                    _migrate_summary_keys(self.summary_data, bare_s, dst_key)
+                    self.netsim_tracker.migrate_bare_record(
+                        bare_s, dst_key, time.monotonic())
+
+    def _record_tick(self, tick: _TickContext,
+                     guest_tick: _GuestTickResult) -> None:
+        self.summary_data['iterations'] += 1
+        if tick.host_fresh:
+            self._update_host_and_qemu_totals(tick.host)
+        ts_entry = self._build_tick_series_entries(tick, guest_tick)
+        self.summary_data['time_series'].append(ts_entry)
+        self._migrate_resolved_bare_keys(tick)
+
+    def _apply_trend(self, key: str, curr_str: str) -> str:
+        head = curr_str.split(',', 1)[0]
+        if (head.split('(', 1)[0].lstrip().startswith("N/A") or
+                any(x in curr_str for x in [
+                    "Unsupported", "Calculating", "No ADB", "Error", "Timeout",
+                    "Hang"
+                ])):
+            return curr_str
+        curr_val = get_val(curr_str)
+        prev_val = self.prev_stats.get(key, curr_val)
+        self.prev_stats[key] = curr_val
+        arrow = ('↑' if curr_val > prev_val + 0.5 else
+                 '↓' if curr_val < prev_val - 0.5 else '→')
+        return f"{curr_str} {arrow}"
+
+    def _apply_trends_and_render(
+            self, host: _HostSample,
+            guest_results: dict[str, tuple[str, str, str, str, str, str]],
+            netsim_snapshot: dict[str, Any]) -> None:
+        host_total = host.host_total
+        host_ram = host.host_ram
+        host_swap = host.host_swap
+        netsim_cpu = host.netsim_cpu
+
+        if self.iter_count > 0:
+            host_total = self._apply_trend('h_cpu', host_total)
+            host_ram = self._apply_trend('h_ram', host_ram)
+            host_swap = self._apply_trend('h_swap', host_swap)
+            netsim_cpu = self._apply_trend('n_cpu', netsim_cpu)
+            for serial in list(guest_results.keys()):
+                disp, tags, g_diff, g_real, g_ram, g_swap = guest_results[
+                    serial]
+                guest_results[serial] = (
+                    disp, tags, g_diff,
+                    self._apply_trend(f'{serial}_real', g_real),
+                    self._apply_trend(f'{serial}_ram', g_ram),
+                    self._apply_trend(f'{serial}_swap', g_swap),
+                )
+        else:
+            for k, v in zip(['h_cpu', 'h_ram', 'h_swap', 'n_cpu'],
+                            [host_total, host_ram, host_swap, netsim_cpu]):
+                self.prev_stats[k] = get_val(v)
+            for serial, stats in guest_results.items():
+                self.prev_stats[f'{serial}_real'] = get_val(stats[3])
+                self.prev_stats[f'{serial}_ram'] = get_val(stats[4])
+                self.prev_stats[f'{serial}_swap'] = get_val(stats[5])
+
+        term_width = shutil.get_terminal_size(fallback=(86, 24)).columns
+        force_clear = (self.iter_count == 0) or (term_width !=
+                                                 self.prev_term_width)
+
+        if not self.args.headless and (not self.args.once or
+                                       self.iter_count > 0):
+            print_dashboard(self.os_name,
+                            host_total,
+                            host.qemu_stats,
+                            netsim_cpu,
+                            guest_results,
+                            host_ram,
+                            host_swap,
+                            self.paging_str,
+                            self.iter_count,
+                            term_width,
+                            force_clear,
+                            host.unmapped_qemu,
+                            host.netsim_ram,
+                            host.gpu_load,
+                            host.gpu_ram,
+                            host.emu_gpu_stats,
+                            temp_str=host.temp_str,
+                            disk_str=host.disk_str,
+                            is_once=self.args.once,
+                            batt_str=host.batt_str,
+                            hw_specs=self.hardware_specs,
+                            netsim_snapshot=netsim_snapshot)
+
+        self.prev_term_width = term_width
+
+    def _maybe_autosave(self) -> None:
+        if not (self.args.auto_save_interval > 0 and
+                (time.time() - self.last_auto_save)
+                >= self.args.auto_save_interval * 60):
+            return
+        try:
+            self.summary_data['netsim_summary_lines'] = (
+                self.netsim_tracker.format_summary_sections(
+                    now_mono=time.monotonic()))
+            save_summary(self.summary_data,
+                         time.time(),
+                         save_csv=self.args.csv,
+                         save_txt=not self.args.no_summary,
+                         out_dir=self.args.out_dir,
+                         is_autosave=True)
+        except Exception:
+            pass
+        self.last_auto_save = time.time()
+
+    def _sleep_until_next_tick(self, loop_start: float) -> None:
+        sleep_time = max(0.1,
+                         self.interval - (time.monotonic() - loop_start))
+        if self.netsim_tracker.has_any_connecting() and sleep_time > 0.25:
+            deadline = time.monotonic() + sleep_time
+            while time.monotonic() < deadline:
+                step = min(0.25, max(0.01, deadline - time.monotonic()))
+                t_before = time.monotonic()
+                time.sleep(step)
+                if time.monotonic() - t_before < step * 0.5:
+                    break
+                if self.netsim_tracker.has_any_connecting():
+                    try:
+                        self.netsim_tracker.poll_sockets_fast(
+                            now_wall=time.time())
+                    except Exception as e:
+                        self.netsim_tracker.record_tracking_failure(
+                            time.time(), e)
+                else:
+                    rem = deadline - time.monotonic()
+                    if rem > 0:
+                        time.sleep(rem)
+                    break
+        else:
+            time.sleep(sleep_time)
+
+    def _finish(self) -> None:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        executor.shutdown(wait=False)
-        if not args.headless:
-            restore_screen(args.once, args.headless)
+        self.executor.shutdown(wait=False)
+        if not self.args.headless:
+            restore_screen(self.args.once, self.args.headless)
 
         # Last-resort guards: report failures, but never let netsim cleanup or
         # one broken section cost the session summary.
         try:
-            netsim_tracker.cleanup()
+            self.netsim_tracker.cleanup()
         except Exception:
             traceback.print_exc()
 
         try:
-            summary_data['netsim_summary_lines'] = (
-                netsim_tracker.format_summary_sections(
+            self.summary_data['netsim_summary_lines'] = (
+                self.netsim_tracker.format_summary_sections(
                     now_mono=time.monotonic()))
         except Exception:
             traceback.print_exc()
         try:
-            save_summary(summary_data,
+            save_summary(self.summary_data,
                          time.time(),
-                         save_csv=args.csv,
-                         save_txt=not args.no_summary,
-                         out_dir=args.out_dir)
+                         save_csv=self.args.csv,
+                         save_txt=not self.args.no_summary,
+                         out_dir=self.args.out_dir)
         except Exception:
             print(
                 f"{Colors.RED}Failed to save the session summary:{Colors.RESET}",
                 file=sys.stderr)
             traceback.print_exc()
-            exit_code = 1
+            self.exit_code = 1
 
-        if exit_code == 0:
+        if self.exit_code == 0:
             print(
                 f"{Colors.GREEN}Monitoring stopped cleanly. Goodbye!{Colors.RESET}\033[K"
             )
         sys.stdout.flush()
 
-        os._exit(exit_code)  # Dispatch the correct state
-        signal.signal(signal.SIGINT, orig_sigint)
-        signal.signal(signal.SIGTERM, orig_sigterm)
+    def run(self) -> int:
+        try:
+            if not self.args.headless:
+                setup_alt_screen(self.args.once, self.args.headless)
+            while True:
+                loop_start = time.monotonic()
+                has_deadline = self.iter_count > 0 and not self.args.once
+
+                tick = self._collect_tick_samples(loop_start, has_deadline)
+                self._reconcile_device_cache(tick)
+                guest_tick = self._reconcile_guest_tasks(tick)
+
+                if tick.host_fresh:
+                    self._reconcile_host_only_emulators(tick)
+
+                netsim_snapshot = self._record_netsim(tick.devices)
+                guest_results = self._build_dashboard_guest_results(
+                    tick.devices, tick.connected, guest_tick)
+                self._update_paging_stats(tick)
+
+                if self.iter_count > 0:
+                    self._record_tick(tick, guest_tick)
+
+                self._apply_trends_and_render(tick.host, guest_results,
+                                              netsim_snapshot)
+
+                if self.args.once and self.iter_count > 0:
+                    break
+                self.iter_count += 1
+                self._maybe_autosave()
+                self._sleep_until_next_tick(loop_start)
+
+        except KeyboardInterrupt:
+            pass
+        except Exception:
+            if not self.args.headless:
+                restore_screen(self.args.once, self.args.headless)
+            print(
+                f"\n{Colors.RED}[Fatal Error] Application Crashed:{Colors.RESET}"
+            )
+            traceback.print_exc()
+            self.exit_code = 1
+        finally:
+            self._finish()
+
+        return self.exit_code
+
+
+def main() -> None:
+    orig_sigterm = signal.getsignal(signal.SIGTERM)
+    orig_sigint = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGTERM, handle_sigterm)
+    signal.signal(signal.SIGINT, handle_sigterm)
+
+    args = parse_cli_args()
+    exit_code = _MonitorSession(args).run()
+    os._exit(exit_code)
+    signal.signal(signal.SIGINT, orig_sigint)
+    signal.signal(signal.SIGTERM, orig_sigterm)
 
 
 if __name__ == "__main__":
