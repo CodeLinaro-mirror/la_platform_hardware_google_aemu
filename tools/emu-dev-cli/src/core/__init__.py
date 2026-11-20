@@ -58,6 +58,7 @@ from core.errors import (
     CommandValidationError,
     ERROR_CODE_AUTH,
     ERROR_CODE_EXECUTION,
+    ERROR_CODE_FORMAL_GATE,
     ERROR_CODE_GENERAL,
     ERROR_CODE_RETRYABLE,
     ERROR_CODE_SUBPROCESS,
@@ -65,6 +66,7 @@ from core.errors import (
     EmuCliError,
     ExecutionError,
     ExitCode,
+    FormalGateError,
     RetryableError,
     SubprocessError,
     UsageError,
@@ -110,6 +112,10 @@ from core.process import (
     SubprocessRunner,
     TIMEOUT_EXIT_CODE,
 )
+from core.process_group import (
+    ProcessGroupOutcome,
+    run_in_process_group,
+)
 
 __all__ = [
     "AppConfig",
@@ -131,6 +137,7 @@ __all__ = [
     "DEFAULT_SUBPROCESS_TIMEOUT_SEC",
     "ERROR_CODE_AUTH",
     "ERROR_CODE_EXECUTION",
+    "ERROR_CODE_FORMAL_GATE",
     "ERROR_CODE_GENERAL",
     "ERROR_CODE_RETRYABLE",
     "ERROR_CODE_SUBPROCESS",
@@ -149,6 +156,7 @@ __all__ = [
     "FakeProcessCall",
     "FakeProcessRunner",
     "FakeServiceFactory",
+    "FormalGateError",
     "GitCommitInfo",
     "GitService",
     "HOST_LINUX_X64",
@@ -160,6 +168,7 @@ __all__ = [
     "OutputRenderer",
     "PERMISSION_DENIED_EXIT_CODE",
     "PollOutcome",
+    "ProcessGroupOutcome",
     "ProcessResult",
     "ProcessRunner",
     "ProdGitService",
@@ -190,6 +199,7 @@ __all__ = [
     "poll_until",
     "redact_command_args",
     "redact_sensitive_text",
+    "run_in_process_group",
     "sanitize_details",
     "utc_now_iso",
 ]
