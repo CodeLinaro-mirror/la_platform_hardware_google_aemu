@@ -77,7 +77,7 @@ from core.actor_principal import (
     resolve_host_principal,
 )
 from core.errors import AuthError
-from core.git_argv import ParsedGitInvocation
+from core.git_argv import ParsedGitInvocation, ParsedRepoInvocation
 
 
 class ActorKind(str, Enum):
@@ -100,11 +100,11 @@ class StateGateMode(str, Enum):
 
 @runtime_checkable
 class PrePushHook(Protocol):
-    """Hook invoked once per non-dry-run `git push` inside `ProdGitService`."""
+    """Hook invoked once per non-dry-run `git push` or `repo upload`."""
 
     def __call__(
         self,
-        invocation: ParsedGitInvocation,
+        invocation: ParsedGitInvocation | ParsedRepoInvocation,
         actor_policy: ActorPolicy,
         *,
         cwd: Path | str | None = None,

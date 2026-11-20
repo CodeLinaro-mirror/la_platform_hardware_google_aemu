@@ -109,10 +109,12 @@ from core.events import (
 from core.git import (
     DEFAULT_GIT_FETCH_TIMEOUT_SEC,
     DEFAULT_GIT_TIMEOUT_SEC,
+    DEFAULT_REPO_UPLOAD_TIMEOUT_SEC,
     FakeGitService,
     GitCommitInfo,
     GitService,
     ProdGitService,
+    RepoUploadCall,
 )
 from core.poller import (
     PollOutcome,
@@ -155,6 +157,7 @@ __all__ = [
     "DEFAULT_GIT_FETCH_TIMEOUT_SEC",
     "DEFAULT_GIT_TIMEOUT_SEC",
     "DEFAULT_MAX_RECORDED_EVENTS",
+    "DEFAULT_REPO_UPLOAD_TIMEOUT_SEC",
     "DEFAULT_SUBPROCESS_TIMEOUT_SEC",
     "ENG_ROLE_AGENT_PREFIXES",
     "ERROR_CODE_AUTH",
@@ -199,6 +202,7 @@ __all__ = [
     "ProdGitService",
     "ProdServiceFactory",
     "ROLE_AGENT_PREFIXES",
+    "RepoUploadCall",
     "RetryableError",
     "SERVICE_ACTOR_POLICY",
     "SERVICE_AGENT_RUNTIME",
