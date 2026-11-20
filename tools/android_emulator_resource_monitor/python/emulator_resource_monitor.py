@@ -2558,6 +2558,52 @@ def _read_paging_counters(os_name: str,
     return pgin, pgout
 
 
+def _prime_host_baseline(os_name: str,
+                         wait_secs: float = 0.2) -> tuple[int, int, float]:
+    """Primes CPU, disk, process, paging, and GPU caches before Tick 1."""
+    global _LAST_CPU_TIMES, _LAST_DISK_IO, _LAST_DISK_TIME
+    gpu_thread = None
+    if os_name == "Darwin" and not _MAC_GPU_CACHE.get(
+            "failed") and _MAC_GPU_CACHE.get(
+                "time", 0) == 0 and not _MAC_GPU_CACHE.get("fetching"):
+        _MAC_GPU_CACHE["fetching"] = True
+        _MAC_GPU_CACHE["time"] = time.monotonic()
+        gpu_thread = threading.Thread(target=update_mac_gpu, daemon=True)
+        gpu_thread.start()
+    elif os_name == "Windows" and not _WIN_GPU_CACHE.get(
+            "failed") and _WIN_GPU_CACHE.get(
+                "time", 0) == 0 and not _WIN_GPU_CACHE.get("fetching"):
+        _WIN_GPU_CACHE["fetching"] = True
+        _WIN_GPU_CACHE["time"] = time.monotonic()
+        gpu_thread = threading.Thread(target=update_win_gpu, daemon=True)
+        gpu_thread.start()
+
+    try:
+        _LAST_CPU_TIMES = psutil.cpu_times()
+    except (OSError, psutil.Error):
+        # Host CPU baseline priming is best-effort.
+        pass
+    try:
+        _LAST_DISK_IO = read_disk_io(os_name)
+        _LAST_DISK_TIME = time.monotonic()
+    except (OSError, psutil.Error, ValueError):
+        # Host disk I/O counters may be unavailable on some platforms.
+        pass
+    try:
+        get_process_stats()
+    except (OSError, psutil.Error, ValueError):
+        # Initial process baseline scan is best-effort.
+        pass
+    pgin, pgout = _read_paging_counters(os_name)
+    paging_ts = time.monotonic()
+
+    if wait_secs > 0:
+        time.sleep(wait_secs)
+    if gpu_thread is not None:
+        gpu_thread.join(timeout=1.5)
+    return pgin, pgout, paging_ts
+
+
 def get_host_stats():
     global _LAST_DISK_IO, _LAST_DISK_TIME, _LAST_PAGING_SAMPLE_TIME
     os_name = platform.system()
@@ -8280,7 +8326,7 @@ _HOST_METRIC_INVALID_MARKERS = ("Calculating", "N/A", "Unsupported", "Error",
 
 
 def _is_valid_metric_str(value: str,
-                         markers: Tuple[str, ...] = _GUEST_METRIC_INVALID_MARKERS,
+                         markers: tuple[str, ...] = _GUEST_METRIC_INVALID_MARKERS,
                          *,
                          first_segment: bool = False) -> bool:
     """Returns True when `value` contains none of the placeholder/error `markers`."""
@@ -8288,15 +8334,259 @@ def _is_valid_metric_str(value: str,
     return not any(marker in target for marker in markers)
 
 
-def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+class ExitReason(str, Enum):
+    ONCE_COMPLETED = "once_completed"
+    DURATION_ELAPSED = "duration_elapsed"
+    INTERRUPTED = "interrupted"
+
+
+class AgentErrorCode(str, Enum):
+    INVALID_ARGUMENT = "invalid_argument"
+    ADB_NOT_FOUND = "adb_not_found"
+    DEVICE_NOT_FOUND = "device_not_found"
+    OUTPUT_WRITE_FAILED = "output_write_failed"
+    INTERNAL_ERROR = "internal_error"
+
+
+_MAX_DURATION_SECS = 365.0 * 86_400.0
+
+
+class CliValidationError(Exception):
+
+    def __init__(self, code: AgentErrorCode, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+_ADB_PATH_REMEDIATION_HINT = (
+    "Pass a path to an executable 'adb' binary or omit --adb-path to use "
+    "PATH/ANDROID_HOME discovery.")
+_OUTPUT_DIR_REMEDIATION_HINT = (
+    "Pass a writable directory via --out-dir/--netsim-pcap or pass "
+    "--no-summary.")
+
+
+@dataclasses.dataclass(frozen=True)
+class DeviceTarget:
+    """Validated target specifier for `--device <serial|avd|display_name>`."""
+
+    raw: str
+
+    @classmethod
+    def parse(cls, raw: str) -> DeviceTarget:
+        trimmed = raw.strip() if isinstance(raw, str) else ""
+        if not trimmed:
+            raise CliValidationError(
+                AgentErrorCode.INVALID_ARGUMENT,
+                f"Invalid --device '{raw}': must not be empty "
+                "(pass a serial such as 'emulator-5554' or an AVD name "
+                "such as 'Pixel_8')",
+            )
+        return cls(trimmed)
+
+    def matches_serial(self, serial: str) -> bool:
+        return serial == self.raw
+
+    def matches_identity(
+        self,
+        serial: str,
+        avd_id: str | None = None,
+        display_name: str | None = None,
+    ) -> bool:
+        return (self.matches_serial(serial) or
+                (bool(avd_id) and avd_id == self.raw) or
+                (bool(display_name) and display_name == self.raw))
+
+
+class PcapOutputMode(str, Enum):
+    DISABLED = 'disabled'
+    IN_TARGET_DIR = 'in_target_dir'
+    CUSTOM_DIR = 'custom_dir'
+
+
+class OutputWritePlan(NamedTuple):
+    target_dir: str
+    save_txt: bool
+    save_csv: bool
+    pcap_mode: PcapOutputMode = PcapOutputMode.DISABLED
+    custom_pcap_dir_path: Optional[str] = None
+
+    @classmethod
+    def from_args(cls,
+                  args: argparse.Namespace,
+                  home: Optional[str] = None) -> OutputWritePlan:
+        raw_pcap = getattr(args, 'netsim_pcap', None)
+        if raw_pcap is None:
+            pcap_mode = PcapOutputMode.DISABLED
+            custom_pcap: Optional[str] = None
+        elif not str(raw_pcap).strip():
+            pcap_mode = PcapOutputMode.IN_TARGET_DIR
+            custom_pcap = None
+        else:
+            pcap_mode = PcapOutputMode.CUSTOM_DIR
+            custom_pcap = _expand_tilde_path(str(raw_pcap).strip(), home=home)
+        return cls(
+            target_dir=_resolve_output_dir(getattr(args, 'out_dir', None),
+                                           home=home),
+            save_txt=not bool(getattr(args, 'no_summary', False)),
+            save_csv=bool(getattr(args, 'csv', False)),
+            pcap_mode=pcap_mode,
+            custom_pcap_dir_path=custom_pcap,
+        )
+
+    def writes_target_dir(self) -> bool:
+        return (self.save_txt or self.save_csv or
+                self.pcap_mode == PcapOutputMode.IN_TARGET_DIR)
+
+    def custom_pcap_dir(self) -> Optional[str]:
+        return (self.custom_pcap_dir_path
+                if self.pcap_mode == PcapOutputMode.CUSTOM_DIR else None)
+
+    def netsim_pcap_arg(self) -> Optional[str]:
+        """Adapts typed pcap mode for NetsimTracker(pcap_dir=...), which uses '' for default dir."""
+        if self.pcap_mode == PcapOutputMode.DISABLED:
+            return None
+        if self.pcap_mode == PcapOutputMode.IN_TARGET_DIR:
+            return ''
+        return self.custom_pcap_dir_path
+
+
+class ValidatedCliConfig(NamedTuple):
+    adb_path: Optional[str]
+    device_filter: Optional[DeviceTarget]
+    duration: Optional[float]
+    output_plan: OutputWritePlan
+
+
+class SessionOutcome(NamedTuple):
+    summary_data: dict[str, Any]
+    exit_code: int
+    exit_reason: ExitReason
+    target_device_seen: bool
+    save_outcome: SaveOutcome
+    error_message: Optional[str] = None
+
+
+def _is_windows_abs_or_drive_prefixed(raw: str) -> bool:
+    if raw.startswith('/') or raw.startswith('\\'):
+        return True
+    return len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ':'
+
+
+def _resolve_adb_path_for_os(
+    raw: str,
+    cwd: str,
+    home: Optional[str] = None,
+    is_windows: bool = False,
+) -> str:
+    """Resolves `--adb-path` against `cwd`/`home` without `$PATH` lookup or `\\\\?\\` prefixes."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise CliValidationError(
+            AgentErrorCode.INVALID_ARGUMENT,
+            f"Invalid --adb-path '{raw}': must not be empty "
+            "(pass a path such as '/path/to/adb' or omit --adb-path)",
+        )
+    expanded = _expand_tilde_path(raw, home=home)
+    if is_windows:
+        if _is_windows_abs_or_drive_prefixed(expanded):
+            return expanded
+        if '\\' in cwd:
+            base = cwd.rstrip('\\/')
+            rel = expanded
+            if rel.startswith('.\\') or rel.startswith('./'):
+                rel = rel[2:]
+            return f"{base}\\{rel}"
+        return os.path.join(cwd, expanded)
+    if os.path.isabs(expanded):
+        return expanded
+    return os.path.join(cwd, expanded)
+
+
+def _validate_adb_binary(path: str, is_windows: Optional[bool] = None) -> str:
+    if is_windows is None:
+        is_windows = (os.name == 'nt')
+    try:
+        st = os.stat(path)
+    except OSError as err:
+        raise CliValidationError(
+            AgentErrorCode.ADB_NOT_FOUND,
+            f"Invalid --adb-path '{path}': {err}. "
+            f"{_ADB_PATH_REMEDIATION_HINT}",
+        ) from err
+    if not stat.S_ISREG(st.st_mode):
+        raise CliValidationError(
+            AgentErrorCode.ADB_NOT_FOUND,
+            f"Invalid --adb-path '{path}': path is not a regular file. "
+            f"{_ADB_PATH_REMEDIATION_HINT}",
+        )
+    if not is_windows and not (stat.S_IMODE(st.st_mode) & 0o111):
+        raise CliValidationError(
+            AgentErrorCode.ADB_NOT_FOUND,
+            f"Invalid --adb-path '{path}': file is not executable. "
+            f"{_ADB_PATH_REMEDIATION_HINT}",
+        )
+    return path
+
+
+def _validate_duration(raw: float) -> float:
+    if not isinstance(raw, (int, float)) or not math.isfinite(
+            raw) or raw <= 0.0 or raw > _MAX_DURATION_SECS:
+        raise CliValidationError(
+            AgentErrorCode.INVALID_ARGUMENT,
+            f"Invalid --duration '{raw}': must be a finite number > 0 and <= {_MAX_DURATION_SECS}"
+        )
+    return float(raw)
+
+
+def _probe_output_dir_writable(target_dir: str) -> None:
+    if os.path.exists(target_dir) and not os.path.isdir(target_dir):
+        raise CliValidationError(
+            AgentErrorCode.OUTPUT_WRITE_FAILED,
+            f"Output path '{target_dir}' exists and is not a directory. "
+            f"{_OUTPUT_DIR_REMEDIATION_HINT}",
+        )
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as err:
+        raise CliValidationError(
+            AgentErrorCode.OUTPUT_WRITE_FAILED,
+            f"Cannot create output directory '{target_dir}': {err}. "
+            f"{_OUTPUT_DIR_REMEDIATION_HINT}",
+        ) from err
+    probe_name = f".erm_write_probe_{os.getpid()}_{time.time_ns()}"
+    probe_path = os.path.join(target_dir, probe_name)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(probe_path, flags, 0o600)
+        os.close(fd)
+    except OSError as err:
+        raise CliValidationError(
+            AgentErrorCode.OUTPUT_WRITE_FAILED,
+            f"Output directory '{target_dir}' is not writable: {err}. "
+            f"{_OUTPUT_DIR_REMEDIATION_HINT}",
+        ) from err
+    try:
+        os.remove(probe_path)
+    except OSError:
+        # Best-effort cleanup of the temporary write-probe file.
+        pass
+
+
+def parse_cli_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Cross-platform Android Emulator & Device Resource Monitor."
     )
-
-    parser.add_argument('-1',
-                        '--once',
-                        action='store_true',
-                        help="Print metrics once and exit")
+    bound_group = parser.add_mutually_exclusive_group()
+    bound_group.add_argument('-1',
+                             '--once',
+                             action='store_true',
+                             help="Print metrics once and exit")
+    bound_group.add_argument(
+        '--duration',
+        type=float,
+        default=None,
+        help="Stop automatically after monitoring for the specified seconds")
     parser.add_argument('--no-summary',
                         action='store_true',
                         help="Disable saving the session summary file")
@@ -8306,7 +8596,7 @@ def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         '-o',
         '--out-dir',
-        default='.',
+        default=None,
         help="Directory to save session summaries and CSV files")
     parser.add_argument('-i',
                         '--interval',
@@ -8342,7 +8632,92 @@ def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help=
         "Disable tailing netsimd stderr logs (process, ini, lock, and socket tracking continue)"
     )
+    parser.add_argument(
+        '--adb-path',
+        default=None,
+        help="Explicit path to the adb executable, bypassing PATH/SDK discovery"
+    )
+    parser.add_argument(
+        '--device',
+        default=None,
+        help="Scope monitoring to one device serial, AVD ID, or AVD display name"
+    )
     return parser.parse_args(argv)
+
+
+def validate_cli_args(
+    args: argparse.Namespace,
+    *,
+    cwd: Optional[str] = None,
+    home: Optional[str] = None,
+    is_windows: Optional[bool] = None,
+    discover_adb=None,
+) -> ValidatedCliConfig:
+    if cwd is None:
+        try:
+            cwd = os.getcwd()
+        except OSError:
+            cwd = '.'
+    if is_windows is None:
+        is_windows = (os.name == 'nt')
+    if discover_adb is None:
+        discover_adb = discover_adb_path
+
+    # Pure argument validation strictly precedes filesystem side effects.
+    duration = (_validate_duration(args.duration) if getattr(
+        args, 'duration', None) is not None else None)
+    device_filter = (DeviceTarget.parse(args.device) if getattr(
+        args, 'device', None) is not None else None)
+
+    raw_adb = getattr(args, 'adb_path', None)
+    if raw_adb is not None:
+        resolved_adb = _resolve_adb_path_for_os(raw_adb,
+                                                cwd,
+                                                home=home,
+                                                is_windows=is_windows)
+        adb_path = _validate_adb_binary(resolved_adb, is_windows=is_windows)
+    else:
+        discovered = discover_adb()
+        if discovered is None and device_filter is not None:
+            raise CliValidationError(
+                AgentErrorCode.ADB_NOT_FOUND,
+                "adb executable not found on PATH or in Android SDK; pass --adb-path <path>"
+            )
+        adb_path = None
+
+    output_plan = OutputWritePlan.from_args(args, home=home)
+    if output_plan.writes_target_dir():
+        _probe_output_dir_writable(output_plan.target_dir)
+    custom_pcap = output_plan.custom_pcap_dir()
+    if custom_pcap is not None and (not output_plan.writes_target_dir() or
+                                    custom_pcap != output_plan.target_dir):
+        _probe_output_dir_writable(custom_pcap)
+
+    return ValidatedCliConfig(adb_path=adb_path,
+                               device_filter=device_filter,
+                               duration=duration,
+                               output_plan=output_plan)
+
+
+def _emulator_identity(
+        serial: str, qemu_avds: Mapping[str, Any],
+        emu_group_info: Mapping[str,
+                                Any]) -> Tuple[Optional[str], Optional[str]]:
+    info = emu_group_info.get(serial)
+    avd_id = None
+    display_name = None
+    if isinstance(info, dict):
+        avd_id = info.get('avd_id') or None
+        display_name = info.get('display_name') or None
+    if not avd_id:
+        avd_id = qemu_avds.get(serial) or None
+    return avd_id, display_name
+
+
+def _sanitize_interval(interval: float) -> float:
+    if not isinstance(interval, (int, float)) or not math.isfinite(interval):
+        return 2.0
+    return max(1.0, min(10.0, float(interval)))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -8432,6 +8807,7 @@ class _TickContext:
 
     loop_start: float
     has_deadline: bool
+    raw_devices: dict[str, str]
     devices: dict[str, str]
     connected: set[str]
     host: _HostSample
@@ -8444,15 +8820,32 @@ class _TickContext:
 
 
 class _MonitorSession:
-    """Stateful monitoring session encapsulating the main tick loop."""
+    """Stateful monitoring session mirroring Rust's `Monitor` tick pipeline."""
 
-    def __init__(self, args: argparse.Namespace) -> None:
+    def __init__(self, args: argparse.Namespace,
+                 config: ValidatedCliConfig) -> None:
         self.args = args
-        self.interval: float = max(1.0, min(10.0, args.interval))
+        self.config = config
+        self.interval: float = _sanitize_interval(args.interval)
+        self.device_filter = config.device_filter
+        self.explicit_adb = config.adb_path
+        self.output_plan = config.output_plan
+        self.out_dir_resolved = self.output_plan.target_dir
+        self.end_deadline: Optional[float] = None
+
         self.exit_code = 0
+        self.exit_reason: ExitReason = ExitReason.INTERRUPTED
+        self.target_device_seen = False
+        self.save_outcome = SaveOutcome()
+        self.error_message: Optional[str] = None
 
         self.os_name = platform.system()
-        self.hardware_specs = get_static_hardware_info()
+        self.hardware_specs = 'N/A'
+        self.netsim_tracker: Optional[NetsimTracker] = None
+        self.executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._runtime_ready = False
+        self._alt_screen_entered = False
+
         self.iter_count = 0
         self.last_pgin = 0
         self.last_pgout = 0
@@ -8473,17 +8866,7 @@ class _MonitorSession:
         self.seen_offline_without_host: set[str] = set()
         self.host_exited_serials: set[str] = set()
         self.bare_key_serials: set[str] = set()
-        _LAST_NETSIMD_PROCS.clear()
-        _LAST_EMU_GROUP_PIDS.clear()
-        _LAST_EMU_GROUP_INFO.clear()
-        _LAST_PRIMARY_PROC_ID.clear()
-
-        self.netsim_tracker = NetsimTracker(
-            pcap_dir=getattr(args, 'netsim_pcap', None),
-            pcap_max_mb=getattr(args, 'netsim_pcap_max_mb', 500),
-            enable_log=not getattr(args, 'no_netsim_log', False),
-            out_dir=args.out_dir,
-        )
+        self.matched_serials: set[str] = set()
 
         self.summary_data: dict[str, Any] = {
             'start_time': time.time(),
@@ -8506,11 +8889,61 @@ class _MonitorSession:
             'time_series': deque(maxlen=43200),
         }
 
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=40)
         self.active_tasks = _ActiveTasks()
         self.last_devices: dict[str, str] = {}
         self.last_host_sample: _HostSample = _HostSample.initial()
         self.last_guest_res: dict[str, Any] = {}
+
+    def _emit_non_tui_warning(self, message: str) -> None:
+        if not self._alt_screen_entered:
+            print(message, file=sys.stderr)
+
+    def _init_runtime(self) -> None:
+        _LAST_NETSIMD_PROCS.clear()
+        _LAST_EMU_GROUP_PIDS.clear()
+        _LAST_EMU_GROUP_INFO.clear()
+        _LAST_PRIMARY_PROC_ID.clear()
+
+        self.hardware_specs = get_static_hardware_info()
+        self.summary_data['hardware_specs'] = self.hardware_specs
+        self.netsim_tracker = NetsimTracker(
+            pcap_dir=self.output_plan.netsim_pcap_arg(),
+            pcap_max_mb=getattr(self.args, 'netsim_pcap_max_mb', 500),
+            enable_log=not getattr(self.args, 'no_netsim_log', False),
+            out_dir=self.out_dir_resolved,
+        )
+        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=40)
+        if self.config.duration is not None:
+            prime_wait = 0.0 if self.config.duration < 0.2 else 0.2
+            self.last_pgin, self.last_pgout, self.last_time = (
+                _prime_host_baseline(self.os_name, wait_secs=prime_wait))
+        self.end_deadline = (time.monotonic() + self.config.duration
+                             if self.config.duration is not None else None)
+        self._runtime_ready = True
+
+    def _submit_devices(self) -> concurrent.futures.Future[dict[str, str]]:
+        assert self.executor is not None
+        if self.explicit_adb is not None:
+            return self.executor.submit(get_devices, adb_path=self.explicit_adb)
+        return self.executor.submit(get_devices)
+
+    def _submit_guest(
+        self,
+        serial: str,
+        known_model: str,
+        is_booting: Optional[bool],
+        status: str,
+    ) -> concurrent.futures.Future[Any]:
+        assert self.executor is not None
+        if self.explicit_adb is not None:
+            return self.executor.submit(get_guest_stats,
+                                        serial,
+                                        known_model,
+                                        is_booting,
+                                        status,
+                                        adb_path=self.explicit_adb)
+        return self.executor.submit(get_guest_stats, serial, known_model,
+                                    is_booting, status)
 
     def _spawn_guest_for_serial(self, serial: str, status_map: dict[str, str],
                                 clean_set: set[str]) -> None:
@@ -8529,58 +8962,102 @@ class _MonitorSession:
             'is_booting', False) if e_entry.get('boot_state_known') else None))
         if stale_prior:
             clean_set.add(serial)
-        self.active_tasks.guests[serial] = self.executor.submit(
-            get_guest_stats, serial, known_model, is_booting,
-            status_map[serial])
+        self.active_tasks.guests[serial] = self._submit_guest(
+            serial, known_model, is_booting, status_map[serial])
+
+    def _serial_matches_filter(self, serial: Optional[str],
+                               tick: _TickContext) -> bool:
+        if serial is None:
+            return False
+        if self.device_filter is None:
+            return True
+        avd_id, disp_name = _emulator_identity(serial, tick.host.qemu_avds,
+                                               tick.last_emu_group_info)
+        return (serial in self.matched_serials or
+                self.device_filter.matches_identity(serial, avd_id, disp_name))
+
+    def _tick_deadline(self, loop_start: float,
+                       has_deadline: bool) -> float | None:
+        if not has_deadline:
+            return None
+        deadline = loop_start + self.interval
+        if self.end_deadline is not None:
+            deadline = min(deadline, self.end_deadline)
+        return deadline
+
+    def _remaining_tick_wait(self,
+                             tick: _TickContext,
+                             *,
+                             floor: float = 0.05) -> float | None:
+        deadline = self._tick_deadline(tick.loop_start, tick.has_deadline)
+        if deadline is None:
+            return None
+        rem = deadline - time.monotonic()
+        if self.end_deadline is not None:
+            return max(0.0, rem)
+        return max(floor, rem)
 
     def _collect_tick_samples(self, loop_start: float,
                               has_deadline: bool) -> _TickContext:
+        assert self.executor is not None
         if self.active_tasks.host is None:
             self.active_tasks.host = self.executor.submit(get_host_stats)
 
+        tick_deadline = self._tick_deadline(loop_start, has_deadline)
+
         if self.active_tasks.devices is None:
-            self.active_tasks.devices = self.executor.submit(get_devices)
+            self.active_tasks.devices = self._submit_devices()
         if not self.active_tasks.devices.done():
-            devices_timeout = (max(
-                0.0, self.interval -
-                (time.monotonic() - loop_start)) if has_deadline else None)
+            devices_timeout = (max(0.0, tick_deadline - time.monotonic())
+                               if tick_deadline is not None else None)
             concurrent.futures.wait([self.active_tasks.devices],
                                     timeout=devices_timeout)
         if self.active_tasks.devices.done():
             try:
                 self.last_devices = self.active_tasks.devices.result()
-            except Exception:
-                pass
+            except (OSError, subprocess.SubprocessError) as exc:
+                self._emit_non_tui_warning(
+                    f"[Warning] Device poll failed: {exc}")
+            except Exception as exc:
+                self._emit_non_tui_warning(
+                    f"[Warning] Unexpected error polling devices: {exc}")
             self.active_tasks.devices = None
 
-        devices = self.last_devices
-        connected = set(devices.keys())
-
-        for s, e_data in self.summary_data['emulators'].items():
-            if e_data.get('current_serial', s) not in connected:
-                e_data['last_status'] = 'offline'
-                e_data['online_indicator_until'] = 0
+        raw_devices = self.last_devices
+        if self.device_filter is None:
+            speculative_devices = raw_devices
+        else:
+            speculative_devices = {
+                s: st
+                for s, st in raw_devices.items()
+                if (self.device_filter.matches_serial(s) or
+                    s in self.matched_serials)
+            }
 
         for s in list(self.active_tasks.guests.keys()):
-            if s not in devices:
+            if s not in speculative_devices:
                 self.active_tasks.guests[s].cancel()
                 del self.active_tasks.guests[s]
 
         clean_spawned_guests: set[str] = set()
-        for s in devices:
+        for s in speculative_devices:
             if s not in self.active_tasks.guests:
-                self._spawn_guest_for_serial(s, devices, clean_spawned_guests)
+                self._spawn_guest_for_serial(s, speculative_devices,
+                                             clean_spawned_guests)
 
         futures_to_wait = [self.active_tasks.host] + [
             self.active_tasks.guests[s]
-            for s in devices
+            for s in speculative_devices
             if s in self.active_tasks.guests
         ]
         pending_futures = [f for f in futures_to_wait if not f.done()]
         if pending_futures:
-            wait_timeout = (max(
-                0.1, self.interval -
-                (time.monotonic() - loop_start)) if has_deadline else None)
+            if tick_deadline is not None:
+                rem = tick_deadline - time.monotonic()
+                wait_timeout = (max(0.0, rem) if self.end_deadline is not None
+                                else max(0.1, rem))
+            else:
+                wait_timeout = None
             concurrent.futures.wait(pending_futures, timeout=wait_timeout)
 
         host_fresh = False
@@ -8603,8 +9080,9 @@ class _MonitorSession:
         return _TickContext(
             loop_start=loop_start,
             has_deadline=has_deadline,
-            devices=devices,
-            connected=connected,
+            raw_devices=raw_devices,
+            devices=raw_devices,
+            connected=set(raw_devices.keys()),
             host=host_sample,
             host_fresh=host_fresh,
             host_scan_pending=host_scan_pending,
@@ -8614,7 +9092,68 @@ class _MonitorSession:
             last_primary_proc_id=last_primary_proc_id,
         )
 
+    def _revalidate_device_scope(self, tick: _TickContext) -> _TickContext:
+        if self.device_filter is None:
+            return tick
+
+        qemu_pids = tick.host.qemu_pids
+        qemu_avds = tick.host.qemu_avds
+        new_matched: set[str] = set()
+        for s in tick.raw_devices:
+            avd_id, disp_name = _emulator_identity(s, qemu_avds,
+                                                   tick.last_emu_group_info)
+            if self.device_filter.matches_identity(s, avd_id, disp_name):
+                new_matched.add(s)
+            elif not tick.host_fresh and s in self.matched_serials:
+                new_matched.add(s)
+        self.matched_serials.clear()
+        self.matched_serials.update(new_matched)
+        devices = {
+            s: st
+            for s, st in tick.raw_devices.items()
+            if s in self.matched_serials
+        }
+        # Abort speculative guest tasks on ports reused by a bystander AVD.
+        for s in list(self.active_tasks.guests.keys()):
+            if s not in devices:
+                self.active_tasks.guests[s].cancel()
+                del self.active_tasks.guests[s]
+                self.last_guest_res.pop(s, None)
+        tick_deadline = self._tick_deadline(tick.loop_start, tick.has_deadline)
+        can_spawn = (tick_deadline is None or
+                     time.monotonic() < tick_deadline)
+        newly_spawned = []
+        if can_spawn:
+            for s in devices:
+                if s not in self.active_tasks.guests:
+                    self._spawn_guest_for_serial(s, devices,
+                                                 tick.clean_spawned_guests)
+                    newly_spawned.append(self.active_tasks.guests[s])
+        if newly_spawned:
+            pending_new = [f for f in newly_spawned if not f.done()]
+            if pending_new:
+                new_timeout = self._remaining_tick_wait(tick, floor=0.05)
+                concurrent.futures.wait(pending_new, timeout=new_timeout)
+        if devices:
+            self.target_device_seen = True
+        else:
+            for host_s in (set(qemu_pids) | set(qemu_avds) |
+                           set(tick.last_emu_group_info)):
+                avd_id, disp_name = _emulator_identity(host_s, qemu_avds,
+                                                       tick.last_emu_group_info)
+                if self.device_filter.matches_identity(host_s, avd_id,
+                                                       disp_name):
+                    self.target_device_seen = True
+                    break
+        return dataclasses.replace(tick,
+                                   devices=devices,
+                                   connected=set(devices.keys()))
+
     def _reconcile_device_cache(self, tick: _TickContext) -> dict[str, Any]:
+        for s, e_data in self.summary_data['emulators'].items():
+            if e_data.get('current_serial', s) not in tick.connected:
+                e_data['last_status'] = 'offline'
+                e_data['online_indicator_until'] = 0
         qemu_pids = tick.host.qemu_pids
         if tick.host_fresh:
             for e_ex in self.summary_data['emulators'].values():
@@ -8670,21 +9209,19 @@ class _MonitorSession:
                 f_old = self.active_tasks.guests.pop(s, None)
                 if f_old is not None:
                     f_old.cancel()
-                if s in tick.devices and (
-                        not tick.has_deadline or
-                    (self.interval -
-                     (time.monotonic() - tick.loop_start)) > 0.05):
-                    f_new = self.executor.submit(get_guest_stats, s, "", None,
-                                                 tick.devices[s])
+                tick_deadline = self._tick_deadline(tick.loop_start,
+                                                    tick.has_deadline)
+                rem_respawn = (None if tick_deadline is None
+                               else tick_deadline - time.monotonic())
+                if s in tick.devices and (rem_respawn is None or
+                                          rem_respawn > 0.05):
+                    f_new = self._submit_guest(s, "", None, tick.devices[s])
                     self.active_tasks.guests[s] = f_new
                     respawned_guests.append(f_new)
         if respawned_guests:
             pending_respawn = [f for f in respawned_guests if not f.done()]
             if pending_respawn:
-                respawn_timeout = (max(
-                    0.05, self.interval -
-                    (time.monotonic() - tick.loop_start))
-                                   if tick.has_deadline else None)
+                respawn_timeout = self._remaining_tick_wait(tick, floor=0.05)
                 concurrent.futures.wait(pending_respawn,
                                         timeout=respawn_timeout)
         return live_group_procs_map
@@ -8796,7 +9333,12 @@ class _MonitorSession:
             "Calculating...",
         )
 
-    def _reconcile_guest_tasks(self, tick: _TickContext) -> _GuestTickResult:
+    def _reconcile_guest_tasks(
+        self,
+        tick: _TickContext,
+        *,
+        record_first_tick: bool = False,
+    ) -> _GuestTickResult:
         current_metrics: dict[str, tuple[str, str, str, str]] = {}
         guest_fresh: dict[str, bool] = {}
         for s in list(self.active_tasks.guests.keys()):
@@ -8854,7 +9396,7 @@ class _MonitorSession:
                                           is_fresh=is_fresh,
                                           status=tick.devices.get(serial),
                                           is_booting=is_booting)
-            if self.iter_count > 0 and is_fresh:
+            if (self.iter_count > 0 or record_first_tick) and is_fresh:
                 self._record_boot_log_and_guest_totals(e_data, g_real, g_ram,
                                                        g_swap)
 
@@ -8862,7 +9404,8 @@ class _MonitorSession:
 
     def _reconcile_host_only_emulators(self, tick: _TickContext) -> None:
         for serial in tick.host.qemu_stats:
-            if serial in tick.devices:
+            if serial in tick.devices or not self._serial_matches_filter(
+                    serial, tick):
                 continue
             avd_name = tick.host.qemu_avds.get(serial)
             new_pid = tick.host.qemu_pids.get(serial)
@@ -8887,10 +9430,37 @@ class _MonitorSession:
                 host_fresh=True,
             )
 
-    def _record_netsim(self, devices: dict[str, str]) -> dict[str, Any]:
+    def _record_netsim(self, tick: _TickContext,
+                       live_group_procs_map: dict[str, Any]) -> dict[str, Any]:
+        # Keep NetsimTracker.update strictly host-wide so bystander emulators
+        # never cause active netsimd daemons to be misclassified as orphaned.
+        if self.device_filter is None:
+            netsim_emulators = self.summary_data['emulators']
+        else:
+            netsim_emulators = dict(self.summary_data['emulators'])
+            now_ns_mono = time.monotonic()
+            for h_serial in (set(tick.host.qemu_pids) |
+                             set(tick.host.qemu_stats)):
+                if self._serial_matches_filter(h_serial, tick):
+                    continue
+                h_avd = tick.host.qemu_avds.get(h_serial)
+                h_key = f"{h_avd}_{h_serial}" if h_avd else h_serial
+                if h_key not in netsim_emulators:
+                    netsim_emulators[h_key] = {
+                        'current_serial':
+                            h_serial,
+                        'current_pid':
+                            tick.host.qemu_pids.get(h_serial),
+                        'group_pids':
+                            set(tick.last_emu_group_pids.get(h_serial) or ()),
+                        'group_procs':
+                            live_group_procs_map.get(h_serial, {}),
+                        'first_seen':
+                            now_ns_mono,
+                    }
         try:
-            self.netsim_tracker.update(self.summary_data['emulators'],
-                                       devices,
+            self.netsim_tracker.update(netsim_emulators,
+                                       tick.raw_devices,
                                        now_wall=time.time(),
                                        now_mono=time.monotonic())
         except Exception as e:
@@ -8994,7 +9564,8 @@ class _MonitorSession:
              elapsed, self.os_name, self.iter_count)
         self.last_time = paging_now
 
-    def _update_host_and_qemu_totals(self, host: _HostSample) -> None:
+    def _update_host_and_qemu_totals(self, tick: _TickContext) -> None:
+        host = tick.host
         if _is_valid_metric_str(host.host_total, _HOST_METRIC_INVALID_MARKERS):
             self.summary_data['host_cpu_iterations'] += 1
             h_c = get_val(host.host_total)
@@ -9023,9 +9594,11 @@ class _MonitorSession:
                 self.summary_data.get('netsim_ram_max', 0.0), n_r)
 
         for key, e_data in self.summary_data['emulators'].items():
-            curr_s = (None if e_data.get('retired') else
+            curr_s = (None if (e_data.get('retired') or
+                               e_data.get('evicted')) else
                       e_data.get('current_serial', key))
-            if curr_s in host.qemu_stats:
+            if (curr_s in host.qemu_stats and
+                    self._serial_matches_filter(curr_s, tick)):
                 q_cpu_val = get_val(host.qemu_stats[curr_s][0])
                 q_ram_val = get_val(host.qemu_stats[curr_s][1])
                 e_data['qemu_cpu_iterations'] += 1
@@ -9086,7 +9659,8 @@ class _MonitorSession:
         guest_fresh = guest_tick.fresh
         nan = float('nan')
         for key, e_data in self.summary_data['emulators'].items():
-            curr_s = (None if e_data.get('retired') else
+            curr_s = (None if (e_data.get('retired') or
+                               e_data.get('evicted')) else
                       e_data.get('current_serial', key))
             if curr_s in current_metrics and guest_fresh.get(curr_s, False):
                 ts_entry[f'emu_cpu_tot_{key}'] = get_val(
@@ -9117,7 +9691,8 @@ class _MonitorSession:
                 ts_entry[f'emu_errs_{key}'] = nan
                 ts_entry[f'emu_disk_pct_{key}'] = nan
 
-            if tick.host_fresh and curr_s in host.qemu_stats:
+            if (tick.host_fresh and curr_s in host.qemu_stats and
+                    self._serial_matches_filter(curr_s, tick)):
                 ts_entry[f'qemu_cpu_{key}'] = get_val(
                     host.qemu_stats[curr_s][0], True)
                 ts_entry[f'qemu_ram_{key}'] = get_val(
@@ -9136,6 +9711,14 @@ class _MonitorSession:
     def _attach_netsim_series_entries(self, tick: _TickContext,
                                       ts_entry: dict[str, Any]) -> None:
         netsim_fields = self.netsim_tracker.get_csv_fields()
+        if self.device_filter is not None:
+            matched_keys = set(self.summary_data['emulators'].keys())
+            netsim_fields = {
+                k: v
+                for k, v in netsim_fields.items()
+                if (not k.startswith('netsim_state_') or
+                    k[len('netsim_state_'):] in matched_keys)
+            }
         ts_entry.update(netsim_fields)
         for ns_col in netsim_fields:
             if ns_col.startswith('netsim_state_'):
@@ -9182,7 +9765,7 @@ class _MonitorSession:
                      guest_tick: _GuestTickResult) -> None:
         self.summary_data['iterations'] += 1
         if tick.host_fresh:
-            self._update_host_and_qemu_totals(tick.host)
+            self._update_host_and_qemu_totals(tick)
         ts_entry = self._build_tick_series_entries(tick, guest_tick)
         self.summary_data['time_series'].append(ts_entry)
         self._migrate_resolved_bare_keys(tick)
@@ -9240,9 +9823,21 @@ class _MonitorSession:
 
         if not self.args.headless and (not self.args.once or
                                        self.iter_count > 0):
+            scoped_qemu_stats = (host.qemu_stats if self.device_filter is None
+                                 else {
+                                     s: v
+                                     for s, v in host.qemu_stats.items()
+                                     if s in guest_results
+                                 })
+            scoped_emu_gpu = (host.emu_gpu_stats if self.device_filter is None
+                              else {
+                                  s: v
+                                  for s, v in host.emu_gpu_stats.items()
+                                  if s in guest_results
+                              })
             print_dashboard(self.os_name,
                             host_total,
-                            host.qemu_stats,
+                            scoped_qemu_stats,
                             netsim_cpu,
                             guest_results,
                             host_ram,
@@ -9255,7 +9850,7 @@ class _MonitorSession:
                             host.netsim_ram,
                             host.gpu_load,
                             host.gpu_ram,
-                            host.emu_gpu_stats,
+                            scoped_emu_gpu,
                             temp_str=host.temp_str,
                             disk_str=host.disk_str,
                             is_once=self.args.once,
@@ -9266,7 +9861,11 @@ class _MonitorSession:
         self.prev_term_width = term_width
 
     def _maybe_autosave(self) -> None:
+        if ((self.args.once or self.end_deadline is not None) and
+                self.device_filter is not None and not self.target_device_seen):
+            return
         if not (self.args.auto_save_interval > 0 and
+                (self.output_plan.save_txt or self.output_plan.save_csv) and
                 (time.time() - self.last_auto_save)
                 >= self.args.auto_save_interval * 60):
             return
@@ -9274,25 +9873,46 @@ class _MonitorSession:
             self.summary_data['netsim_summary_lines'] = (
                 self.netsim_tracker.format_summary_sections(
                     now_mono=time.monotonic()))
-            save_summary(self.summary_data,
-                         time.time(),
-                         save_csv=self.args.csv,
-                         save_txt=not self.args.no_summary,
-                         out_dir=self.args.out_dir,
-                         is_autosave=True)
-        except Exception:
-            pass
+            autosave_kw = {
+                'save_csv': self.output_plan.save_csv,
+                'save_txt': self.output_plan.save_txt,
+                'out_dir': self.out_dir_resolved,
+                'is_autosave': True,
+            }
+            if self.explicit_adb is not None:
+                autosave_kw['adb_path'] = self.explicit_adb
+            save_res = save_summary(self.summary_data, time.time(),
+                                    **autosave_kw)
+            if isinstance(save_res, SaveOutcome) and save_res.errors:
+                for err_msg in save_res.errors:
+                    self._emit_non_tui_warning(
+                        f"[Warning] Autosave error: {err_msg}")
+        except (OSError, ValueError) as exc:
+            self._emit_non_tui_warning(f"[Warning] Autosave failed: {exc}")
         self.last_auto_save = time.time()
 
-    def _sleep_until_next_tick(self, loop_start: float) -> None:
+    def _sleep_until_next_tick(self, loop_start: float) -> bool:
         sleep_time = max(0.1,
                          self.interval - (time.monotonic() - loop_start))
+        if self.end_deadline is not None:
+            rem_total = self.end_deadline - time.monotonic()
+            if rem_total <= 0.0:
+                self.exit_reason = ExitReason.DURATION_ELAPSED
+                return True
+            sleep_time = min(sleep_time, rem_total)
         if self.netsim_tracker.has_any_connecting() and sleep_time > 0.25:
             deadline = time.monotonic() + sleep_time
             while time.monotonic() < deadline:
-                step = min(0.25, max(0.01, deadline - time.monotonic()))
+                rem_dl = deadline - time.monotonic()
+                step = (min(0.25, rem_dl) if self.end_deadline is not None else
+                        min(0.25, max(0.01, rem_dl)))
+                if step <= 0.0:
+                    break
                 t_before = time.monotonic()
                 time.sleep(step)
+                if (self.end_deadline is not None and
+                        time.monotonic() >= self.end_deadline):
+                    break
                 if time.monotonic() - t_before < step * 0.5:
                     break
                 if self.netsim_tracker.has_any_connecting():
@@ -9310,6 +9930,12 @@ class _MonitorSession:
         else:
             time.sleep(sleep_time)
 
+        if (self.end_deadline is not None and
+                time.monotonic() >= self.end_deadline):
+            self.exit_reason = ExitReason.DURATION_ELAPSED
+            return True
+        return False
+
     def _finish(self) -> None:
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -9319,37 +9945,67 @@ class _MonitorSession:
         except (ValueError, OSError):
             # Signal masking is unavailable off the main interpreter thread.
             pass
-        self.executor.shutdown(wait=False)
+        if self.executor is not None:
+            self.executor.shutdown(wait=False)
         _terminate_active_child_procs()
-        if not self.args.headless:
+        if self._alt_screen_entered:
             restore_screen(self.args.once, self.args.headless)
+            self._alt_screen_entered = False
 
-        # Last-resort guards: report failures, but never let netsim cleanup or
-        # one broken section cost the session summary.
-        try:
-            self.netsim_tracker.cleanup()
-        except Exception:
-            traceback.print_exc(file=sys.stderr)
+        if self.netsim_tracker is not None:
+            try:
+                self.netsim_tracker.cleanup()
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
 
-        try:
-            self.summary_data['netsim_summary_lines'] = (
-                self.netsim_tracker.format_summary_sections(
-                    now_mono=time.monotonic()))
-        except Exception:
-            traceback.print_exc(file=sys.stderr)
-        try:
-            save_res = save_summary(self.summary_data,
-                                    time.time(),
-                                    save_csv=self.args.csv,
-                                    save_txt=not self.args.no_summary,
-                                    out_dir=self.args.out_dir)
-            if isinstance(save_res, SaveOutcome) and save_res.errors:
+            try:
+                self.summary_data['netsim_summary_lines'] = (
+                    self.netsim_tracker.format_summary_sections(
+                        now_mono=time.monotonic()))
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+        if not self._runtime_ready:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            return
+
+        bounded_missing_device = (
+            self.device_filter is not None and
+            self.exit_reason in (ExitReason.ONCE_COMPLETED,
+                                 ExitReason.DURATION_ELAPSED) and
+            not self.target_device_seen)
+        if not bounded_missing_device:
+            try:
+                save_kw = {
+                    'save_csv': self.output_plan.save_csv,
+                    'save_txt': self.output_plan.save_txt,
+                    'out_dir': self.out_dir_resolved,
+                }
+                if self.explicit_adb is not None:
+                    save_kw['adb_path'] = self.explicit_adb
+                save_res = save_summary(self.summary_data, time.time(),
+                                        **save_kw)
+                if isinstance(save_res, SaveOutcome):
+                    self.save_outcome = save_res
+                    if save_res.errors:
+                        self.exit_code = 1
+            except Exception as exc:
+                # Capture save errors into save_outcome so shutdown completes cleanly.
+                self.save_outcome = SaveOutcome(
+                    errors=(f"Failed to save the session summary: {exc}",))
+                print(
+                    f"{Colors.RED}Failed to save the session summary:{Colors.RESET}",
+                    file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
                 self.exit_code = 1
-        except Exception:
+
+        if bounded_missing_device and self.error_message is None:
             print(
-                f"{Colors.RED}Failed to save the session summary:{Colors.RESET}",
-                file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
+                f"Error: Device '{self.device_filter.raw}' was not found in "
+                "'adb devices' or running host emulators before the run "
+                "completed. Check 'adb devices' or verify the AVD name.",
+                file=sys.stderr,
+            )
             self.exit_code = 1
 
         if self.exit_code == 0:
@@ -9359,53 +10015,92 @@ class _MonitorSession:
         sys.stdout.flush()
         sys.stderr.flush()
 
-    def run(self) -> int:
+    def run(self) -> SessionOutcome:
         _reset_child_proc_shutdown()
         try:
+            self._init_runtime()
             if not self.args.headless:
                 setup_alt_screen(self.args.once, self.args.headless)
+                self._alt_screen_entered = True
             while True:
+                if (self.iter_count > 0 and self.end_deadline is not None and
+                        time.monotonic() >= self.end_deadline):
+                    self.exit_reason = ExitReason.DURATION_ELAPSED
+                    break
+
                 loop_start = time.monotonic()
                 has_deadline = self.iter_count > 0 and not self.args.once
 
                 tick = self._collect_tick_samples(loop_start, has_deadline)
-                self._reconcile_device_cache(tick)
-                guest_tick = self._reconcile_guest_tasks(tick)
+                tick = self._revalidate_device_scope(tick)
+                live_group_procs_map = self._reconcile_device_cache(tick)
+
+                # Bounded --duration runs prime baseline counters before Tick 1
+                # and always record Tick 1 so jitter cannot yield 0 iterations.
+                record_first_tick = (self.config.duration is not None)
+                guest_tick = self._reconcile_guest_tasks(
+                    tick, record_first_tick=record_first_tick)
 
                 if tick.host_fresh:
                     self._reconcile_host_only_emulators(tick)
 
-                netsim_snapshot = self._record_netsim(tick.devices)
+                netsim_snapshot = self._record_netsim(tick,
+                                                      live_group_procs_map)
                 guest_results = self._build_dashboard_guest_results(
                     tick.devices, tick.connected, guest_tick)
                 self._update_paging_stats(tick)
 
-                if self.iter_count > 0:
+                duration_elapsed_now = (self.end_deadline is not None and
+                                        time.monotonic() >= self.end_deadline)
+                if (self.iter_count > 0 or record_first_tick or
+                        duration_elapsed_now):
                     self._record_tick(tick, guest_tick)
 
                 self._apply_trends_and_render(tick.host, guest_results,
                                               netsim_snapshot)
 
                 if self.args.once and self.iter_count > 0:
+                    self.exit_reason = ExitReason.ONCE_COMPLETED
+                    break
+                if (self.end_deadline is not None and
+                        time.monotonic() >= self.end_deadline):
+                    self.exit_reason = ExitReason.DURATION_ELAPSED
                     break
                 self.iter_count += 1
                 self._maybe_autosave()
-                self._sleep_until_next_tick(loop_start)
+                if self._sleep_until_next_tick(loop_start):
+                    break
 
         except KeyboardInterrupt:
-            pass
-        except Exception:
-            if not self.args.headless:
+            self.exit_reason = ExitReason.INTERRUPTED
+            if not self._runtime_ready:
+                raise
+        except Exception as e:
+            if self._alt_screen_entered:
                 restore_screen(self.args.once, self.args.headless)
+                self._alt_screen_entered = False
             print(
-                f"\n{Colors.RED}[Fatal Error] Application Crashed:{Colors.RESET}"
-            )
-            traceback.print_exc()
+                f"\n{Colors.RED}[Fatal Error] Application Crashed:{Colors.RESET}",
+                file=sys.stderr)
+            traceback.print_exc(file=sys.stderr)
+            self.error_message = str(e) or type(e).__name__
             self.exit_code = 1
         finally:
             self._finish()
 
-        return self.exit_code
+        return SessionOutcome(
+            summary_data=self.summary_data,
+            exit_code=self.exit_code,
+            exit_reason=self.exit_reason,
+            target_device_seen=self.target_device_seen,
+            save_outcome=self.save_outcome,
+            error_message=self.error_message,
+        )
+
+
+def run_session(args: argparse.Namespace,
+                config: ValidatedCliConfig) -> SessionOutcome:
+    return _MonitorSession(args, config).run()
 
 
 @contextlib.contextmanager
@@ -9434,12 +10129,21 @@ def _signal_guard() -> Iterator[None]:
 
 def main() -> None:
     args = parse_cli_args()
+    try:
+        config = validate_cli_args(args)
+    except CliValidationError as err:
+        print(f"Error: {err.message}", file=sys.stderr)
+        sys.stderr.flush()
+        os._exit(1)
+        return
+
     with _signal_guard():
-        exit_code = _MonitorSession(args).run()
+        outcome = run_session(args, config)
+
     _terminate_active_child_procs()
     sys.stdout.flush()
     sys.stderr.flush()
-    os._exit(exit_code)
+    os._exit(outcome.exit_code)
 
 
 if __name__ == "__main__":
