@@ -523,6 +523,7 @@ pub(crate) fn build_online_guest_stats(
     if let Some(b) = parsed.is_booting {
         observed_booting = Some(b);
     }
+    let batch_truncated = parsed.is_booting.is_none();
     let (cpu_total, cpu_adjusted) = parse_top_output(parsed.top_output);
     GuestStats {
         model,
@@ -535,6 +536,7 @@ pub(crate) fn build_online_guest_stats(
         swap: parsed.swap,
         err_count: parsed.err_count,
         data_pct: parsed.data_pct,
+        shell_failed: batch_truncated,
     }
 }
 

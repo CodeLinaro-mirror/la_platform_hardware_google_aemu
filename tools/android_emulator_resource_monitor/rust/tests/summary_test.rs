@@ -351,6 +351,7 @@ fn build_representative_summary() -> SessionSummary {
             "  BLE Captures:      1".to_string(),
             "".to_string(),
         ],
+        ..SessionSummary::new()
     }
 }
 
@@ -1582,7 +1583,7 @@ fn test_non_ascii_utf8_paths_tmpdir_and_avd_names() {
         ("emu_cpu_adj_emulator-5554".to_string(), 10.0),
         ("emu_ram_emulator-5554".to_string(), 55.0),
     ]));
-    summary.migrate_keys_from("emulator-5554", "täst_中文_🚀_emulator-5554", 0, 0);
+    summary.migrate_keys_from("emulator-5554", "täst_中文_🚀_emulator-5554", 0, 0, 0);
     summary
         .device_names
         .insert("täst_中文_🚀_emulator-5554".to_string(), "täst_中文_🚀 | Pixel 9".to_string());

@@ -52,6 +52,7 @@ impl provider::GuestProvider for MockGuestProvider {
     }
     async fn get_guest_stats(&self, _: &str, _: &str, _: bool, _: &str) -> GuestStats {
         GuestStats {
+            shell_failed: false,
             model: "Mock Model".to_string(),
             is_booting: false,
             boot_state_known: true,
@@ -134,6 +135,7 @@ impl provider::GuestProvider for MockBootingGuestProvider {
     }
     async fn get_guest_stats(&self, _: &str, _: &str, _: bool, _: &str) -> GuestStats {
         GuestStats {
+            shell_failed: false,
             model: "Mock Model".to_string(),
             is_booting: true,
             boot_state_known: true,
@@ -175,6 +177,7 @@ impl provider::GuestProvider for MockOfflineGuestProvider {
     }
     async fn get_guest_stats(&self, _: &str, _: &str, _: bool, _: &str) -> GuestStats {
         GuestStats {
+            shell_failed: false,
             model: "Mock Model".to_string(),
             is_booting: true,
             boot_state_known: false,
@@ -307,6 +310,7 @@ async fn test_main_loop_serial_migration() {
         }
         async fn get_guest_stats(&self, _: &str, _: &str, _: bool, _: &str) -> GuestStats {
             GuestStats {
+                shell_failed: false,
                 model: "Mock Model".to_string(),
                 is_booting: false,
                 boot_state_known: true,
@@ -343,6 +347,7 @@ impl provider::GuestProvider for MockPhysicalDeviceGuestProvider {
     }
     async fn get_guest_stats(&self, _: &str, _: &str, _: bool, _: &str) -> GuestStats {
         GuestStats {
+            shell_failed: false,
             model: "Pixel 6".to_string(),
             is_booting: false,
             boot_state_known: true,
@@ -564,6 +569,7 @@ impl provider::GuestProvider for MockCollisionGuestProvider {
     async fn get_guest_stats(&self, serial: &str, _: &str, _: bool, _: &str) -> GuestStats {
         if serial == "emulator-5554" {
             GuestStats {
+                shell_failed: false,
                 model: "Pixel_6".to_string(),
                 is_booting: false,
                 boot_state_known: true,
@@ -577,6 +583,7 @@ impl provider::GuestProvider for MockCollisionGuestProvider {
             }
         } else {
             GuestStats {
+                shell_failed: false,
                 model: "Pixel_6".to_string(),
                 is_booting: false,
                 boot_state_known: true,
@@ -679,6 +686,7 @@ impl provider::GuestProvider for MockDynamicGuestProvider {
 
         if *iter == 1 {
             GuestStats {
+                shell_failed: false,
                 model: "Pixel_6".to_string(),
                 is_booting: false,
                 boot_state_known: true,
@@ -692,6 +700,7 @@ impl provider::GuestProvider for MockDynamicGuestProvider {
             }
         } else {
             GuestStats {
+                shell_failed: false,
                 model: "Pixel_6".to_string(),
                 is_booting: true,
                 boot_state_known: true,
@@ -819,6 +828,7 @@ fn scripted_emulator(pid: u32, port: u16) -> EmulatorProcess {
 
 fn scripted_guest_stats(model: &str, is_booting: bool) -> GuestStats {
     GuestStats {
+        shell_failed: false,
         model: model.to_string(),
         is_booting,
         boot_state_known: true,
@@ -1494,6 +1504,7 @@ async fn test_timed_out_samples_are_not_recorded_again() {
     *host.emulators.lock().unwrap() = vec![scripted_emulator(100, 5554)];
     guest.devices.lock().unwrap().insert(serial.to_string(), "device".to_string());
     let guest_result = |cpu: &str| GuestStats {
+        shell_failed: false,
         cpu_total: cpu.to_string(),
         ..scripted_guest_stats("Pixel 6", false)
     };
@@ -1925,6 +1936,7 @@ async fn test_dashboard_pending_guest_avd_retention_thermal_zero_and_non_leading
     // Non-leading "N/A" inside parentheses is NOT a placeholder, while leading "N/A" is.
     let mut disk_guest = GuestUiStats::from_guest_stats(
         &GuestStats {
+            shell_failed: false,
             data_space: Some("25% (N/A used/N/A avail)".to_string()),
             ..scripted_guest_stats("Pixel 6", false)
         },
@@ -2902,6 +2914,7 @@ async fn test_pre_adb_replacement_within_5s_evicts_dead_session_state() {
                 known_model.to_string()
             };
             GuestStats {
+                shell_failed: false,
                 model,
                 is_booting: *self.live_booting.lock().unwrap(),
                 boot_state_known: true,
@@ -3069,6 +3082,7 @@ async fn test_host_exit_reconnect_and_offline_to_device_isolate_dead_session_and
                 known_model.to_string()
             };
             GuestStats {
+                shell_failed: false,
                 model,
                 is_booting: *self.live_booting.lock().unwrap(),
                 boot_state_known: true,
@@ -3578,7 +3592,7 @@ async fn test_short_duration_completes_tick1_and_reports_missing_device() {
     };
     let outcome =
         run_with_config(host.clone(), guest.clone(), args, "Specs".to_string(), cfg).await;
-    assert_eq!(outcome.exit_reason, cli::ExitReason::DurationElapsed);
+    assert_eq!(outcome.summary.exit_reason, cli::ExitReason::DurationElapsed);
     assert_eq!(outcome.summary.iterations, 1);
     assert!(outcome.target_device_seen);
 
@@ -3604,7 +3618,7 @@ async fn test_short_duration_completes_tick1_and_reports_missing_device() {
     };
     let missing_out =
         run_with_config(host, guest, args_missing, "Specs".to_string(), cfg_missing).await;
-    assert_eq!(missing_out.exit_reason, cli::ExitReason::DurationElapsed);
+    assert_eq!(missing_out.summary.exit_reason, cli::ExitReason::DurationElapsed);
     assert!(!missing_out.target_device_seen);
     assert!(missing_out.save_outcome.txt_path.is_none());
     assert!(missing_out.save_outcome.csv_path.is_none());
@@ -3673,6 +3687,11 @@ async fn test_tick1_unbounded_wait_and_duration_sleep_clamping() {
     monitor.interval = 0.02;
     monitor.tick(Instant::now()).await;
     assert_eq!(monitor.summary.iterations, 1);
+    assert_eq!(
+        monitor.summary.guest_timeout_ticks.get("Pixel_8_emulator-5554").copied().unwrap_or(0),
+        0,
+        "Tick 1 must not clamp guest wait to interval"
+    );
     assert!(
         monitor.summary.time_series[0]
             .get("emu_cpu_adj_Pixel_8_emulator-5554")
@@ -3770,7 +3789,7 @@ async fn test_bounded_missing_device_defers_autosave_and_late_match_autosaves_im
     let outcome =
         run_with_config(host.clone(), guest.clone(), unseen_args, "Specs".to_string(), unseen_cfg)
             .await;
-    assert_eq!(outcome.exit_reason, cli::ExitReason::DurationElapsed);
+    assert_eq!(outcome.summary.exit_reason, cli::ExitReason::DurationElapsed);
     assert!(!outcome.target_device_seen);
     assert_eq!(
         std::fs::read_dir(unseen_dir.path()).unwrap().count(),
@@ -3859,4 +3878,483 @@ async fn test_tick2_clamps_probe_deadline_to_end_deadline() {
     assert_eq!(t0.elapsed(), Duration::from_millis(300));
 
     monitor.finish(Ok(())).await;
+}
+
+#[tokio::test]
+async fn test_monotonic_boot_latches_and_shell_failed_flag() {
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+
+    // Tick 1: genuine adb shell failure must NOT trigger boot_state_known or boot_observed_booting.
+    guest.results.lock().unwrap().insert(
+        "emulator-5554".to_string(),
+        GuestStats::shell_failed("Pixel 8".to_string(), true, false),
+    );
+
+    let args = Args {
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host.clone(), guest.clone(), args, "Specs".to_string());
+    monitor.tick(Instant::now()).await;
+    {
+        let st = monitor.device_states.get("emulator-5554").unwrap();
+        assert!(!st.boot_state_known, "shell_failed tick must not latch boot_state_known");
+        assert!(
+            !st.boot_observed_booting,
+            "shell_failed tick must not latch boot_observed_booting"
+        );
+        assert!(st.last_guest_res.as_ref().unwrap().shell_failed);
+    }
+
+    // Tick 2: real booting response latches both boot_state_known and boot_observed_booting.
+    guest
+        .results
+        .lock()
+        .unwrap()
+        .insert("emulator-5554".to_string(), scripted_guest_stats("Pixel 8", true));
+    monitor.tick(Instant::now()).await;
+    {
+        let st = monitor.device_states.get("emulator-5554").unwrap();
+        assert!(st.boot_state_known);
+        assert!(st.boot_observed_booting);
+        assert!(!st.boot_completed);
+    }
+
+    // Tick 3: transient shell failure afterwards must preserve the monotonic latches.
+    guest.results.lock().unwrap().insert(
+        "emulator-5554".to_string(),
+        GuestStats::shell_failed("Pixel 8".to_string(), true, false),
+    );
+    monitor.tick(Instant::now()).await;
+    {
+        let st = monitor.device_states.get("emulator-5554").unwrap();
+        assert!(st.boot_state_known);
+        assert!(st.boot_observed_booting);
+        assert!(!st.boot_completed);
+    }
+
+    // Tick 4: boot completes.
+    guest
+        .results
+        .lock()
+        .unwrap()
+        .insert("emulator-5554".to_string(), scripted_guest_stats("Pixel 8", false));
+    monitor.tick(Instant::now()).await;
+    {
+        let st = monitor.device_states.get("emulator-5554").unwrap();
+        assert!(st.boot_state_known);
+        assert!(st.boot_observed_booting);
+        assert!(st.boot_completed);
+    }
+}
+
+#[tokio::test]
+async fn test_finish_refreshes_netsim_summary_snapshot_even_at_zero_iterations() {
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    let args = Args {
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host, guest, args, "Specs".to_string());
+    // Finish directly without any ticks (iterations == 0), e.g. immediate SIGINT.
+    monitor.summary.exit_reason = cli::ExitReason::Interrupted;
+    let outcome = monitor.finish(Ok(())).await;
+    assert_eq!(outcome.summary.iterations, 0);
+    assert_eq!(outcome.summary.exit_reason, cli::ExitReason::Interrupted);
+    let snap = outcome
+        .summary
+        .netsim_summary
+        .as_ref()
+        .expect("finish() must populate netsim_summary even when iterations == 0");
+    assert!(snap.daemons.is_empty());
+    assert!(snap.emulators.is_empty());
+}
+
+#[tokio::test]
+async fn test_online_guest_timeout_ticks_all_three_paths_and_offline_exclusion() {
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+
+    let args = Args {
+        no_summary: true,
+        headless: true,
+        no_netsim_log: true,
+        auto_save_interval: 0,
+        ..Args::default()
+    };
+    let mut monitor = Monitor::new(host.clone(), guest.clone(), args, "Specs".to_string());
+    // Seed state for Path 1: online device with last_guest_res == None and a pending guest task.
+    monitor.devices.insert("emulator-5554".to_string(), "device".to_string());
+    monitor.device_states.insert("emulator-5554".to_string(), DeviceState::default());
+    monitor.stats = HostStats {
+        emulators: vec![EmulatorProcess {
+            avd_name: Some("Pixel_8".to_string()),
+            ..scripted_emulator(101, 5554)
+        }],
+        ..initial_host_stats()
+    };
+    let pending = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        scripted_guest_stats("Pixel 8", false)
+    });
+    monitor.active_guest_tasks.insert("emulator-5554".to_string(), pending);
+    let mut ts = HashMap::new();
+    monitor.process_guest_results(&mut ts);
+    assert_eq!(monitor.summary.guest_timeout_ticks.get("Pixel_8_emulator-5554"), Some(&1));
+
+    // Path 2: online device with stale result (!guest_res_fresh) and pending guest task.
+    {
+        let st = monitor.device_states.get_mut("emulator-5554").unwrap();
+        st.last_guest_res = Some(scripted_guest_stats("Pixel 8", false));
+        st.guest_res_fresh = false;
+    }
+    monitor.process_guest_results(&mut ts);
+    assert_eq!(monitor.summary.guest_timeout_ticks.get("Pixel_8_emulator-5554"), Some(&2));
+    if let Some(handle) = monitor.active_guest_tasks.remove("emulator-5554") {
+        handle.abort();
+    }
+
+    // Path 3: online device with fresh result where shell_failed == true.
+    {
+        let st = monitor.device_states.get_mut("emulator-5554").unwrap();
+        st.last_guest_res = Some(GuestStats::shell_failed("Pixel 8".to_string(), true, false));
+        st.guest_res_fresh = true;
+    }
+    monitor.process_guest_results(&mut ts);
+    assert_eq!(monitor.summary.guest_timeout_ticks.get("Pixel_8_emulator-5554"), Some(&3));
+
+    // Negative check: offline device with shell_failed or stale result must NOT increment counter.
+    monitor.devices.insert("emulator-5554".to_string(), "offline".to_string());
+    {
+        let st = monitor.device_states.get_mut("emulator-5554").unwrap();
+        st.guest_res_fresh = false;
+    }
+    monitor.process_guest_results(&mut ts);
+    assert_eq!(
+        monitor.summary.guest_timeout_ticks.get("Pixel_8_emulator-5554"),
+        Some(&3),
+        "offline device must never increment guest_timeout_ticks"
+    );
+}
+
+#[test]
+fn test_partial_bare_key_migration_isolates_timeouts_and_cleans_evicted_bare_keys() {
+    // Case 1: Partial migration preserves prior bare-serial session timeouts & metadata.
+    let mut summary = summary::SessionSummary::new();
+    summary.iterations = 2;
+    summary.time_series.push(HashMap::from([("emu_ram_emulator-5554".to_string(), 30.0)]));
+    summary.time_series.push(HashMap::from([("emu_ram_emulator-5554".to_string(), 55.0)]));
+    summary.extra_series.push(HashMap::from([("qemu_threads_emulator-5554".to_string(), 10.0)]));
+    summary.extra_series.push(HashMap::from([("qemu_threads_emulator-5554".to_string(), 20.0)]));
+    summary
+        .device_names
+        .insert("emulator-5554".to_string(), "emulator-5554 | OldPhone".to_string());
+    summary.guest_timeout_ticks.insert("emulator-5554".to_string(), 3);
+    summary.device_metadata.insert(
+        "emulator-5554".to_string(),
+        summary::DeviceSummaryMeta {
+            serial: "emulator-5554".to_string(),
+            model: Some("OldPhone".to_string()),
+            pid: Some(111),
+            ..Default::default()
+        },
+    );
+
+    // Prior session owned tick 0 (2 timeouts); new session owns tick 1 (+1 timeout = total 3).
+    summary.migrate_keys_from("emulator-5554", "NewAvd_emulator-5554", 1, 0, 2);
+    assert_eq!(summary.guest_timeout_ticks.get("emulator-5554"), Some(&2));
+    assert_eq!(summary.guest_timeout_ticks.get("NewAvd_emulator-5554"), Some(&1));
+    assert_eq!(
+        summary.extra_series[0].get("qemu_threads_emulator-5554"),
+        Some(&10.0),
+        "tick 0 extra_series must stay on prior bare key"
+    );
+    assert_eq!(
+        summary.extra_series[1].get("qemu_threads_NewAvd_emulator-5554"),
+        Some(&20.0),
+        "tick 1 extra_series must migrate to AVD key"
+    );
+    assert_eq!(
+        summary.device_metadata.get("emulator-5554").and_then(|m| m.model.as_deref()),
+        Some("OldPhone"),
+        "prior bare key must keep its own device_metadata"
+    );
+    assert_eq!(summary.device_metadata.get("emulator-5554").and_then(|m| m.pid), Some(111));
+    assert!(
+        !summary.device_metadata.contains_key("NewAvd_emulator-5554"),
+        "partial migrate_keys_from must not clone prior session metadata into new AVD key"
+    );
+
+    // Case 1b: note_or_migrate_bare_key isolates replaced session's device_metadata when the
+    // new session ticks bare before discovering its AVD name.
+    let mut bare_owners = HashMap::new();
+    let old_procs = BTreeMap::from([(111u32, 1000u64)]);
+    let new_procs = BTreeMap::from([(222u32, 2000u64)]);
+    let mut port_reuse = summary::SessionSummary::new();
+    port_reuse.iterations = 1;
+    port_reuse.time_series.push(HashMap::from([("emu_ram_emulator-5554".to_string(), 40.0)]));
+    port_reuse.extra_series.push(HashMap::from([("qemu_cs_opt_emulator-5554".to_string(), 50.0)]));
+    note_or_migrate_bare_key(
+        &mut port_reuse,
+        &mut bare_owners,
+        "emulator-5554",
+        "emulator-5554",
+        &old_procs,
+        false,
+    );
+    port_reuse.device_names.insert("emulator-5554".to_string(), "emulator-5554 | Old".to_string());
+    port_reuse.device_metadata.insert(
+        "emulator-5554".to_string(),
+        summary::DeviceSummaryMeta {
+            serial: "emulator-5554".to_string(),
+            model: Some("OldPhone".to_string()),
+            pid: Some(111),
+            ..Default::default()
+        },
+    );
+    // Replacement PID ticks bare first: old metadata is cleared after capturing baseline.
+    note_or_migrate_bare_key(
+        &mut port_reuse,
+        &mut bare_owners,
+        "emulator-5554",
+        "emulator-5554",
+        &new_procs,
+        false,
+    );
+    assert!(
+        !port_reuse.device_metadata.contains_key("emulator-5554"),
+        "replaced bare owner must clear prior session metadata from active slot"
+    );
+    port_reuse.iterations = 2;
+    port_reuse.time_series.push(HashMap::from([("emu_ram_emulator-5554".to_string(), 55.0)]));
+    port_reuse.extra_series.push(HashMap::from([("qemu_cs_opt_emulator-5554".to_string(), 90.0)]));
+    port_reuse.device_metadata.insert(
+        "emulator-5554".to_string(),
+        summary::DeviceSummaryMeta {
+            serial: "emulator-5554".to_string(),
+            model: Some("NewPhone".to_string()),
+            pid: Some(222),
+            ..Default::default()
+        },
+    );
+    note_or_migrate_bare_key(
+        &mut port_reuse,
+        &mut bare_owners,
+        "emulator-5554",
+        "NewAvd_emulator-5554",
+        &new_procs,
+        false,
+    );
+    assert_eq!(port_reuse.device_metadata["emulator-5554"].model.as_deref(), Some("OldPhone"));
+    assert_eq!(port_reuse.device_metadata["emulator-5554"].pid, Some(111));
+    assert_eq!(
+        port_reuse.device_metadata["NewAvd_emulator-5554"].model.as_deref(),
+        Some("NewPhone")
+    );
+    assert_eq!(port_reuse.device_metadata["NewAvd_emulator-5554"].pid, Some(222));
+    assert_eq!(port_reuse.extra_series[0].get("qemu_cs_opt_emulator-5554"), Some(&50.0));
+    assert_eq!(port_reuse.extra_series[1].get("qemu_cs_opt_NewAvd_emulator-5554"), Some(&90.0));
+
+    // Case 2: When prior bare entries have been evicted from the ring buffer, migrating removes
+    // orphaned guest_timeout_ticks and device_metadata from the bare key completely.
+    let mut evicted = summary::SessionSummary::new();
+    evicted.iterations = 5;
+    evicted.time_series.push(HashMap::from([("emu_ram_emulator-5554".to_string(), 60.0)]));
+    evicted.device_names.insert("emulator-5554".to_string(), "emulator-5554".to_string());
+    evicted.guest_timeout_ticks.insert("emulator-5554".to_string(), 5);
+    evicted.device_metadata.insert(
+        "emulator-5554".to_string(),
+        summary::DeviceSummaryMeta { serial: "emulator-5554".to_string(), ..Default::default() },
+    );
+    evicted.migrate_keys_from("emulator-5554", "FreshAvd_emulator-5554", 0, 0, 4);
+    assert!(
+        !evicted.guest_timeout_ticks.contains_key("emulator-5554"),
+        "evicted bare key must not retain orphaned guest_timeout_ticks"
+    );
+    assert!(
+        !evicted.device_metadata.contains_key("emulator-5554"),
+        "evicted bare key must not retain orphaned device_metadata"
+    );
+    assert_eq!(evicted.guest_timeout_ticks.get("FreshAvd_emulator-5554"), Some(&1));
+}
+
+#[tokio::test]
+async fn test_replacement_pid_resets_device_summary_meta_boot_latches() {
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+    guest.devices.lock().unwrap().insert("emulator-5554".to_string(), "device".to_string());
+    guest
+        .results
+        .lock()
+        .unwrap()
+        .insert("emulator-5554".to_string(), scripted_guest_stats("Pixel 8", false));
+
+    let mut monitor = scripted_monitor(&host, &guest);
+    monitor.tick(Instant::now()).await;
+    let m1 = &monitor.summary.device_metadata["Pixel_8_emulator-5554"];
+    assert!(m1.boot_completed);
+
+    // Same AVD restarts with a new PID (202) and is cold-booting (is_booting = true).
+    *host.emulators.lock().unwrap() = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(202, 5554)
+    }];
+    guest
+        .results
+        .lock()
+        .unwrap()
+        .insert("emulator-5554".to_string(), scripted_guest_stats("Pixel 8", true));
+    monitor.tick(Instant::now()).await;
+    let m2 = &monitor.summary.device_metadata["Pixel_8_emulator-5554"];
+    assert_eq!(m2.pid, Some(202));
+    assert!(m2.boot_state_known);
+    assert!(m2.boot_observed_booting);
+    assert!(!m2.boot_completed, "restarted cold-booting PID must reset prior boot_completed");
+    assert!(m2.boot_duration_secs.is_none());
+}
+
+#[tokio::test]
+async fn test_guest_timeout_ticks_requires_pending_task_or_fresh_shell_failure() {
+    let serial = "emulator-5554";
+    let key = "Pixel_8_emulator-5554";
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    let mut monitor = scripted_monitor(&host, &guest);
+    monitor.devices.insert(serial.to_string(), "device".to_string());
+    monitor.stats.emulators = vec![EmulatorProcess {
+        avd_name: Some("Pixel_8".to_string()),
+        ..scripted_emulator(101, 5554)
+    }];
+    monitor.device_states.insert(serial.to_string(), DeviceState::default());
+
+    // Case 1: Online device with no guest result yet and NO spawned guest task (e.g., upstream
+    // poll_devices/collect_host_sample ate the tick deadline) must not increment guest_timeout_ticks.
+    let mut ts = HashMap::new();
+    monitor.process_guest_results(&mut ts);
+    assert_eq!(monitor.summary.guest_timeout_ticks.get(key).copied().unwrap_or(0), 0);
+
+    // Case 2: Prior tick had shell_failed = true, but this tick has fresh = false and NO pending
+    // guest task -> stale shell_failed must not double-count.
+    let mut failed_res = scripted_guest_stats("Pixel 8", false);
+    failed_res.shell_failed = true;
+    {
+        let state = monitor.device_states.get_mut(serial).unwrap();
+        state.last_guest_res = Some(failed_res);
+        state.guest_res_fresh = false;
+    }
+    let mut ts2 = HashMap::new();
+    monitor.process_guest_results(&mut ts2);
+    assert_eq!(monitor.summary.guest_timeout_ticks.get(key).copied().unwrap_or(0), 0);
+
+    // Case 3: Pending guest task still running past deadline increments guest_timeout_ticks by 1.
+    let pending = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        scripted_guest_stats("Pixel 8", false)
+    });
+    monitor.active_guest_tasks.insert(serial.to_string(), pending);
+    let mut ts3 = HashMap::new();
+    monitor.process_guest_results(&mut ts3);
+    if let Some(handle) = monitor.active_guest_tasks.remove(serial) {
+        handle.abort();
+    }
+    assert_eq!(monitor.summary.guest_timeout_ticks.get(key).copied().unwrap_or(0), 1);
+
+    // Case 4: Fresh result with shell_failed = true (no pending task) increments to 2.
+    monitor.device_states.get_mut(serial).unwrap().guest_res_fresh = true;
+    let mut ts4 = HashMap::new();
+    monitor.process_guest_results(&mut ts4);
+    assert_eq!(monitor.summary.guest_timeout_ticks.get(key).copied().unwrap_or(0), 2);
+}
+
+#[tokio::test]
+async fn test_extra_series_and_record_tick_producer_branches() {
+    use provider::HostProvider as _;
+    let mut kb_stats = MockHostProvider.get_host_stats(1.0);
+    kb_stats.ram_total_gb = 32.0;
+    kb_stats.ram_used_gb = 12.5;
+    kb_stats.gpu_memory_mb = Some(2048.0);
+    kb_stats.paging_in = 512.0;
+    kb_stats.paging_out = 256.0;
+    kb_stats.paging_str = "In: 512.0 KB/s, Out: 256.0 KB/s".to_string();
+
+    let mut extra_kb = HashMap::new();
+    insert_host_extra_metrics(&mut extra_kb, &kb_stats, true);
+    assert_eq!(extra_kb["host_ram_used_gb"], 12.5);
+    assert_eq!(extra_kb["host_gpu_mem_gb"], 2.0);
+    assert_eq!(extra_kb["host_swap_in_mbs"], 0.5);
+    assert_eq!(extra_kb["host_swap_out_mbs"], 0.25);
+    assert!(extra_kb["host_page_faults"].is_nan());
+
+    let mut pages_stats = MockHostProvider.get_host_stats(1.0);
+    pages_stats.ram_total_gb = 0.0;
+    pages_stats.paging_in = 120.0;
+    pages_stats.paging_out = 30.0;
+    pages_stats.paging_str = "150.0 pages/s".to_string();
+    let mut extra_pages = HashMap::new();
+    insert_host_extra_metrics(&mut extra_pages, &pages_stats, true);
+    assert!(extra_pages["host_ram_used_gb"].is_nan());
+    assert!(extra_pages["host_gpu_mem_gb"].is_nan());
+    assert!(extra_pages["host_swap_in_mbs"].is_nan());
+    assert!(extra_pages["host_swap_out_mbs"].is_nan());
+    assert_eq!(extra_pages["host_page_faults"], 150.0);
+
+    let mut extra_stale = HashMap::new();
+    insert_host_extra_metrics(&mut extra_stale, &kb_stats, false);
+    assert!(extra_stale.values().all(|v| v.is_nan()));
+
+    let mut ts = HashMap::new();
+    let mut extra_qemu = HashMap::new();
+    let mut emu_with_gpu = scripted_emulator(101, 5554);
+    emu_with_gpu.threads = 24;
+    emu_with_gpu.context_switches = 450;
+    emu_with_gpu.gpu_load = Some(17.5);
+    record_qemu_metrics(&mut ts, &mut extra_qemu, "Pix_emulator-5554", &emu_with_gpu, true);
+    assert_eq!(extra_qemu["qemu_threads_Pix_emulator-5554"], 24.0);
+    assert_eq!(extra_qemu["qemu_cs_opt_Pix_emulator-5554"], 450.0);
+    assert_eq!(extra_qemu["qemu_gpu_opt_Pix_emulator-5554"], 17.5);
+
+    let mut emu_unsupported = scripted_emulator(102, 5556);
+    emu_unsupported.threads = 0;
+    emu_unsupported.context_switches = 0;
+    emu_unsupported.gpu_load = None;
+    record_qemu_metrics(&mut ts, &mut extra_qemu, "Win_emulator-5556", &emu_unsupported, true);
+    assert!(extra_qemu["qemu_threads_Win_emulator-5556"].is_nan());
+    assert!(extra_qemu["qemu_cs_opt_Win_emulator-5556"].is_nan());
+    assert!(extra_qemu["qemu_gpu_opt_Win_emulator-5556"].is_nan());
+
+    let host = ScriptedHostProvider::default();
+    let guest = ScriptedGuestProvider::default();
+    let mut monitor = scripted_monitor(&host, &guest);
+    monitor.stats = kb_stats;
+    monitor.host_sample_fresh = true;
+    monitor.record_tick(HashMap::new(), HashMap::new());
+    assert_eq!(monitor.summary.host_ram_total_gb, 32.0);
+    assert_eq!(monitor.summary.host_timeout_ticks, 0);
+
+    monitor.host_sample_fresh = false;
+    monitor.record_tick(HashMap::new(), HashMap::new());
+    assert_eq!(monitor.summary.host_timeout_ticks, 1);
+    assert!(monitor.summary.extra_series[1]["host_ram_used_gb"].is_nan());
 }

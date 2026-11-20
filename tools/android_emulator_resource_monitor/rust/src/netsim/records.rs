@@ -1,3 +1,4 @@
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -69,6 +70,70 @@ pub(crate) struct NetsimDashboardSnapshot {
     pub(crate) daemon_rows: Vec<(String, String)>,
     pub(crate) daemon_status_row: Option<String>,
     pub(crate) emulator_rows: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DaemonStatus {
+    Running,
+    Orphaned,
+    Exited,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct DaemonSummaryRecord {
+    pub(crate) pid: u32,
+    pub(crate) spawner: String,
+    pub(crate) version: Option<String>,
+    pub(crate) grpc_port: Option<u16>,
+    pub(crate) ready_s: Option<f64>,
+    pub(crate) status: DaemonStatus,
+    pub(crate) exit_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ChipAttachSummary {
+    pub(crate) kind: String,
+    pub(crate) attach_s: f64,
+    pub(crate) approximate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct EmulatorNetsimSummaryRecord {
+    pub(crate) key: String,
+    pub(crate) serial: String,
+    pub(crate) device_label: String,
+    pub(crate) ambiguous: bool,
+    pub(crate) state: String,
+    pub(crate) ready_s: Option<f64>,
+    pub(crate) connect_s: Option<f64>,
+    pub(crate) chips: Vec<ChipAttachSummary>,
+    pub(crate) unknown_chip_count: usize,
+    pub(crate) wifi_associated_s: Option<f64>,
+    pub(crate) disconnect_count: u32,
+    pub(crate) connected_time_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PcapFileSummary {
+    pub(crate) path: String,
+    pub(crate) bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub(crate) struct PcapSummaryRecord {
+    pub(crate) enabled: bool,
+    pub(crate) files: Vec<PcapFileSummary>,
+    pub(crate) notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub(crate) struct NetsimSummarySnapshot {
+    pub(crate) daemons: Vec<DaemonSummaryRecord>,
+    pub(crate) restart_count: u32,
+    pub(crate) stale_inis: Vec<String>,
+    pub(crate) emulators: Vec<EmulatorNetsimSummaryRecord>,
+    pub(crate) pcap: PcapSummaryRecord,
 }
 
 #[derive(Debug, Clone)]

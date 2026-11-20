@@ -93,6 +93,10 @@ pub(crate) struct DeviceState {
     pub(crate) boot_completed: bool,
     pub(crate) boot_finished_time: Option<Instant>,
     pub(crate) is_booting: Option<bool>,
+    /// Monotonically latched once `boot_state_known` is observed while online; reset on PID change.
+    pub(crate) boot_state_known: bool,
+    /// Monotonically latched once `is_booting == true` is observed while online; reset on PID change.
+    pub(crate) boot_observed_booting: bool,
     pub(crate) last_seen_time: Option<Instant>,
     pub(crate) last_guest_res: Option<GuestStats>,
     /// Whether `last_guest_res` came from a query that finished during the current tick.
@@ -157,6 +161,8 @@ impl DeviceState {
         self.boot_completed = false;
         self.boot_finished_time = None;
         self.is_booting = None;
+        self.boot_state_known = false;
+        self.boot_observed_booting = false;
         self.first_seen_time = None;
         self.last_boot_log_time = None;
         self.host_process_exited = false;
@@ -278,6 +284,7 @@ const GUEST_METRIC_PREFIXES: [&str; 6] =
 /// emulator gets the full column set in the CSV.
 fn record_qemu_metrics(
     ts_entry: &mut HashMap<String, f32>,
+    extra_entry: &mut HashMap<String, f32>,
     storage_key: &str,
     emu: &crate::host::EmulatorProcess,
     fresh: bool,
@@ -291,6 +298,22 @@ fn record_qemu_metrics(
     ] {
         ts_entry.insert(format!("{prefix}_{storage_key}"), fresh_or_nan(val));
     }
+    extra_entry.insert(
+        format!("qemu_threads_{storage_key}"),
+        if fresh && emu.threads > 0 { emu.threads as f32 } else { f32::NAN },
+    );
+    extra_entry.insert(
+        format!("qemu_cs_opt_{storage_key}"),
+        if fresh && (emu.threads > 0 || emu.context_switches > 0) {
+            emu.context_switches as f32
+        } else {
+            f32::NAN
+        },
+    );
+    extra_entry.insert(
+        format!("qemu_gpu_opt_{storage_key}"),
+        if fresh { emu.gpu_load.unwrap_or(f32::NAN) } else { f32::NAN },
+    );
     record_missing_guest_metrics(ts_entry, storage_key);
 }
 
@@ -301,32 +324,41 @@ fn record_missing_guest_metrics(ts_entry: &mut HashMap<String, f32>, storage_key
     }
 }
 
+/// Summary slice offsets and prior metadata captured when a bare serial starts recording.
+#[derive(Debug, Clone, Default)]
+struct BareKeySnapshot {
+    ts_len: usize,
+    iters: u64,
+    boot_log_len: usize,
+    guest_timeouts: u64,
+    device_name: Option<String>,
+    device_meta: Option<summary::DeviceSummaryMeta>,
+}
+
+impl BareKeySnapshot {
+    fn capture(summary: &summary::SessionSummary, serial: &str) -> Self {
+        Self {
+            ts_len: summary.time_series.len(),
+            iters: summary.iterations,
+            boot_log_len: summary.boot_logs.get(serial).map_or(0, Vec::len),
+            guest_timeouts: summary.guest_timeout_ticks.get(serial).copied().unwrap_or(0),
+            device_name: summary.device_names.get(serial).cloned(),
+            device_meta: summary.device_metadata.get(serial).cloned(),
+        }
+    }
+}
+
 /// Identity and slice offsets of the emulator session that recorded metrics under a bare serial.
 #[derive(Debug, Clone, Default)]
 struct BareKeyOwner {
     group_procs: BTreeMap<u32, u64>,
     offline_without_host: bool,
-    start_ts_idx: usize,
-    start_iters: u64,
-    start_boot_log_idx: usize,
-    prior_device_name: Option<String>,
+    baseline: BareKeySnapshot,
 }
 
 impl BareKeyOwner {
-    fn new(
-        ts_len: usize,
-        iters: u64,
-        boot_log_len: usize,
-        prior_device_name: Option<String>,
-    ) -> Self {
-        Self {
-            group_procs: BTreeMap::new(),
-            offline_without_host: false,
-            start_ts_idx: ts_len,
-            start_iters: iters,
-            start_boot_log_idx: boot_log_len,
-            prior_device_name,
-        }
+    fn new(baseline: BareKeySnapshot) -> Self {
+        Self { group_procs: BTreeMap::new(), offline_without_host: false, baseline }
     }
 
     fn matches(&self, curr_procs: &BTreeMap<u32, u64>) -> bool {
@@ -348,21 +380,18 @@ impl BareKeyOwner {
 
     fn effective_start_ts_idx(&self, curr_ts_len: usize, curr_iters: u64) -> usize {
         let added =
-            usize::try_from(curr_iters.saturating_sub(self.start_iters)).unwrap_or(usize::MAX);
-        let expected_len = self.start_ts_idx.saturating_add(added);
+            usize::try_from(curr_iters.saturating_sub(self.baseline.iters)).unwrap_or(usize::MAX);
+        let expected_len = self.baseline.ts_len.saturating_add(added);
         let drained = expected_len.saturating_sub(curr_ts_len);
-        self.start_ts_idx.saturating_sub(drained)
+        self.baseline.ts_len.saturating_sub(drained)
     }
 
     fn record(
         &mut self,
         curr_procs: &BTreeMap<u32, u64>,
         offline_without_host: bool,
-        ts_len: usize,
-        iters: u64,
-        boot_log_len: usize,
-        curr_device_name: Option<String>,
-    ) {
+        capture_baseline: impl FnOnce() -> BareKeySnapshot,
+    ) -> bool {
         let replaced = !curr_procs.is_empty()
             && (self.offline_without_host
                 || (!self.group_procs.is_empty()
@@ -370,16 +399,14 @@ impl BareKeyOwner {
         if replaced {
             self.group_procs.clear();
             self.offline_without_host = false;
-            self.start_ts_idx = ts_len;
-            self.start_iters = iters;
-            self.start_boot_log_idx = boot_log_len;
-            self.prior_device_name = curr_device_name;
+            self.baseline = capture_baseline();
         } else if curr_procs.is_empty() && offline_without_host && self.group_procs.is_empty() {
             self.offline_without_host = true;
         } else if !curr_procs.is_empty() || !offline_without_host {
             self.offline_without_host = false;
         }
         merge_group_procs(&mut self.group_procs, curr_procs);
+        replaced
     }
 }
 
@@ -409,23 +436,45 @@ fn note_or_migrate_bare_key(
     offline_without_host: bool,
 ) {
     if storage_key == serial {
-        let ts_len = summary.time_series.len();
-        let iters = summary.iterations;
-        let boot_log_len = summary.boot_logs.get(serial).map_or(0, Vec::len);
-        let curr_name = summary.device_names.get(serial).cloned();
-        bare_key_serials
-            .entry(serial.to_string())
-            .or_insert_with(|| BareKeyOwner::new(ts_len, iters, boot_log_len, curr_name.clone()))
-            .record(curr_procs, offline_without_host, ts_len, iters, boot_log_len, curr_name);
+        let mut newly_captured_meta = false;
+        let owner = bare_key_serials.entry(serial.to_string()).or_insert_with(|| {
+            let baseline = BareKeySnapshot::capture(summary, serial);
+            newly_captured_meta = baseline.device_meta.is_some();
+            BareKeyOwner::new(baseline)
+        });
+        if newly_captured_meta {
+            summary.device_metadata.remove(serial);
+        }
+        let replaced = owner
+            .record(curr_procs, offline_without_host, || BareKeySnapshot::capture(summary, serial));
+        if replaced {
+            summary.device_metadata.remove(serial);
+        }
     } else if let Some(owner) = bare_key_serials.remove(serial) {
         if owner.matches(curr_procs) {
             let start_ts_idx =
                 owner.effective_start_ts_idx(summary.time_series.len(), summary.iterations);
-            summary.migrate_keys_from(serial, storage_key, start_ts_idx, owner.start_boot_log_idx);
-            if summary.device_names.contains_key(serial) {
-                if let Some(prev_name) = owner.prior_device_name {
+            let has_remaining = summary.migrate_keys_from(
+                serial,
+                storage_key,
+                start_ts_idx,
+                owner.baseline.boot_log_len,
+                owner.baseline.guest_timeouts,
+            );
+            if has_remaining {
+                if let Some(new_bare_meta) = summary.device_metadata.remove(serial) {
+                    summary.device_metadata.entry(storage_key.to_string()).or_insert(new_bare_meta);
+                }
+                if let Some(prev_name) = owner.baseline.device_name {
                     summary.device_names.insert(serial.to_string(), prev_name);
                 }
+                if let Some(prev_meta) = owner.baseline.device_meta {
+                    summary.device_metadata.insert(serial.to_string(), prev_meta);
+                }
+            }
+        } else if !summary.device_metadata.contains_key(serial) {
+            if let Some(prev_meta) = owner.baseline.device_meta {
+                summary.device_metadata.insert(serial.to_string(), prev_meta);
             }
         }
     }
@@ -615,6 +664,69 @@ fn insert_host_ts_metrics(
     }
 }
 
+fn update_device_summary_meta(
+    summary: &mut summary::SessionSummary,
+    storage_key: &str,
+    serial: &str,
+    effective_avd: Option<&str>,
+    host_display_name: Option<&str>,
+    model: &str,
+    state: &DeviceState,
+) {
+    let meta = summary.device_metadata.entry(storage_key.to_string()).or_default();
+    meta.serial = serial.to_string();
+    if let Some(avd) = effective_avd {
+        meta.avd_name = Some(avd.to_string());
+    }
+    if let Some(dn) = host_display_name {
+        meta.avd_display_name = Some(dn.to_string());
+    }
+    if !model.is_empty() && !model.contains("Unknown") {
+        meta.model = Some(model.to_string());
+    }
+    if let Some(pid) = state.last_known_pid {
+        meta.pid = Some(pid);
+    }
+    meta.boot_state_known = state.boot_state_known;
+    meta.boot_observed_booting = state.boot_observed_booting;
+    meta.boot_completed = state.boot_completed;
+    meta.boot_duration_secs = match (state.first_seen_time, state.boot_finished_time) {
+        (Some(start), Some(end)) => Some(end.saturating_duration_since(start).as_secs_f64()),
+        _ => None,
+    };
+}
+
+fn insert_host_extra_metrics(
+    extra_entry: &mut HashMap<String, f32>,
+    stats: &crate::host::HostStats,
+    fresh: bool,
+) {
+    let ram_used =
+        if fresh && stats.ram_total_gb > 0.0 { stats.ram_used_gb as f32 } else { f32::NAN };
+    let gpu_mem_gb = if fresh {
+        stats.gpu_memory_mb.map(|mb| mb / 1024.0).unwrap_or(f32::NAN)
+    } else {
+        f32::NAN
+    };
+    let (swap_in_mbs, swap_out_mbs, page_faults) =
+        if fresh && stats.paging_in.is_finite() && stats.paging_out.is_finite() {
+            if stats.paging_str.contains("pages/s") {
+                (f32::NAN, f32::NAN, (stats.paging_in + stats.paging_out) as f32)
+            } else if stats.paging_str.contains("KB/s") {
+                ((stats.paging_in / 1024.0) as f32, (stats.paging_out / 1024.0) as f32, f32::NAN)
+            } else {
+                (f32::NAN, f32::NAN, f32::NAN)
+            }
+        } else {
+            (f32::NAN, f32::NAN, f32::NAN)
+        };
+    extra_entry.insert("host_ram_used_gb".to_string(), ram_used);
+    extra_entry.insert("host_gpu_mem_gb".to_string(), gpu_mem_gb);
+    extra_entry.insert("host_swap_in_mbs".to_string(), swap_in_mbs);
+    extra_entry.insert("host_swap_out_mbs".to_string(), swap_out_mbs);
+    extra_entry.insert("host_page_faults".to_string(), page_faults);
+}
+
 struct Monitor<H, G> {
     host_prov: Arc<Mutex<H>>,
     guest_prov: Arc<G>,
@@ -652,9 +764,7 @@ struct Monitor<H, G> {
 }
 
 pub(crate) struct RunOutcome {
-    #[cfg(test)]
     pub(crate) summary: summary::SessionSummary,
-    pub(crate) exit_reason: cli::ExitReason,
     pub(crate) target_device_seen: bool,
     pub(crate) save_outcome: summary::SaveOutcome,
 }
@@ -1177,7 +1287,10 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         for serial in &connected_serials {
             let avd_name_str = self.avd_name_for_serial(serial);
             let host_avd = (avd_name_str != *serial).then_some(avd_name_str.as_str());
+            let (_, host_display_name) = self.stats.emulator_identity(serial);
+            let host_display_name = host_display_name.map(ToOwned::to_owned);
             let status = self.devices.get(serial).map(String::as_str).unwrap_or("offline");
+            let guest_task_pending = self.active_guest_tasks.contains_key(serial);
 
             let Some(state) = self.device_states.get_mut(serial) else {
                 continue;
@@ -1199,6 +1312,18 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                     &known_model,
                     &mut self.bare_key_serials,
                 );
+                if status == "device" && guest_task_pending {
+                    *self.summary.guest_timeout_ticks.entry(storage_key.clone()).or_insert(0) += 1;
+                }
+                update_device_summary_meta(
+                    &mut self.summary,
+                    &storage_key,
+                    serial,
+                    effective_avd.as_deref(),
+                    host_display_name.as_deref(),
+                    &known_model,
+                    state,
+                );
                 record_missing_guest_metrics(ts_entry, &storage_key);
                 let should_track = state.should_track_boot(
                     state.is_booting.unwrap_or(false),
@@ -1219,6 +1344,12 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 state.current_storage_key.is_some() && state.is_booting.unwrap_or(false);
             if fresh {
                 let boot_observed = status == "device" && result.boot_state_known;
+                if boot_observed {
+                    state.boot_state_known = true;
+                    if result.is_booting {
+                        state.boot_observed_booting = true;
+                    }
+                }
                 let is_booting = if state.boot_completed && !boot_observed {
                     false
                 } else if boot_observed {
@@ -1246,6 +1377,11 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 &model,
                 &mut self.bare_key_serials,
             );
+            if status == "device"
+                && ((!fresh && guest_task_pending) || (fresh && result.shell_failed))
+            {
+                *self.summary.guest_timeout_ticks.entry(storage_key.clone()).or_insert(0) += 1;
+            }
             let should_track = if fresh {
                 record_guest_ts_metrics(ts_entry, &storage_key, &result);
                 record_boot_log_if_due(
@@ -1260,6 +1396,15 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 record_missing_guest_metrics(ts_entry, &storage_key);
                 state.should_track_boot(state.is_booting.unwrap_or(false), status, Instant::now())
             };
+            update_device_summary_meta(
+                &mut self.summary,
+                &storage_key,
+                serial,
+                effective_avd.as_deref(),
+                host_display_name.as_deref(),
+                &model,
+                state,
+            );
             let mut ui_stats =
                 GuestUiStats::from_guest_stats(&result, should_track).with_avd_name(effective_avd);
             if !fresh {
@@ -1276,6 +1421,7 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         &mut self,
         elapsed_total: f64,
         ts_entry: &mut HashMap<String, f32>,
+        extra_entry: &mut HashMap<String, f32>,
     ) -> CollectedSummaryEmulators {
         let mut all_netsim = Vec::new();
         let mut matched_keys = HashSet::new();
@@ -1350,7 +1496,17 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 }
                 (Some(_), None) => {}
             }
-            record_qemu_metrics(ts_entry, &storage_key, emu, self.host_sample_fresh);
+            let (_, host_display_name) = self.stats.emulator_identity(&serial);
+            let meta = self.summary.device_metadata.entry(storage_key.clone()).or_default();
+            meta.serial = serial.clone();
+            if let Some(avd) = resolved_avd {
+                meta.avd_name = Some(avd.to_string());
+            }
+            if let Some(dn) = host_display_name {
+                meta.avd_display_name = Some(dn.to_string());
+            }
+            meta.pid = Some(emu.pid);
+            record_qemu_metrics(ts_entry, extra_entry, &storage_key, emu, self.host_sample_fresh);
         }
         CollectedSummaryEmulators { all_netsim, matched_keys }
     }
@@ -1359,11 +1515,12 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         &mut self,
         elapsed_total: f64,
         ts_entry: &mut HashMap<String, f32>,
+        extra_entry: &mut HashMap<String, f32>,
     ) -> (netsim::NetsimDashboardSnapshot, bool) {
         let CollectedSummaryEmulators {
             all_netsim: all_netsim_emulators,
             matched_keys: matched_storage_keys,
-        } = self.collect_summary_emulators(elapsed_total, ts_entry);
+        } = self.collect_summary_emulators(elapsed_total, ts_entry, extra_entry);
         let now_wall = netsim::now_wall_secs();
         let now_mono = Instant::now().saturating_duration_since(self.loop_start_time).as_secs_f64();
         let ns_tracker_clone = self.netsim_tracker.clone();
@@ -1372,7 +1529,8 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         // Keep NetsimTracker::update strictly host-wide so bystander emulators never cause
         // active netsimd daemons to be misclassified as orphaned.
         let ns_devices = self.raw_devices.clone();
-        let (mut ns_str_fields, ns_summary_lines, ns_snap, has_connecting) =
+        let ns_device_filter = self.device_filter.clone();
+        let (mut ns_str_fields, ns_summary_snap, ns_summary_lines, ns_snap, has_connecting) =
             tokio::task::spawn_blocking(move || {
                 let mut tracker = ns_tracker_clone.lock().unwrap_or_else(|e| e.into_inner());
                 tracker.update(
@@ -1383,15 +1541,19 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                     now_wall,
                     now_mono,
                 );
+                let summary_snap =
+                    tracker.build_summary_snapshot(now_mono, ns_device_filter.as_ref());
+                let summary_lines = tracker.format_summary_sections_for_snapshot(&summary_snap);
                 (
                     tracker.get_csv_fields(),
-                    tracker.format_summary_sections(now_mono),
+                    Some(summary_snap),
+                    summary_lines,
                     tracker.get_dashboard_snapshot(now_wall),
                     tracker.has_any_connecting(),
                 )
             })
             .await
-            .unwrap_or_else(|_| (BTreeMap::new(), Vec::new(), Default::default(), false));
+            .unwrap_or_else(|_| (BTreeMap::new(), None, Vec::new(), Default::default(), false));
         if self.device_filter.is_some() {
             ns_str_fields.retain(|k, _| {
                 k.strip_prefix("netsim_state_").is_none_or(|key| {
@@ -1401,6 +1563,7 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             });
         }
         push_capped(&mut self.summary.time_series_str, ns_str_fields, MAX_TIME_SERIES_LEN);
+        self.summary.netsim_summary = ns_summary_snap;
         self.summary.netsim_summary_lines = ns_summary_lines;
         (ns_snap, has_connecting)
     }
@@ -1434,15 +1597,26 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         }
     }
 
-    fn record_tick(&mut self, mut ts_entry: HashMap<String, f32>) {
+    fn record_tick(
+        &mut self,
+        mut ts_entry: HashMap<String, f32>,
+        mut extra_entry: HashMap<String, f32>,
+    ) {
         self.summary.iterations += 1;
         if self.host_sample_fresh {
             self.summary.host_cpu_max = self.summary.host_cpu_max.max(self.stats.cpu_usage);
             self.summary.host_ram_max = self.summary.host_ram_max.max(self.stats.ram_percent);
+            if self.stats.ram_total_gb > 0.0 {
+                self.summary.host_ram_total_gb = self.stats.ram_total_gb;
+            }
+        } else {
+            self.summary.host_timeout_ticks += 1;
         }
 
         insert_host_ts_metrics(&mut ts_entry, &self.stats, self.host_sample_fresh);
+        insert_host_extra_metrics(&mut extra_entry, &self.stats, self.host_sample_fresh);
         push_capped(&mut self.summary.time_series, ts_entry, MAX_TIME_SERIES_LEN);
+        push_capped(&mut self.summary.extra_series, extra_entry, MAX_TIME_SERIES_LEN);
         self.maybe_auto_save();
     }
 
@@ -1499,11 +1673,13 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         self.collect_guest_samples(deadline).await;
 
         let mut ts_entry = HashMap::new();
+        let mut extra_entry = HashMap::new();
         ts_entry.insert("time".to_string(), elapsed_total as f32);
 
         let guest_results = self.process_guest_results(&mut ts_entry);
-        let (ns_snap, has_connecting) = self.record_netsim(elapsed_total, &mut ts_entry).await;
-        self.record_tick(ts_entry);
+        let (ns_snap, has_connecting) =
+            self.record_netsim(elapsed_total, &mut ts_entry, &mut extra_entry).await;
+        self.record_tick(ts_entry, extra_entry);
         self.render(&guest_results, &ns_snap);
         has_connecting
     }
@@ -1583,15 +1759,20 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             );
         }
 
+        self.summary.exit_reason = self.exit_reason;
         let end_mono = Instant::now().saturating_duration_since(self.loop_start_time).as_secs_f64();
         let ns_tracker_clone = self.netsim_tracker.clone();
-        if let Ok(lines) = tokio::task::spawn_blocking(move || {
+        let ns_device_filter = self.device_filter.clone();
+        if let Ok((snapshot, lines)) = tokio::task::spawn_blocking(move || {
             let mut tracker = ns_tracker_clone.lock().unwrap_or_else(|e| e.into_inner());
             tracker.cleanup();
-            tracker.format_summary_sections(end_mono)
+            let snapshot = tracker.build_summary_snapshot(end_mono, ns_device_filter.as_ref());
+            let lines = tracker.format_summary_sections_for_snapshot(&snapshot);
+            (snapshot, lines)
         })
         .await
         {
+            self.summary.netsim_summary = Some(snapshot);
             self.summary.netsim_summary_lines = lines;
         }
 
@@ -1620,9 +1801,7 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             std::panic::resume_unwind(panic);
         }
         RunOutcome {
-            #[cfg(test)]
             summary: self.summary,
-            exit_reason: self.exit_reason,
             target_device_seen: self.target_device_seen,
             save_outcome,
         }
@@ -1798,7 +1977,7 @@ pub async fn run_cli() -> ExitCode {
     let outcome = run_with_config(host_prov, guest_prov, args, hardware_specs, config).await;
 
     let bounded_complete = matches!(
-        outcome.exit_reason,
+        outcome.summary.exit_reason,
         cli::ExitReason::OnceCompleted | cli::ExitReason::DurationElapsed
     );
     if bounded_complete {

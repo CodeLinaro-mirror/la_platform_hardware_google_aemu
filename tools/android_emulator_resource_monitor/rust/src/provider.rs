@@ -15,6 +15,8 @@ pub(crate) struct GuestStats {
     pub(crate) swap: Option<String>,
     pub(crate) err_count: u32,
     pub(crate) data_pct: Option<f32>,
+    /// True only when an online `"device"` `adb shell` query timed out or failed.
+    pub(crate) shell_failed: bool,
 }
 
 impl GuestStats {
@@ -36,6 +38,7 @@ impl GuestStats {
             swap: None,
             err_count: 0,
             data_pct: None,
+            shell_failed: false,
         }
     }
 
@@ -52,6 +55,7 @@ impl GuestStats {
             swap: None,
             err_count: 0,
             data_pct: None,
+            shell_failed: true,
         }
     }
 }
