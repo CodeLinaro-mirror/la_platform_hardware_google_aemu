@@ -29,6 +29,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 from typing import Any, TextIO
 
 from core.process import ProcessRunner, SubprocessRunner
@@ -37,6 +39,11 @@ PRIVATE_DIR_MODE = 0o777 if sys.platform == "win32" else 0o700
 PRIVATE_FILE_MODE = 0o600
 RUN_LOCK_SUFFIX = ".run.lock"
 LEASE_SUFFIX = ".lease.json"
+_DEFAULT_LOCK_TIMEOUT_SEC = 10.0
+_LOCK_INITIAL_BACKOFF_SEC = 0.001
+_LOCK_MAX_BACKOFF_SEC = 0.02
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.Lock] = {}
 
 # Windows process query constants (Win32 API).
 _WIN_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -394,6 +401,59 @@ def flock_fd(fd: int, *, acquire: bool = True, shared: bool = False) -> bool:
         raise
 
 
+def _get_thread_lock(lock_path: Path) -> threading.Lock:
+    """Returns a process-local lock serializing threads on `lock_path`."""
+    key = str(lock_path.resolve())
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def exclusive_file_lock(
+    lock_path: Path,
+    *,
+    timeout_sec: float = _DEFAULT_LOCK_TIMEOUT_SEC,
+) -> Iterator[None]:
+    """Acquires a cross-platform exclusive thread + OS file lock.
+
+    Never unlinks `lock_path` on release so concurrent waiters always lock the
+    same inode.
+    """
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+    with _get_thread_lock(lock_path):
+        fd = open_lock_fd(lock_path, create=True)
+        try:
+            with contextlib.suppress(OSError):
+                chmod_private(lock_path)
+            deadline = time.monotonic() + max(0.0, timeout_sec)
+            backoff = _LOCK_INITIAL_BACKOFF_SEC
+            acquired = flock_fd(fd, acquire=True, shared=False)
+            while not acquired and time.monotonic() < deadline:
+                time.sleep(backoff)
+                backoff = min(backoff * 2.0, _LOCK_MAX_BACKOFF_SEC)
+                acquired = flock_fd(fd, acquire=True, shared=False)
+            if not acquired:
+                raise TimeoutError(
+                    f"Timed out after {timeout_sec:g}s waiting for exclusive "
+                    f"file lock '{lock_path}' (held by another process). Wait "
+                    "for concurrent 'emu-dev-cli' operations to finish or "
+                    f"check for a hung process holding '{lock_path}'.")
+            try:
+                with contextlib.suppress(OSError):
+                    if os.fstat(fd).st_size == 0:
+                        os.write(fd, b"\x00")
+                yield
+            finally:
+                flock_fd(fd, acquire=False)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
 __all__ = [
     "LEASE_SUFFIX",
     "PRIVATE_DIR_MODE",
@@ -406,6 +466,7 @@ __all__ = [
     "chmod_private",
     "coerce_non_negative_int",
     "companion_path",
+    "exclusive_file_lock",
     "flock_fd",
     "get_process_start_identity",
     "is_pid_alive",

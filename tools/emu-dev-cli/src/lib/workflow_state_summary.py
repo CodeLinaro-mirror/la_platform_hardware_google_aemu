@@ -51,10 +51,12 @@ except ImportError:
 # multi-megabyte files fail closed instead of exhausting memory.
 MAX_STATE_YAML_BYTES = 1_048_576
 SUMMARY_SUFFIX = ".summary.json"
+STATE_LOCK_SUFFIX = ".state.lock"
 COMPANION_SUFFIXES: tuple[str, ...] = (
     SUMMARY_SUFFIX,
     RUN_LOCK_SUFFIX,
     LEASE_SUFFIX,
+    STATE_LOCK_SUFFIX,
 )
 DISPLAY_ACTIVE_STATES = frozenset(
     {"INIT", "RUNNING", "RETRY", "WAITING_HUMAN", "STUCK"})
@@ -270,6 +272,17 @@ def build_summary_record(
     )
 
 
+def parse_yaml_state_text(raw_text: str) -> dict[str, Any] | None:
+    """Parses raw `STATE-<id>.yaml` text via PyYAML or stdlib fallback."""
+    if _yaml is None:
+        return parse_legacy_yaml_fallback(raw_text)
+    yaml_error = getattr(_yaml, "YAMLError", ValueError)
+    with suppress(yaml_error):
+        parsed = _yaml.safe_load(raw_text)
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
 def load_yaml_state_dict(state_file: str | Path) -> dict[str, Any] | None:
     """Loads `STATE-<id>.yaml` via PyYAML or the stdlib fallback parser.
 
@@ -289,13 +302,7 @@ def load_yaml_state_dict(state_file: str | Path) -> dict[str, Any] | None:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return None
-    if _yaml is None:
-        return parse_legacy_yaml_fallback(text)
-    yaml_error = getattr(_yaml, "YAMLError", ValueError)
-    with suppress(yaml_error):
-        parsed = _yaml.safe_load(text)
-        return parsed if isinstance(parsed, dict) else None
-    return None
+    return parse_yaml_state_text(text)
 
 
 def extract_workflow_summary(
@@ -443,6 +450,7 @@ __all__ = [
     "COMPANION_SUFFIXES",
     "DISPLAY_ACTIVE_STATES",
     "MAX_STATE_YAML_BYTES",
+    "STATE_LOCK_SUFFIX",
     "SUMMARY_SUFFIX",
     "WorkflowSummaryDict",
     "WorkflowSummaryRecord",
@@ -451,5 +459,6 @@ __all__ = [
     "is_safe_state_token",
     "list_workflow_summaries",
     "load_yaml_state_dict",
+    "parse_yaml_state_text",
     "resolve_default_state_base_dir",
 ]

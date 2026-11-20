@@ -35,9 +35,11 @@ from lib.workflow_lease_os import (
     atomic_write_json_0600,
     coerce_non_negative_int,
     companion_path,
+    exclusive_file_lock,
 )
 from lib.workflow_state_summary import (
     COMPANION_SUFFIXES,
+    STATE_LOCK_SUFFIX,
     SUMMARY_SUFFIX,
     WorkflowSummaryRecord,
     build_summary_record,
@@ -267,8 +269,60 @@ def _merge_preserved_session_fields(
     )
 
 
+def _load_state_file_unlocked(path: Path) -> WorkflowState:
+    with open(path, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        data = {}
+    # Backfill conversation_id and immutable created_at_ns from .summary.json
+    # so Turn-2 --state=<id> bash subprocesses (where conversation env vars
+    # are unset) retain session ownership and creation timestamp intact.
+    summary = _read_summary_record(path)
+    if summary is not None:
+        _apply_preserved_fields(
+            data,
+            preserved_created=coerce_non_negative_int(summary.created_at_ns),
+            preserved_conv=summary.conversation_id,
+            immutable_created=False,
+        )
+    return WorkflowState(data)
+
+
+def _save_state_file_unlocked(
+    path: Path,
+    state_data: Union[WorkflowState, Mapping[str, Any]],
+) -> Path:
+    plain_dict = (
+        state_data.to_dict()
+        if isinstance(state_data, WorkflowState)
+        else dict(state_data)
+    )
+    _merge_preserved_session_fields(path, plain_dict)
+    with atomic_write_file_0600(path) as writer:
+        yaml.dump(
+            plain_dict,
+            writer.file,
+            Dumper=StateYamlDumper,
+            sort_keys=False,
+            default_flow_style=False,
+        )
+    if writer.committed_stat is None:
+        raise RuntimeError(f"Atomic write of {path} did not record file stat")
+    committed_stat = writer.committed_stat
+    summary_record = build_summary_record(
+        plain_dict,
+        yaml_mtime_ns=committed_stat.st_mtime_ns,
+        yaml_size_bytes=committed_stat.st_size,
+        fallback_created_at_ns=plain_dict["created_at_ns"],
+    )
+    atomic_write_json_0600(
+        companion_path(path, SUMMARY_SUFFIX), summary_record.to_dict()
+    )
+    return path
+
+
 def load_state_file_atomic(state_file: Union[str, Path]) -> WorkflowState:
-    """Loads a `STATE-<id>.yaml` file under its per-file reentrant lock.
+    """Loads a `STATE-<id>.yaml` file under its per-file thread and OS lock.
 
     When a sibling `.summary.json` sidecar is present, backfills missing or
     non-positive `created_at_ns` and missing `metadata.conversation_id` so
@@ -277,29 +331,17 @@ def load_state_file_atomic(state_file: Union[str, Path]) -> WorkflowState:
     path = Path(state_file)
     lock = get_session_lock(path.resolve())
     with lock:
-        with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-        if not isinstance(data, dict):
-            data = {}
-        # Backfill conversation_id and immutable created_at_ns from .summary.json
-        # so Turn-2 --state=<id> bash subprocesses (where conversation env vars
-        # are unset) retain session ownership and creation timestamp intact.
-        summary = _read_summary_record(path)
-        if summary is not None:
-            _apply_preserved_fields(
-                data,
-                preserved_created=coerce_non_negative_int(summary.created_at_ns),
-                preserved_conv=summary.conversation_id,
-                immutable_created=False,
-            )
-    return WorkflowState(data)
+        if not path.is_file():
+            raise FileNotFoundError(str(path))
+        with exclusive_file_lock(companion_path(path, STATE_LOCK_SUFFIX)):
+            return _load_state_file_unlocked(path)
 
 
 def save_state_file_atomic(
     state_file: Union[str, Path],
     state_data: Union[WorkflowState, Mapping[str, Any]],
 ) -> Path:
-    """Atomically persists YAML and its `.summary.json` sidecar under the session lock.
+    """Atomically persists YAML and `.summary.json` under thread and OS locks.
 
     Preserves write-once `created_at_ns` (existing on-disk timestamp wins over
     incoming values) and sticky non-empty `metadata.conversation_id` (existing
@@ -309,34 +351,9 @@ def save_state_file_atomic(
     path = Path(state_file)
     path.parent.mkdir(parents=True, exist_ok=True, mode=_PRIVATE_DIR_MODE)
     lock = get_session_lock(path.resolve())
-    plain_dict = (
-        state_data.to_dict()
-        if isinstance(state_data, WorkflowState)
-        else dict(state_data)
-    )
     with lock:
-        _merge_preserved_session_fields(path, plain_dict)
-        with atomic_write_file_0600(path) as writer:
-            yaml.dump(
-                plain_dict,
-                writer.file,
-                Dumper=StateYamlDumper,
-                sort_keys=False,
-                default_flow_style=False,
-            )
-        if writer.committed_stat is None:
-            raise RuntimeError(f"Atomic write of {path} did not record file stat")
-        committed_stat = writer.committed_stat
-        summary_record = build_summary_record(
-            plain_dict,
-            yaml_mtime_ns=committed_stat.st_mtime_ns,
-            yaml_size_bytes=committed_stat.st_size,
-            fallback_created_at_ns=plain_dict["created_at_ns"],
-        )
-        atomic_write_json_0600(
-            companion_path(path, SUMMARY_SUFFIX), summary_record.to_dict()
-        )
-    return path
+        with exclusive_file_lock(companion_path(path, STATE_LOCK_SUFFIX)):
+            return _save_state_file_unlocked(path, state_data)
 
 
 class WorkflowStateStore:
@@ -448,14 +465,17 @@ class WorkflowStateStore:
             return None
         lock = get_session_lock(state_file.resolve())
         with lock:
-            try:
-                state = load_state_file_atomic(state_file)
-            except Exception:
-                return None
-            should_save = mutator(state)
-            if should_save is not False:
-                save_state_file_atomic(state_file, state)
-            return state
+            with exclusive_file_lock(
+                companion_path(state_file, STATE_LOCK_SUFFIX)
+            ):
+                try:
+                    state = _load_state_file_unlocked(state_file)
+                except Exception:
+                    return None
+                should_save = mutator(state)
+                if should_save is not False:
+                    _save_state_file_unlocked(state_file, state)
+                return state
 
     @contextlib.contextmanager
     def acquire_active_runner_lease(
@@ -518,26 +538,34 @@ class WorkflowStateStore:
         if state_file is None:
             return False
         lock = get_session_lock(state_file.resolve())
+        state_lock_path = companion_path(state_file, STATE_LOCK_SUFFIX)
         with lock:
-            deleted = False
-            wf_dir = state_file.parent
-            for ext in (".yaml", ".yml"):
-                sf = wf_dir / f"STATE-{session_id}{ext}"
-                if sf.is_file():
-                    try:
-                        sf.unlink(missing_ok=True)
-                        deleted = True
-                    except OSError:
-                        pass
-                spec_f = wf_dir / f"WORKFLOW-{session_id}{ext}"
-                if spec_f.is_file():
-                    try:
-                        spec_f.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-            for sidecar_ext in COMPANION_SUFFIXES:
-                with contextlib.suppress(OSError):
-                    companion_path(state_file, sidecar_ext).unlink(missing_ok=True)
+            with exclusive_file_lock(state_lock_path):
+                deleted = False
+                wf_dir = state_file.parent
+                for ext in (".yaml", ".yml"):
+                    sf = wf_dir / f"STATE-{session_id}{ext}"
+                    if sf.is_file():
+                        try:
+                            sf.unlink(missing_ok=True)
+                            deleted = True
+                        except OSError:
+                            pass
+                    spec_f = wf_dir / f"WORKFLOW-{session_id}{ext}"
+                    if spec_f.is_file():
+                        try:
+                            spec_f.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                for sidecar_ext in COMPANION_SUFFIXES:
+                    if sidecar_ext == STATE_LOCK_SUFFIX:
+                        continue
+                    with contextlib.suppress(OSError):
+                        companion_path(state_file, sidecar_ext).unlink(
+                            missing_ok=True
+                        )
+            with contextlib.suppress(OSError):
+                state_lock_path.unlink(missing_ok=True)
             return deleted
 
     def list_sessions(
