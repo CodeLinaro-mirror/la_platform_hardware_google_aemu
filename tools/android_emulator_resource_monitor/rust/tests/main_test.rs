@@ -1705,8 +1705,9 @@ async fn test_booted_device_offline_and_truncated_batch_preserve_boot_state() {
     assert!(monitor.device_states[serial].boot_completed);
 
     // RealGuestProvider must preserve is_booting=false when a booted device goes offline.
-    let offline_stats =
-        guest::RealGuestProvider.get_guest_stats(serial, "Pixel 6", false, "offline").await;
+    let offline_stats = guest::RealGuestProvider::default()
+        .get_guest_stats(serial, "Pixel 6", false, "offline")
+        .await;
     assert!(!offline_stats.is_booting, "offline stats reset is_booting to true");
 
     // An already-booted device going offline must not flash [RECORDING BOOT STATS].
@@ -2044,18 +2045,25 @@ async fn test_non_finite_interval_time_series_cap_and_sudo_adb_resolution() {
         });
     assert_eq!(sudo_adb.as_deref(), Some("/home/alice/Android/Sdk/platform-tools/adb"));
     assert_eq!(
-        guest::adb_invocation("/home/alice/Android/Sdk/platform-tools/adb", Some("alice")),
+        guest::adb_invocation(
+            std::ffi::OsStr::new("/home/alice/Android/Sdk/platform-tools/adb"),
+            Some("alice"),
+        ),
         (
-            "sudo",
+            std::ffi::OsString::from("sudo"),
             vec![
-                "-n".to_string(),
-                "-u".to_string(),
-                "alice".to_string(),
-                "/home/alice/Android/Sdk/platform-tools/adb".to_string(),
+                std::ffi::OsString::from("-n"),
+                std::ffi::OsString::from("-u"),
+                std::ffi::OsString::from("alice"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/home/alice/Android/Sdk/platform-tools/adb"),
             ]
         )
     );
-    assert_eq!(guest::adb_invocation("/usr/bin/adb", Some("-bad")), ("/usr/bin/adb", vec![]));
+    assert_eq!(
+        guest::adb_invocation(std::ffi::OsStr::new("/usr/bin/adb"), Some("-bad")),
+        (std::ffi::OsString::from("/usr/bin/adb"), vec![])
+    );
 }
 
 #[tokio::test]

@@ -2,6 +2,13 @@ use std::ffi::OsString;
 
 const MAX_PARENT_WALK_DEPTH: usize = 16;
 
+/// Whether `name` is the placeholder AVD label used by `qemu-next` launchers
+/// (`@dummy`, stripped to `"dummy"` by command-line parsing) before discovery
+/// INI metadata supplies the real AVD identity.
+pub(crate) fn is_placeholder_avd(name: &str) -> bool {
+    name.eq_ignore_ascii_case("dummy")
+}
+
 fn extract_device_prop(s: &str, key: &str) -> Option<String> {
     if let Some(pos) = s.find(key) {
         let rest = &s[pos + key.len()..];

@@ -142,12 +142,14 @@ impl RealHostProvider {
                 self.last_pgout = pgout;
                 self.last_paging_at = Some(std::time::Instant::now());
             }
-            // Pre-warm async macOS ioreg and `top` probes before the 200ms baseline
+            // Pre-warm async host telemetry probes before the 200ms baseline
             // sleep so `--once` observes live GPU and process status on the first tick.
             if cfg!(target_os = "macos") {
-                let _ = self.sample_mac_gpu();
+                let _ = self.sample_mac_gpu(false);
                 let emu_pids = self.current_emulator_pids();
                 let _ = self.poll_mac_proc_status(emu_pids, false);
+            } else if cfg!(target_os = "windows") {
+                let _ = self.sample_windows_gpu(false);
             }
             self.last_sample_at = Some(std::time::Instant::now());
             std::thread::sleep(FIRST_RUN_BASELINE_DELAY);
@@ -418,8 +420,8 @@ impl RealHostProvider {
         parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
     }
 
-    fn sample_windows_gpu(&mut self) -> Option<f32> {
-        self.windows_gpu.poll(WIN_GPU_FETCH_INTERVAL, || {
+    fn sample_windows_gpu(&mut self, wait_initial: bool) -> Option<f32> {
+        let reading = self.windows_gpu.poll(WIN_GPU_FETCH_INTERVAL, || {
             crate::netsim::run_with_timeout(
                 "powershell",
                 &[
@@ -432,7 +434,8 @@ impl RealHostProvider {
             )
             .filter(|out| out.status.success())
             .and_then(|out| parse_windows_gpu(&String::from_utf8_lossy(&out.stdout)))
-        })
+        });
+        if wait_initial && reading.is_none() { self.windows_gpu.wait_initial() } else { reading }
     }
 
     fn sample_intel_gpu(&mut self) -> Option<f32> {
@@ -457,18 +460,19 @@ impl RealHostProvider {
 
     /// GPU load in percent and GPU memory in MiB. `ioreg` reports both to any
     /// user; `powermetrics`, which needs root, is the fallback for the load.
-    fn sample_mac_gpu(&mut self) -> (Option<f32>, Option<f32>) {
-        self.mac_gpu
-            .poll(MAC_GPU_FETCH_INTERVAL, || {
-                ioreg_class("IOAccelerator")
-                    .map(|stdout| parse_mac_ioreg_gpu(&stdout))
-                    .filter(|(percent, memory_mb)| percent.is_some() || memory_mb.is_some())
-                    .or_else(|| Some((Some(powermetrics_gpu_percent()?), None)))
-            })
-            .unwrap_or((None, None))
+    fn sample_mac_gpu(&mut self, wait_initial: bool) -> (Option<f32>, Option<f32>) {
+        let reading = self.mac_gpu.poll(MAC_GPU_FETCH_INTERVAL, || {
+            ioreg_class("IOAccelerator")
+                .map(|stdout| parse_mac_ioreg_gpu(&stdout))
+                .filter(|(percent, memory_mb)| percent.is_some() || memory_mb.is_some())
+                .or_else(|| Some((Some(powermetrics_gpu_percent()?), None)))
+        });
+        let reading =
+            if wait_initial && reading.is_none() { self.mac_gpu.wait_initial() } else { reading };
+        reading.unwrap_or((None, None))
     }
 
-    fn sample_gpu(&mut self, has_emulators: bool) -> GpuStats {
+    fn sample_gpu(&mut self, has_emulators: bool, wait_initial: bool) -> GpuStats {
         let (mut percent, mut memory_mb) =
             resolve_nvidia_or_drm_gpu(std::path::Path::new("/sys/class/drm"), || {
                 self.sample_nvidia_gpu()
@@ -480,13 +484,13 @@ impl RealHostProvider {
         };
 
         if percent.is_none() && cfg!(target_os = "windows") {
-            percent = self.sample_windows_gpu();
+            percent = self.sample_windows_gpu(wait_initial);
         }
         if percent.is_none() && cfg!(target_os = "linux") {
             percent = self.sample_intel_gpu();
         }
         if percent.is_none() && cfg!(target_os = "macos") {
-            let (mac_percent, mac_memory_mb) = self.sample_mac_gpu();
+            let (mac_percent, mac_memory_mb) = self.sample_mac_gpu(wait_initial);
             percent = mac_percent;
             memory_mb = memory_mb.or(mac_memory_mb);
         }
@@ -513,12 +517,14 @@ impl RealHostProvider {
         &mut self,
         counters: Option<(u64, u64)>,
         sampled_at: std::time::Instant,
+        sample_interval: Option<f64>,
         elapsed_secs: f64,
         unit: &str,
     ) -> PagingStats {
         let dt = self
             .last_paging_at
             .map(|prev| sampled_at.saturating_duration_since(prev).as_secs_f64())
+            .or(sample_interval)
             .unwrap_or(elapsed_secs);
         let stats = compute_paging_stats(counters, self.last_pgin, self.last_pgout, dt, unit);
         if let Some((pgin, pgout)) = counters {
@@ -529,11 +535,11 @@ impl RealHostProvider {
         stats
     }
 
-    fn sample_paging(&mut self, elapsed_secs: f64) -> PagingStats {
+    fn sample_paging(&mut self, sample_interval: Option<f64>, elapsed_secs: f64) -> PagingStats {
         let counters = Self::read_paging_counters();
         let sampled_at = std::time::Instant::now();
         let unit = if cfg!(target_os = "macos") { "pages/s" } else { "KB/s" };
-        self.record_paging_counters(counters, sampled_at, elapsed_secs, unit)
+        self.record_paging_counters(counters, sampled_at, sample_interval, elapsed_secs, unit)
     }
 }
 
@@ -549,11 +555,11 @@ impl crate::provider::HostProvider for RealHostProvider {
         let proc_samples = self.collect_process_samples(sample_interval);
         let has_emulators =
             proc_samples.iter().any(|s| is_emulator_process(&s.name, s.exe.as_deref(), &s.cmd));
-        let gpu = self.sample_gpu(has_emulators);
+        let gpu = self.sample_gpu(has_emulators, was_first_run);
         let proc_agg = self.sample_processes(&proc_samples, &gpu.by_pid, was_first_run);
         let (disk_read_mbs, disk_write_mbs) = self.sample_disk_rates(sample_interval, elapsed_secs);
         let thermal_temp = sample_thermal_temp();
-        let paging = self.sample_paging(elapsed_secs);
+        let paging = self.sample_paging(sample_interval, elapsed_secs);
         let battery = sample_battery();
 
         HostStats {

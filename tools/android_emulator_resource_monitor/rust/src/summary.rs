@@ -472,15 +472,23 @@ fn parse_adb_version_output(output: Option<std::process::Output>) -> String {
         .unwrap_or_else(|| "N/A".to_string())
 }
 
+fn run_adb_version(adb_bin: &std::ffi::OsStr) -> String {
+    let (exe, mut args) = crate::guest::adb_invocation(adb_bin, crate::guest::active_sudo_user());
+    args.push(std::ffi::OsString::from("version"));
+    parse_adb_version_output(crate::netsim::run_with_timeout_os(&exe, &args, ADB_VERSION_TIMEOUT))
+}
+
 fn cached_adb_version() -> &'static str {
-    static ADB_VERSION: LazyLock<String> = LazyLock::new(|| {
-        parse_adb_version_output(crate::netsim::run_with_timeout(
-            crate::guest::find_adb(),
-            &["version"],
-            ADB_VERSION_TIMEOUT,
-        ))
-    });
+    static ADB_VERSION: LazyLock<String> =
+        LazyLock::new(|| run_adb_version(std::ffi::OsStr::new(crate::guest::find_adb())));
     ADB_VERSION.as_str()
+}
+
+pub(crate) fn resolve_adb_version(adb_bin: Option<&std::path::Path>) -> String {
+    match adb_bin {
+        Some(path) => run_adb_version(path.as_os_str()),
+        None => cached_adb_version().to_string(),
+    }
 }
 
 fn format_host_os_info(
@@ -533,6 +541,7 @@ fn build_header_section(
     end_time: SystemTime,
     hardware_specs: &str,
     cpu_cores: usize,
+    adb_path: Option<&std::path::Path>,
 ) -> Vec<String> {
     let duration = end_time.duration_since(summary.start_time).unwrap_or_default().as_secs_f32();
     let to_local = |st: SystemTime| {
@@ -548,7 +557,7 @@ fn build_header_section(
         System::kernel_version().as_deref(),
     );
 
-    let adb_ver = cached_adb_version();
+    let adb_ver = resolve_adb_version(adb_path);
 
     let is_vm =
         std::fs::read_to_string("/proc/cpuinfo").map(|c| c.contains("hypervisor")).unwrap_or(false)
@@ -740,19 +749,41 @@ pub(crate) fn expand_tilde_with(
     if raw_path.is_empty() {
         return std::path::PathBuf::from(".");
     }
-    if raw_path == "~" {
-        if let Some(h) = home {
-            return h.to_path_buf();
-        }
-    } else if let Some(rest) = raw_path.strip_prefix("~/").or_else(|| raw_path.strip_prefix("~\\"))
-    {
-        if let Some(h) = home {
-            return if rest.is_empty() { h.to_path_buf() } else { h.join(rest) };
-        }
-    }
-    std::path::PathBuf::from(raw_path)
+    crate::cli::expand_tilde_path(std::path::Path::new(raw_path), home)
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SaveOptions<'a> {
+    pub(crate) out_dir: &'a std::path::Path,
+    pub(crate) save_csv: bool,
+    pub(crate) save_txt: bool,
+    pub(crate) print_console: bool,
+    pub(crate) print_status_lines: bool,
+    pub(crate) hardware_specs: &'a str,
+    pub(crate) cpu_cores: usize,
+    pub(crate) is_autosave: bool,
+    pub(crate) adb_path: Option<&'a std::path::Path>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SaveOutcome {
+    pub(crate) txt_path: Option<std::path::PathBuf>,
+    pub(crate) csv_path: Option<std::path::PathBuf>,
+    pub(crate) errors: Vec<String>,
+}
+
+pub(crate) fn save_summary_with_options(
+    summary: &SessionSummary,
+    opts: &SaveOptions<'_>,
+) -> SaveOutcome {
+    let base_dir =
+        crate::cli::resolve_output_dir(Some(opts.out_dir), resolve_home_dir().as_deref());
+    let stamp = (!opts.is_autosave).then(|| Local::now().format("%Y%m%d_%H%M%S").to_string());
+    let kind = stamp.as_deref().map_or(SaveKind::Autosave, |stamp| SaveKind::Final { stamp });
+    save_summary_to_dir_with_options(summary, &base_dir, opts, kind)
+}
+
+#[cfg(test)]
 pub(crate) fn save_summary(
     summary: &SessionSummary,
     out_dir: &str,
@@ -763,9 +794,18 @@ pub(crate) fn save_summary(
     is_autosave: bool,
 ) {
     let base_dir = expand_tilde_with(out_dir, resolve_home_dir().as_deref());
-    let stamp = (!is_autosave).then(|| Local::now().format("%Y%m%d_%H%M%S").to_string());
-    let kind = stamp.as_deref().map_or(SaveKind::Autosave, |stamp| SaveKind::Final { stamp });
-    save_summary_to_dir(summary, &base_dir, save_csv, save_txt, hardware_specs, cpu_cores, kind);
+    let opts = SaveOptions {
+        out_dir: &base_dir,
+        save_csv,
+        save_txt,
+        print_console: !is_autosave,
+        print_status_lines: !is_autosave,
+        hardware_specs,
+        cpu_cores,
+        is_autosave,
+        adb_path: None,
+    };
+    let _ = save_summary_with_options(summary, &opts);
 }
 
 /// Which pair of files a save writes.
@@ -793,6 +833,7 @@ fn format_save_error(kind: &str, path: &std::path::Path, err: &dyn std::fmt::Dis
     format!("Failed to write {kind} '{}': {err}. {SAVE_REMEDIATION_HINT}", path.display())
 }
 
+#[cfg(test)]
 fn save_summary_to_dir(
     summary: &SessionSummary,
     base_dir: &std::path::Path,
@@ -802,27 +843,57 @@ fn save_summary_to_dir(
     cpu_cores: usize,
     kind: SaveKind<'_>,
 ) {
+    let is_autosave = matches!(kind, SaveKind::Autosave);
+    let opts = SaveOptions {
+        out_dir: base_dir,
+        save_csv,
+        save_txt,
+        print_console: !is_autosave,
+        print_status_lines: !is_autosave,
+        hardware_specs,
+        cpu_cores,
+        is_autosave,
+        adb_path: None,
+    };
+    let _ = save_summary_to_dir_with_options(summary, base_dir, &opts, kind);
+}
+
+fn save_summary_to_dir_with_options(
+    summary: &SessionSummary,
+    base_dir: &std::path::Path,
+    opts: &SaveOptions<'_>,
+    kind: SaveKind<'_>,
+) -> SaveOutcome {
+    let mut outcome = SaveOutcome::default();
     if summary.iterations == 0 && summary.time_series.is_empty() {
-        return;
+        return outcome;
     }
 
+    let save_csv = opts.save_csv;
+    let save_txt = opts.save_txt;
     if save_txt || (save_csv && !summary.time_series.is_empty()) {
         let _ = std::fs::create_dir_all(base_dir);
     }
 
     let is_autosave = matches!(kind, SaveKind::Autosave);
-    let mut txt_ok = !save_txt;
-    if save_txt || !is_autosave {
+    let mut txt_written = false;
+    if save_txt || opts.print_console {
         let end_time = SystemTime::now();
         let emulators = deduplicated_emulators(summary);
 
-        let mut lines = build_header_section(summary, end_time, hardware_specs, cpu_cores);
+        let mut lines = build_header_section(
+            summary,
+            end_time,
+            opts.hardware_specs,
+            opts.cpu_cores,
+            opts.adb_path,
+        );
         lines.extend(build_host_section(summary));
         lines.extend(build_netsim_section(summary));
         lines.extend(build_guests_section(summary, &emulators));
         lines.extend(build_charts_section(summary, &emulators));
 
-        if !is_autosave {
+        if opts.print_console && !is_autosave {
             let divider = "=".repeat(SUMMARY_DIVIDER_WIDTH);
             println!("\n{divider}");
             println!("SESSION SUMMARY (Console Output)");
@@ -835,38 +906,45 @@ fn save_summary_to_dir(
             let txt_path = base_dir.join(kind.file_name("txt"));
 
             if let Err(e) = std::fs::write(&txt_path, lines.join("\n")) {
-                eprintln!("{}", format_save_error("summary file", &txt_path, &e));
+                let msg = format_save_error("summary file", &txt_path, &e);
+                eprintln!("{msg}");
+                outcome.errors.push(msg);
             } else {
-                txt_ok = true;
-                if !is_autosave {
+                txt_written = true;
+                if opts.print_status_lines && !is_autosave {
                     println!("Session summary saved to {}", txt_path.display());
                 }
+                outcome.txt_path = Some(txt_path);
             }
         }
     }
 
-    let mut csv_ok = !save_csv || summary.time_series.is_empty();
+    let mut csv_written = false;
     if save_csv && !summary.time_series.is_empty() {
         let csv_path = base_dir.join(kind.file_name("csv"));
         if let Err(e) = export_csv_to_path(summary, &csv_path) {
-            eprintln!("{}", format_save_error("CSV file", &csv_path, &e));
+            let msg = format_save_error("CSV file", &csv_path, &e);
+            eprintln!("{msg}");
+            outcome.errors.push(msg);
         } else {
-            csv_ok = true;
-            if !is_autosave {
+            csv_written = true;
+            if opts.print_status_lines && !is_autosave {
                 println!("CSV exported to {}", csv_path.display());
             }
+            outcome.csv_path = Some(csv_path);
         }
     }
 
     // An autosave file is only superseded by a final file of the same kind that was written.
     if !is_autosave {
-        if txt_ok {
+        if txt_written {
             let _ = std::fs::remove_file(base_dir.join(SaveKind::Autosave.file_name("txt")));
         }
-        if csv_ok {
+        if csv_written {
             let _ = std::fs::remove_file(base_dir.join(SaveKind::Autosave.file_name("csv")));
         }
     }
+    outcome
 }
 
 #[cfg(test)]
