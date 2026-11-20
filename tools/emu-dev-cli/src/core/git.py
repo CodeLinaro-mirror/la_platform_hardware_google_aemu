@@ -24,6 +24,18 @@ import re
 from typing import Any, Optional
 
 from core.errors import SubprocessError
+from core.git_argv import (
+    DEFAULT_PUSH_OPTION_POLICY as DEFAULT_PUSH_OPTION_POLICY, HasPushOptions as
+    HasPushOptions, PROHIBITED_GIT_PLUMBING_SUBCOMMANDS as
+    PROHIBITED_GIT_PLUMBING_SUBCOMMANDS, ParsedGitInvocation as
+    ParsedGitInvocation, ParsedPushRefspec as ParsedPushRefspec,
+    ParsedRepoInvocation as ParsedRepoInvocation, PushOptionDecision as
+    PushOptionDecision, PushOptionPolicy as PushOptionPolicy,
+    SAFE_GIT_CONFIG_KEYS as SAFE_GIT_CONFIG_KEYS, SupportsRemoteMutationPolicy
+    as SupportsRemoteMutationPolicy, parse_git_argv as parse_git_argv,
+    parse_push_refspec as parse_push_refspec, parse_repo_argv as
+    parse_repo_argv, validate_push_options_for_actor as
+    validate_push_options_for_actor)
 from core.process import (
     FakeProcessRunner,
     ProcessResult,
@@ -704,30 +716,15 @@ class FakeGitService(GitService):
         return (0, "", "")
 
     def _handle_push(self, args: Sequence[str]) -> tuple[int, str, str]:
-        options: list[str] = []
-        positional: list[str] = []
-        skip_next = False
-        for i, arg in enumerate(args[1:], start=1):
-            if skip_next:
-                skip_next = False
-                continue
-            if arg == "-o" and i + 1 < len(args):
-                options.append(args[i + 1])
-                skip_next = True
-            elif arg.startswith("-o"):
-                options.append(arg[2:])
-            elif not arg.startswith("-"):
-                positional.append(arg)
-        remote = positional[0] if positional else "origin"
-        refspec = positional[1] if len(positional) > 1 else "HEAD"
-        self.pushed_refs.append((remote, refspec, tuple(options)))
+        parsed = parse_git_argv(args, self.repo_root)
+        remote = parsed.target_remote or "origin"
+        ref = parsed.positional_args[1] if len(
+            parsed.positional_args) > 1 else "HEAD"
+        self.pushed_refs.append((remote, ref, parsed.push_options))
         if self.push_returncode != 0:
-            return (
-                self.push_returncode,
-                "",
-                self.push_stderr or "fatal: remote rejected push\n",
-            )
-        return (0, "", f"To {remote}\n * [new reference] {refspec}\n")
+            return (self.push_returncode, "", self.push_stderr or
+                    "fatal: remote rejected push\n")
+        return (0, "", f"To {remote}\n * [new reference] {ref}\n")
 
     def run_git(
         self,
