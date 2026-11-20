@@ -170,7 +170,7 @@ fn test_retry_conditions() {
 
 #[tokio::test]
 async fn test_get_guest_stats_offline_preserves_is_booting() {
-    let provider = RealGuestProvider;
+    let provider = RealGuestProvider::default();
     let stats = provider.get_guest_stats("emulator-5554", "Android 12", false, "offline").await;
     assert_eq!(stats.model, "Android 12");
     assert!(!stats.is_booting);
@@ -293,10 +293,13 @@ fn test_windows_adb_exe_precedence_and_top_id_word_boundary() {
 async fn test_adb_command_redirects_stdin_to_devnull() {
     // `cat` with no arguments blocks indefinitely if stdin is inherited from a live TTY/pipe,
     // and exits immediately with empty stdout when stdin is redirected to /dev/null.
-    let out = tokio::time::timeout(Duration::from_millis(500), adb_command("cat").output())
-        .await
-        .expect("adb_command must not block reading inherited stdin")
-        .expect("cat should execute");
+    let out = tokio::time::timeout(
+        Duration::from_millis(500),
+        adb_command(std::ffi::OsStr::new("cat")).output(),
+    )
+    .await
+    .expect("adb_command must not block reading inherited stdin")
+    .expect("cat should execute");
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
 }
@@ -544,4 +547,32 @@ fn test_effective_uid_and_sudo_user_distinguish_euid_from_ruid_and_nondumpable()
         assert_eq!(Some(euid), effective_uid());
         assert_eq!(Some(euid), query_process_self_euid());
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_is_executable_file_and_with_adb_path_non_ascii_utf8() {
+    use crate::provider::GuestProvider;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let non_exec = tmp.path().join("adb_noexec");
+    std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!is_executable_file(&non_exec));
+
+    let utf8_dir = tmp.path().join("täst_中文_🚀");
+    std::fs::create_dir_all(&utf8_dir).unwrap();
+    let exec_adb = utf8_dir.join("adb");
+    std::fs::write(
+        &exec_adb,
+        "#!/bin/sh\nprintf 'List of devices attached\\nemulator-5554\\tdevice\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&exec_adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(is_executable_file(&exec_adb));
+
+    let provider = RealGuestProvider::with_adb_path(Some(exec_adb));
+    let devices = provider.get_devices().await;
+    assert_eq!(devices.get("emulator-5554").map(String::as_str), Some("device"));
 }

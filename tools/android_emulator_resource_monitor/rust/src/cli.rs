@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 
@@ -55,5 +55,34 @@ impl Default for Args {
             netsim_pcap_max_mb: 500,
             no_netsim_log: false,
         }
+    }
+}
+
+pub(crate) fn expand_tilde_path(raw: &Path, home: Option<&Path>) -> PathBuf {
+    let Some(raw_str) = raw.to_str() else {
+        return raw.to_path_buf();
+    };
+    if raw_str == "~" {
+        if let Some(h) = home {
+            return h.to_path_buf();
+        }
+    } else if let Some(rest) = raw_str.strip_prefix("~/").or_else(|| raw_str.strip_prefix("~\\")) {
+        if let Some(h) = home {
+            let rest = rest.trim_start_matches(['/', '\\']);
+            return if rest.is_empty() { h.to_path_buf() } else { h.join(rest) };
+        }
+    }
+    raw.to_path_buf()
+}
+
+pub(crate) fn resolve_output_dir(raw: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    match raw {
+        Some(path)
+            if !path.as_os_str().is_empty()
+                && path.to_str().is_none_or(|s| !s.trim().is_empty()) =>
+        {
+            expand_tilde_path(path, home)
+        }
+        _ => PathBuf::from("."),
     }
 }

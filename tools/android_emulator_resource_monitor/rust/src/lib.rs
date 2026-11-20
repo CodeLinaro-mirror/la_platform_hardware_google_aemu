@@ -1234,15 +1234,18 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         if self.args.auto_save_interval > 0
             && self.last_auto_save.elapsed().as_secs() >= (self.args.auto_save_interval as u64 * 60)
         {
-            crate::summary::save_summary(
-                &self.summary,
-                &self.args.out_dir.to_string_lossy(),
-                self.args.csv,
-                !self.args.no_summary,
-                &self.hardware_specs,
-                self.cpu_cores,
-                true,
-            );
+            let opts = summary::SaveOptions {
+                out_dir: &self.args.out_dir,
+                save_csv: self.args.csv,
+                save_txt: !self.args.no_summary,
+                print_console: false,
+                print_status_lines: false,
+                hardware_specs: &self.hardware_specs,
+                cpu_cores: self.cpu_cores,
+                is_autosave: true,
+                adb_path: None,
+            };
+            let _ = crate::summary::save_summary_with_options(&self.summary, &opts);
             self.last_auto_save = Instant::now();
         }
     }
@@ -1387,19 +1390,41 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             self.summary.netsim_summary_lines = lines;
         }
 
-        summary::save_summary(
-            &self.summary,
-            &self.args.out_dir.to_string_lossy(),
-            self.args.csv,
-            !self.args.no_summary,
-            &self.hardware_specs,
-            self.cpu_cores,
-            false,
-        );
+        let opts = summary::SaveOptions {
+            out_dir: &self.args.out_dir,
+            save_csv: self.args.csv,
+            save_txt: !self.args.no_summary,
+            print_console: true,
+            print_status_lines: true,
+            hardware_specs: &self.hardware_specs,
+            cpu_cores: self.cpu_cores,
+            is_autosave: false,
+            adb_path: None,
+        };
+        let _ = summary::save_summary_with_options(&self.summary, &opts);
         if let Err(panic) = loop_outcome {
             std::panic::resume_unwind(panic);
         }
         self.summary
+    }
+}
+
+#[cfg(windows)]
+async fn wait_for_windows_shutdown_signal() {
+    match tokio::signal::windows::ctrl_break() {
+        Ok(mut ctrl_break) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                opt = ctrl_break.recv() => {
+                    if opt.is_none() {
+                        let _ = tokio::signal::ctrl_c().await;
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     }
 }
 
@@ -1417,7 +1442,11 @@ async fn wait_for_shutdown_signal() {
             let _ = tokio::signal::ctrl_c().await;
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        wait_for_windows_shutdown_signal().await;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
     }
@@ -1513,7 +1542,7 @@ pub async fn run_cli() {
 
     let host_prov = host::RealHostProvider::default();
 
-    let guest_prov = guest::RealGuestProvider;
+    let guest_prov = guest::RealGuestProvider::with_adb_path(None);
 
     let hardware_specs = host::get_static_hardware_info();
     run(host_prov, guest_prov, args, hardware_specs).await;

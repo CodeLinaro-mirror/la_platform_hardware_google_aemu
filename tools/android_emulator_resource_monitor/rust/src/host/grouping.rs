@@ -359,6 +359,16 @@ pub(super) fn read_proc_status(_pid: u32) -> (u64, u32) {
     (0, 0)
 }
 
+fn is_authoritative_avd(name: Option<&str>) -> bool {
+    name.is_some_and(|s| !s.is_empty() && !super::is_placeholder_avd(s))
+}
+
+fn normalized_ini_avd_name(ini: &std::collections::HashMap<String, String>) -> Option<String> {
+    ini.get("avd.name")
+        .filter(|s| !s.is_empty() && !super::is_placeholder_avd(s))
+        .map(|s| s.replace(' ', "_"))
+}
+
 struct ResolvedEmuSample<'a> {
     sample: &'a ProcSample,
     parent: Option<u32>,
@@ -381,17 +391,35 @@ impl ResolvedEmuSample<'_> {
         if self.port.is_none() && other_port.is_some() {
             self.port = other_port;
         }
-        if self.avd_name.is_none() || (self.explicit_avd.is_none() && other_avd_explicit) {
+        let self_has_auth = is_authoritative_avd(self.avd_name.as_deref());
+        let self_has_auth_explicit = is_authoritative_avd(self.explicit_avd.as_deref());
+        let other_is_auth = is_authoritative_avd(other_avd.map(String::as_str));
+        if self.avd_name.is_none()
+            || (!self_has_auth && other_is_auth)
+            || (!self_has_auth_explicit && other_avd_explicit && other_is_auth)
+        {
             if let Some(avd) = other_avd {
                 self.avd_name = Some(avd.clone());
                 if other_avd_explicit {
                     self.explicit_avd = Some(avd.clone());
+                } else if !self_has_auth_explicit {
+                    self.explicit_avd = None;
                 }
             }
         }
         if other_no_netsim {
             self.no_netsim = true;
         }
+    }
+}
+
+fn prefer_authoritative_avd(primary: Option<String>, fallback: Option<String>) -> Option<String> {
+    if is_authoritative_avd(primary.as_deref()) {
+        primary
+    } else if is_authoritative_avd(fallback.as_deref()) {
+        fallback
+    } else {
+        primary.or(fallback)
     }
 }
 
@@ -430,11 +458,14 @@ fn resolve_emu_sample<'a>(
     let cache_key = (sample.pid, sample.start_time);
     let (cmd_port, cmd_explicit_avd, fallback_avd, no_netsim) = parse_cmdline_details(&sample.cmd);
     let (port, explicit_avd, avd_name) = if let Some(cached) = port_cache.get(&cache_key) {
-        let exp = cached.explicit_avd.clone().or(cmd_explicit_avd);
-        let avd = exp.clone().or_else(|| cached.avd_name.clone()).or(fallback_avd);
+        let exp = prefer_authoritative_avd(cached.explicit_avd.clone(), cmd_explicit_avd);
+        let avd = prefer_authoritative_avd(
+            prefer_authoritative_avd(exp.clone(), cached.avd_name.clone()),
+            fallback_avd,
+        );
         (cached.port.or(cmd_port), exp, avd)
     } else {
-        let avd = cmd_explicit_avd.clone().or(fallback_avd);
+        let avd = prefer_authoritative_avd(cmd_explicit_avd.clone(), fallback_avd);
         (cmd_port, cmd_explicit_avd, avd)
     };
     let parent = sample.parent.or_else(|| (lookups.parent_of)(sample.pid));
@@ -455,7 +486,7 @@ fn propagate_emu_hierarchy(emu_samples: &mut [ResolvedEmuSample<'_>]) {
                     EmuIdentity {
                         port: e.port,
                         avd_name: e.avd_name.clone(),
-                        avd_explicit: e.explicit_avd.is_some(),
+                        avd_explicit: is_authoritative_avd(e.explicit_avd.as_deref()),
                         no_netsim: e.no_netsim,
                     },
                 )
@@ -484,7 +515,7 @@ fn propagate_emu_hierarchy(emu_samples: &mut [ResolvedEmuSample<'_>]) {
                     EmuIdentity {
                         port: e.port,
                         avd_name: e.avd_name.clone(),
-                        avd_explicit: e.explicit_avd.is_some(),
+                        avd_explicit: is_authoritative_avd(e.explicit_avd.as_deref()),
                         no_netsim: e.no_netsim,
                     },
                 ))
@@ -576,16 +607,12 @@ impl PortGroup {
             self.primary_rank = rank;
             self.emu.pid = emu.pid;
             self.primary_uid = sample_uid.or(self.primary_uid);
-            if emu.avd_name.is_some() {
-                self.emu.avd_name = emu.avd_name;
-            }
+            self.emu.avd_name = prefer_authoritative_avd(emu.avd_name, self.emu.avd_name.take());
         } else {
             if self.primary_uid.is_none() {
                 self.primary_uid = sample_uid;
             }
-            if self.emu.avd_name.is_none() && emu.avd_name.is_some() {
-                self.emu.avd_name = emu.avd_name;
-            }
+            self.emu.avd_name = prefer_authoritative_avd(self.emu.avd_name.take(), emu.avd_name);
         }
         self.emu.cpu_usage += emu.cpu_usage;
         self.emu.ram_mb += emu.ram_mb;
@@ -629,14 +656,16 @@ fn group_emu_samples(
                 first_probe_at: now,
                 unmapped_probes: 0,
             });
-            if entry.avd_name.is_none()
-                || (entry.explicit_avd.is_none() && resolved.explicit_avd.is_some())
+            if !is_authoritative_avd(entry.explicit_avd.as_deref())
+                && is_authoritative_avd(resolved.explicit_avd.as_deref())
             {
                 entry.avd_name = resolved.avd_name.clone();
+            } else {
+                entry.avd_name =
+                    prefer_authoritative_avd(entry.avd_name.take(), resolved.avd_name.clone());
             }
-            if entry.explicit_avd.is_none() {
-                entry.explicit_avd = resolved.explicit_avd.clone();
-            }
+            entry.explicit_avd =
+                prefer_authoritative_avd(entry.explicit_avd.take(), resolved.explicit_avd.clone());
             entry.unmapped_probes = entry.unmapped_probes.saturating_add(1);
         }
         let (threads, context_switches) = (lookups.proc_status)(sample.pid);
@@ -670,9 +699,7 @@ fn group_emu_samples(
                         PortGroup::new(emu, rank, sample.uid, resolved.no_netsim, endpoint),
                     ),
                 };
-            if group.avd_id.is_none() {
-                group.avd_id = resolved.explicit_avd;
-            }
+            group.avd_id = prefer_authoritative_avd(group.avd_id.take(), resolved.explicit_avd);
         } else {
             unmapped_emus.push(emu);
         }
@@ -698,17 +725,20 @@ fn finalize_port_group(
         let expected_uid = expected_discovery_uid(group.primary_uid, lookups.self_uid);
         crate::netsim::discover_emulator_pid_ini(emu.pid, &env, expected_uid)
     });
-    let avd_id = pid_ini
-        .get("avd.id")
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .or_else(|| group.avd_id.filter(|s| !s.is_empty()))
-        .or_else(|| emu.avd_name.clone().filter(|s| !s.is_empty()));
+    let ini_avd_id = pid_ini.get("avd.id").filter(|s| !s.is_empty()).cloned();
+    let group_avd_id = group.avd_id.filter(|s| !s.is_empty());
+    let emu_avd_name = emu.avd_name.clone().filter(|s| !s.is_empty());
+    let avd_id = prefer_authoritative_avd(
+        prefer_authoritative_avd(prefer_authoritative_avd(ini_avd_id, group_avd_id), emu_avd_name),
+        normalized_ini_avd_name(&pid_ini),
+    );
     emu.avd_name = avd_id.clone();
     // Only avd.name: consumers fall back to avd_id themselves and must
     // be able to tell the two apart.
-    let display_name =
-        pid_ini.get("avd.name").filter(|s| !s.is_empty()).map(|s| s.replace('_', " "));
+    let display_name = pid_ini
+        .get("avd.name")
+        .filter(|s| !s.is_empty() && !super::is_placeholder_avd(s))
+        .map(|s| s.replace('_', " "));
     // The emulator's gRPC plugin writes the endpoint as `netsim.endpoint`.
     let grpc_endpoint = group
         .netsim_endpoint
@@ -767,10 +797,15 @@ pub(crate) fn aggregate_processes(
             let env = (lookups.environ_of)(item.sample.pid);
             let expected_uid = expected_discovery_uid(item.sample.uid, lookups.self_uid);
             let ini = crate::netsim::discover_emulator_pid_ini(item.sample.pid, &env, expected_uid);
-            if let Some(id) = ini.get("avd.id").filter(|s| !s.is_empty()) {
-                if item.explicit_avd.is_none() {
+            if let Some(id) = ini
+                .get("avd.id")
+                .filter(|s| !s.is_empty() && !super::is_placeholder_avd(s))
+                .cloned()
+                .or_else(|| normalized_ini_avd_name(&ini))
+            {
+                if !is_authoritative_avd(item.explicit_avd.as_deref()) {
                     item.explicit_avd = Some(id.clone());
-                    item.avd_name = Some(id.clone());
+                    item.avd_name = Some(id);
                     found_ini_identity = true;
                 }
             }
