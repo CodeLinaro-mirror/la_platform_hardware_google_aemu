@@ -218,5 +218,165 @@ class HarnessSidecarInstallTest(unittest.TestCase):
             self.assertEqual(Path(module.web_security.__file__), installed_copy.resolve())
 
 
+class HarnessSidecarWorkflowSessionTest(unittest.TestCase):
+    """Covers sidecar `src/` bootstrap rollback and workflow view-model projection."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="harness_sidecar_wf_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+
+    def _load_isolated_sidecar(self, name: str) -> ModuleType:
+        import sys
+
+        before = dict(sys.modules)
+
+        def _restore_sys_modules() -> None:
+            for mod_name in set(sys.modules) - set(before):
+                sys.modules.pop(mod_name, None)
+            sys.modules.update(before)
+
+        self.addCleanup(_restore_sys_modules)
+        spec = importlib.util.spec_from_file_location(name, SIDECAR_SERVER)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_sidecar_bootstrap_is_idempotent_zero_sys_path_and_skips_nonexistent_yaml(
+        self,
+    ) -> None:
+        import subprocess
+        import sys
+        import textwrap
+
+        repo_root = Path(__file__).resolve().parents[1]
+        code = textwrap.dedent(
+            f"""\
+            import importlib.util, json, sys
+            from pathlib import Path
+
+            sys_path_before = list(sys.path)
+            for idx in range(2):
+                mod_name = f"sidecar_probe_{{idx}}"
+                spec = importlib.util.spec_from_file_location(mod_name, {str(SIDECAR_SERVER)!r})
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = mod
+                spec.loader.exec_module(mod)
+            sys_path_after = list(sys.path)
+
+            src_dir = Path({str(repo_root / "src")!r})
+            print(json.dumps({{
+                "sys_path_unchanged": sys_path_before == sys_path_after,
+                "has_core": "core" in sys.modules,
+                "has_clients": "clients" in sys.modules,
+                "has_lib": "lib" in sys.modules,
+                "has_exec_lease": "lib.workflow_execution_lease" in sys.modules,
+                "has_src_yaml": (src_dir / "yaml").exists(),
+            }}))
+            """
+        )
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        payload = json.loads(proc.stdout.strip())
+        self.assertTrue(payload["sys_path_unchanged"])
+        self.assertTrue(payload["has_core"])
+        self.assertTrue(payload["has_clients"])
+        self.assertTrue(payload["has_lib"])
+        self.assertFalse(payload["has_exec_lease"])
+        self.assertFalse(payload["has_src_yaml"])
+
+    def test_sidecar_bootstrap_rolls_back_packages_and_child_submodules_on_failure(
+        self,
+    ) -> None:
+        import sys
+
+        mod = self._load_isolated_sidecar("sidecar_rollback_test")
+
+        fake_src = self.temp_dir / "fake_src"
+        (fake_src / "pkg_a").mkdir(parents=True)
+        (fake_src / "pkg_a" / "__init__.py").write_text("OK = 1\n", encoding="utf-8")
+        (fake_src / "pkg_b").mkdir(parents=True)
+        (fake_src / "pkg_b" / "child.py").write_text("VAL = 2\n", encoding="utf-8")
+        (fake_src / "pkg_b" / "__init__.py").write_text(
+            "from . import child\nraise RuntimeError('boom during pkg_b')\n",
+            encoding="utf-8",
+        )
+
+        with mock.patch.object(mod, "_SRC_BOOTSTRAP_PACKAGES", ("pkg_a", "pkg_b")):
+            with self.assertRaisesRegex(RuntimeError, "boom during pkg_b"):
+                mod._bootstrap_src_packages(fake_src)
+        self.assertNotIn("pkg_a", sys.modules)
+        self.assertNotIn("pkg_b", sys.modules)
+        self.assertNotIn("pkg_b.child", sys.modules)
+
+    def test_sidecar_list_workflow_sessions_projects_view_model_and_skips_corrupt_utf8(
+        self,
+    ) -> None:
+        from workflows.core.state_store import WorkflowState, WorkflowStateStore
+
+        store = WorkflowStateStore(self.temp_dir)
+        store.save_session_state(
+            "ui1",
+            WorkflowState(
+                state="WAITING_HUMAN",
+                step=0,
+                retries=2,
+                metadata={"conversation_id": "conv-ui"},
+            ),
+            workflow_name="demo-wf",
+        )
+        corrupt = self.temp_dir / "demo-wf" / "STATE-corrupt.yaml"
+        corrupt.write_bytes(b"\xff\xfe\x00corrupt")
+
+        mod = self._load_isolated_sidecar("sidecar_ui_fields")
+
+        with mock.patch.dict(
+            os.environ,
+            {"EMU_DEV_CLI_WORKFLOW_STATE_DIR": str(self.temp_dir)},
+            clear=False,
+        ):
+            sessions = mod.list_workflow_sessions(conversation_id="conv-ui")
+        self.assertEqual(len(sessions), 1)
+        expected_keys = {
+            "workflow_name",
+            "state_id",
+            "state",
+            "step",
+            "retries",
+            "stuck_reason",
+            "conversation_id",
+            "matches_conversation",
+            "updated_at",
+            "is_runner_active",
+            "runner_lease_status",
+            "is_display_active",
+            "is_auto_resumable",
+        }
+        self.assertEqual(set(sessions[0].keys()), expected_keys)
+        for internal_key in (
+            "state_file",
+            "created_at_ns",
+            "yaml_mtime_ns",
+            "yaml_size_bytes",
+            "has_call_stack",
+            "is_sub_workflow",
+        ):
+            self.assertNotIn(internal_key, sessions[0])
+        self.assertEqual(sessions[0]["state"], "WAITING_HUMAN")
+        self.assertEqual(sessions[0]["step"], 0)
+        self.assertTrue(sessions[0]["matches_conversation"])
+        self.assertTrue(sessions[0]["is_display_active"])
+        self.assertFalse(sessions[0]["is_auto_resumable"])
+
+
 if __name__ == "__main__":
     unittest.main()
