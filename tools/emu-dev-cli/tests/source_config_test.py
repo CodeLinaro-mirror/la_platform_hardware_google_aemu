@@ -975,6 +975,8 @@ class LayerBoundaryStaticAuditTest(unittest.TestCase):
                 "lib/workspace.py",
                 "lib/perf/target_resolver.py",
                 "install/installer.py",
+                "install/plugin_bundle_installer.py",
+                "commands/harness/plugin_installer.py",
         ):
             mods = self._imported_modules(src_root / rel)
             self.assertNotIn(

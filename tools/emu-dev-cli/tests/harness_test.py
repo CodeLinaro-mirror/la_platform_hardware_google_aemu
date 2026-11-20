@@ -750,23 +750,22 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
             self.base_path
             / "empty_install"
             / "lib"
-            / "commands"
-            / "harness"
-            / "plugin_installer.py"
+            / "install"
+            / "plugin_bundle_installer.py"
         )
         fake_installed_file.parent.mkdir(parents=True, exist_ok=True)
         fake_installed_file.write_text("# stub\n", encoding="utf-8")
 
         with patch(
-            "commands.harness.plugin_installer.__file__", str(fake_installed_file)
+            "install.plugin_bundle_installer.__file__", str(fake_installed_file)
         ), patch(
-            "commands.harness.plugin_installer.Path.home",
+            "install.plugin_bundle_installer.Path.home",
             return_value=self.base_path / "empty_home",
         ), patch(
-            "commands.harness.plugin_installer.Path.cwd",
+            "install.plugin_bundle_installer.Path.cwd",
             return_value=self.base_path / "empty_cwd",
         ), patch(
-            "commands.harness.plugin_installer.get_source_directory",
+            "install.plugin_bundle_installer.get_source_directory",
             side_effect=lambda branch: str(fake_workspace) if branch == "emu-main-next" else None,
         ):
             resolved = resolve_bundled_plugin_source_dir()

@@ -28,11 +28,13 @@ import textwrap
 import types
 import unittest
 
+from commands.harness import plugin_installer as facade_installer
 from commands.harness.plugin_installer import (
     get_default_plugin_dest_dir,
     get_harness_plugin_status,
     install_harness_plugin,
 )
+from install import plugin_bundle_installer as canonical_installer
 from install.installer import _load_fresh_plugin_installer_module
 from testlib.plugin_bundle_fixtures import (
     build_plugin_source_tree,
@@ -47,20 +49,50 @@ SRC_ROOT: Path = REPO_TOOL_ROOT / "src"
 MAIN_PY_PATH: Path = SRC_ROOT / "__main__.py"
 PLUGIN_INSTALLER_PY: Path = (SRC_ROOT / "commands" / "harness" /
                              "plugin_installer.py")
+PLUGIN_BUNDLE_INSTALLER_PY: Path = (SRC_ROOT / "install" /
+                                    "plugin_bundle_installer.py")
+PLUGIN_INSTALLER_CONFIG_PY: Path = (SRC_ROOT / "install" /
+                                    "plugin_installer_config.py")
+FRESH_INSTALLER_MOD_NAME: str = "_emu_dev_cli_fresh_plugin_installer"
 
 # Exact literal `(module, name)` first-party import tables for
-# `plugin_installer.py`. Any CL touching its imports updates these tables.
+# `plugin_bundle_installer.py` and the `plugin_installer.py` compatibility
+# facade. Any CL touching their imports updates these tables.
 EXPECTED_MODULE_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({
-        ("commands.harness.constants", "PLUGIN_DIR_NAME"),
-        ("commands.source_directory", "get_all_source_directories"),
-        ("commands.source_directory", "get_source_directory"),
         ("lib.goldfish_libs_catalog", "REUSABLE_LIBS_CATALOG"),
+        ("lib.source_config", "get_all_source_directories"),
+        ("lib.source_config", "get_source_directory"),
     })
 EXPECTED_FUNCTION_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({
         ("install", "plugin_bundle"),
+        ("install", "plugin_installer_config"),
     })
+EXPECTED_FACADE_MODULE_LEVEL_IMPORTS: frozenset[tuple[str, str]] = frozenset()
+EXPECTED_FACADE_FUNCTION_LEVEL_IMPORTS: frozenset[tuple[str, str]] = frozenset({
+    ("install", "plugin_bundle_installer"),
+})
+
+# Single shared child-interpreter predicate source so embedded subprocess checks
+# stay in sync with `_is_lazy_bundle_mod` whenever new lazy sibling modules land.
+_CHILD_IS_LAZY_MOD_DEF: str = (
+    "def _is_lazy_mod(m):\n"
+    "    if m == 'install.plugin_bundle_installer':\n"
+    "        return False\n"
+    "    return m in ('install.plugin_bundle', "
+    "'install.plugin_installer_config') "
+    "or m.startswith('install.plugin_bundle_')\n")
+
+
+def _is_lazy_bundle_mod(module_name: str) -> bool:
+    """Matches lazy bundle/config module names, excluding the installer."""
+    if module_name == "install.plugin_bundle_installer":
+        return False
+    return (module_name in (
+        "install.plugin_bundle",
+        "install.plugin_installer_config",
+    ) or module_name.startswith("install.plugin_bundle_"))
 
 
 def _extract_main_startup_import_source(main_py: Path) -> str:
@@ -127,16 +159,14 @@ def _run_fresh_load_child(
         sys.path.insert(0, {str(tree_a / 'src')!r})
         sys.path.insert(0, {str(tree_a)!r})
         {indented_imports}
-        loaded_before = [
-            m for m in sys.modules
-            if m == "install.plugin_bundle"
-            or m.startswith("install.plugin_bundle_")
-        ]
+        {textwrap.indent(_CHILD_IS_LAZY_MOD_DEF, '        ').lstrip()}
+        loaded_before = [m for m in sys.modules if _is_lazy_mod(m)]
         assert not loaded_before, loaded_before
         tree_a_res = Path({str(tree_a)!r}).resolve()
         rel_b_res = Path({str(release_b)!r}).resolve()
         assert Path(installer.__file__).resolve().is_relative_to(tree_a_res)
         mod = installer._load_fresh_plugin_installer_module({str(release_b)!r})
+        assert sys.modules.get({FRESH_INSTALLER_MOD_NAME!r}) is mod
         assert Path(mod.__file__).resolve().is_relative_to(rel_b_res)
         rep = mod.install_harness_plugin(
             target_dir={str(dest)!r},
@@ -147,8 +177,7 @@ def _run_fresh_load_child(
         bundle_files = {{
             m: getattr(sys.modules[m], "__file__", None)
             for m in sorted(sys.modules)
-            if m == "install.plugin_bundle"
-            or m.startswith("install.plugin_bundle_")
+            if _is_lazy_mod(m)
         }}
         print(json.dumps({{
             "installed": rep["installed"],
@@ -179,11 +208,8 @@ class StartupImportIsolationTest(unittest.TestCase):
             sys.path.insert(0, {str(SRC_ROOT)!r})
             sys.path.insert(0, {str(REPO_TOOL_ROOT)!r})
             {indented_imports}
-            bundle_mods = sorted(
-                m for m in sys.modules
-                if m == "install.plugin_bundle"
-                or m.startswith("install.plugin_bundle_")
-            )
+            {textwrap.indent(_CHILD_IS_LAZY_MOD_DEF, '            ').lstrip()}
+            bundle_mods = sorted(m for m in sys.modules if _is_lazy_mod(m))
             print(json.dumps({{
                 "bundle_mods": bundle_mods,
                 "has_pstack_bundle_sync": (
@@ -207,9 +233,12 @@ class StartupImportIsolationTest(unittest.TestCase):
 class FirstPartyImportTableAndInterfaceContractTest(unittest.TestCase):
     """Suite 19: Import table, no `@dataclass`, loader keywords & report."""
 
-    def test_plugin_installer_import_table_and_no_dataclass(self) -> None:
-        source = PLUGIN_INSTALLER_PY.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(PLUGIN_INSTALLER_PY))
+    def _collect_first_party_imports(
+        self,
+        path: Path,
+    ) -> tuple[set[tuple[str, str]], set[tuple[str, str]], ast.Module]:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
 
         mod_level: set[tuple[str, str]] = set()
         func_level: set[tuple[str, str]] = set()
@@ -247,20 +276,47 @@ class FirstPartyImportTableAndInterfaceContractTest(unittest.TestCase):
                 for sub in ast.walk(stmt):
                     if isinstance(sub, (ast.Import, ast.ImportFrom)):
                         _record(sub, func_level)
+        return mod_level, func_level, tree
 
-        self.assertEqual(mod_level, EXPECTED_MODULE_LEVEL_FIRST_PARTY_IMPORTS)
-        self.assertEqual(
-            func_level,
-            EXPECTED_FUNCTION_LEVEL_FIRST_PARTY_IMPORTS,
-        )
-        self.assertNotIn(("install", "plugin_bundle"), mod_level)
-
+    def _assert_no_dataclass_or_dunder_import(self, tree: ast.Module) -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Name):
                 self.assertNotIn(node.id, {"__import__", "dataclass"})
             if isinstance(node, ast.ClassDef):
                 for dec in node.decorator_list:
                     self.assertNotIn("dataclass", ast.unparse(dec))
+
+    def test_plugin_installer_import_table_and_no_dataclass(self) -> None:
+        mod_level, func_level, tree = self._collect_first_party_imports(
+            PLUGIN_BUNDLE_INSTALLER_PY)
+        self.assertEqual(mod_level, EXPECTED_MODULE_LEVEL_FIRST_PARTY_IMPORTS)
+        self.assertEqual(
+            func_level,
+            EXPECTED_FUNCTION_LEVEL_FIRST_PARTY_IMPORTS,
+        )
+        self.assertNotIn(("install", "plugin_bundle"), mod_level)
+        self.assertNotIn(("install", "plugin_installer_config"), mod_level)
+        self._assert_no_dataclass_or_dunder_import(tree)
+
+        cfg_mod, cfg_func, cfg_tree = self._collect_first_party_imports(
+            PLUGIN_INSTALLER_CONFIG_PY)
+        self.assertEqual(cfg_mod, set())
+        self.assertEqual(cfg_func, set())
+        self._assert_no_dataclass_or_dunder_import(cfg_tree)
+
+        fac_mod, fac_func, fac_tree = self._collect_first_party_imports(
+            PLUGIN_INSTALLER_PY)
+        self.assertEqual(fac_mod, EXPECTED_FACADE_MODULE_LEVEL_IMPORTS)
+        self.assertEqual(fac_func, EXPECTED_FACADE_FUNCTION_LEVEL_IMPORTS)
+        self._assert_no_dataclass_or_dunder_import(fac_tree)
+        self.assertFalse(hasattr(facade_installer, "_load_plugin_bundle"))
+
+        for sym in canonical_installer.__all__:
+            self.assertIs(
+                getattr(facade_installer, sym),
+                getattr(canonical_installer, sym),
+                msg=f"Facade re-export drift for {sym}",
+            )
 
     def test_loader_keywords_defaults_and_mutable_report_contract(self) -> None:
         sig = inspect.signature(install_harness_plugin)
@@ -344,15 +400,16 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
     def test_release_fresh_load_evicts_mismatched_bundle_restores_path(
             self) -> None:
         import install.plugin_bundle as _checkout_pb  # noqa: F401
+        import install.plugin_installer_config as _checkout_cfg  # noqa: F401
 
         install_pkg = sys.modules["install"]
         orig_path = list(install_pkg.__path__)
         saved_bundle_mods = {
             name: sys.modules[name]
             for name in list(sys.modules)
-            if name == "install.plugin_bundle" or
-            name.startswith("install.plugin_bundle_")
+            if _is_lazy_bundle_mod(name)
         }
+        prev_fresh = sys.modules.get(FRESH_INSTALLER_MOD_NAME)
         self.assertGreaterEqual(len(saved_bundle_mods), 2)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,7 +417,9 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
             release_dir = build_release_layout(REPO_TOOL_ROOT, base / "release")
             try:
                 mod = _load_fresh_plugin_installer_module(str(release_dir))
+                self.assertIs(sys.modules.get(FRESH_INSTALLER_MOD_NAME), mod)
                 loaded_path = Path(mod.__file__).resolve()
+                self.assertEqual(loaded_path.name, "plugin_bundle_installer.py")
                 self.assertTrue(
                     loaded_path.is_relative_to(release_dir.resolve()),
                     msg=(f"Expected fresh load from {release_dir}, "
@@ -386,6 +445,10 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                     )
                 self.assertEqual(list(install_pkg.__path__), orig_path)
             finally:
+                if prev_fresh is None:
+                    sys.modules.pop(FRESH_INSTALLER_MOD_NAME, None)
+                else:
+                    sys.modules[FRESH_INSTALLER_MOD_NAME] = prev_fresh
                 for full_name, orig_mod in saved_bundle_mods.items():
                     sys.modules[full_name] = orig_mod
                     setattr(
@@ -394,6 +457,67 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                         orig_mod,
                     )
                 install_pkg.__path__[:] = orig_path
+
+    def test_fresh_load_registers_sys_modules_before_exec_and_fallback(
+            self) -> None:
+        prev_fresh = sys.modules.get(FRESH_INSTALLER_MOD_NAME)
+        try:
+            sys.modules.pop(FRESH_INSTALLER_MOD_NAME, None)
+            with tempfile.TemporaryDirectory() as tmp:
+                rel_dir = Path(tmp) / "rel_测试_🚀_é"
+                fresh_py = (rel_dir / "lib" / "install" /
+                            "plugin_bundle_installer.py")
+                fresh_py.parent.mkdir(parents=True)
+                fresh_py.write_text(
+                    "from __future__ import annotations\n"
+                    "from dataclasses import dataclass\n"
+                    "import sys\n"
+                    "REGISTERED_DURING_EXEC = __name__ in sys.modules\n"
+                    "@dataclass(frozen=True)\n"
+                    "class ProbeStamp:\n"
+                    "    label: str\n"
+                    "PROBE = ProbeStamp(label='ok_é')\n",
+                    encoding="utf-8",
+                )
+                mod = _load_fresh_plugin_installer_module(str(rel_dir))
+                self.assertTrue(mod.REGISTERED_DURING_EXEC)
+                self.assertEqual(mod.PROBE.label, "ok_é")
+                self.assertIs(sys.modules.get(FRESH_INSTALLER_MOD_NAME), mod)
+
+                sentinel = types.ModuleType(FRESH_INSTALLER_MOD_NAME)
+                sys.modules[FRESH_INSTALLER_MOD_NAME] = sentinel
+                bad_dir = Path(tmp) / "bad_rel"
+                bad_py = (bad_dir / "lib" / "install" /
+                          "plugin_bundle_installer.py")
+                bad_py.parent.mkdir(parents=True)
+                bad_py.write_text(
+                    "raise RuntimeError('boom during exec')\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, "boom during exec"):
+                    _load_fresh_plugin_installer_module(str(bad_dir))
+                self.assertIs(sys.modules.get(FRESH_INSTALLER_MOD_NAME),
+                              sentinel)
+
+                sys.modules.pop(FRESH_INSTALLER_MOD_NAME, None)
+                with self.assertRaisesRegex(RuntimeError, "boom during exec"):
+                    _load_fresh_plugin_installer_module(str(bad_dir))
+                self.assertNotIn(FRESH_INSTALLER_MOD_NAME, sys.modules)
+
+                self.assertIs(
+                    _load_fresh_plugin_installer_module(None),
+                    canonical_installer,
+                )
+                self.assertIs(
+                    _load_fresh_plugin_installer_module(str(Path(tmp) /
+                                                            "miss")),
+                    canonical_installer,
+                )
+        finally:
+            if prev_fresh is None:
+                sys.modules.pop(FRESH_INSTALLER_MOD_NAME, None)
+            else:
+                sys.modules[FRESH_INSTALLER_MOD_NAME] = prev_fresh
 
     def test_same_tree_marker_pairing_in_child_interpreter(self) -> None:
         startup_imports = _extract_main_startup_import_source(MAIN_PY_PATH)
@@ -409,8 +533,8 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                     f'\n_PAIRING_MARKER = "{label}_BUNDLE"\n',
                     encoding="utf-8",
                 )
-                pi_path = (tree / "src" / "commands" / "harness" /
-                           "plugin_installer.py")
+                pi_path = (tree / "src" / "install" /
+                           "plugin_bundle_installer.py")
                 pi_wrapper = (
                     "\n_orig_install_harness_plugin = install_harness_plugin\n"
                     "def install_harness_plugin(*args, **kwargs):\n"
@@ -468,8 +592,8 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            pi_sig_path = (tree_b_sig / "src" / "commands" / "harness" /
-                           "plugin_installer.py")
+            pi_sig_path = (tree_b_sig / "src" / "install" /
+                           "plugin_bundle_installer.py")
             pi_sig_addon = (
                 "\n_orig_install_harness_plugin = install_harness_plugin\n"
                 "def install_harness_plugin(*args, **kwargs):\n"
@@ -500,8 +624,7 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
             tree_a = _copy_minimal_tree(base / "tree_a")
             tree_b = _copy_minimal_tree(base / "tree_b")
             dest = base / "cold_dest" / "plugins" / "aemu-harness"
-            pi_b = (tree_b / "src" / "commands" / "harness" /
-                    "plugin_installer.py")
+            pi_b = (tree_b / "src" / "install" / "plugin_bundle_installer.py")
 
             script = textwrap.dedent(f"""\
                 import importlib.util
@@ -522,10 +645,10 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
 
                 loaded_bundle = mod_b._load_plugin_bundle()
                 loaded_bundle_file = getattr(loaded_bundle, "__file__", None)
+                {textwrap.indent(_CHILD_IS_LAZY_MOD_DEF, '                ').lstrip()}
                 orphaned_after_load = sorted(
                     m for m in sys.modules
-                    if m in ("install", "install.plugin_bundle")
-                    or m.startswith("install.plugin_bundle_")
+                    if m == "install" or _is_lazy_mod(m)
                 )
 
                 rep = mod_b.install_harness_plugin(
@@ -536,8 +659,7 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 )
                 orphaned_after_call1 = sorted(
                     m for m in sys.modules
-                    if m in ("install", "install.plugin_bundle")
-                    or m.startswith("install.plugin_bundle_")
+                    if m == "install" or _is_lazy_mod(m)
                 )
 
                 st = mod_b.get_harness_plugin_status(
@@ -567,6 +689,7 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 0,
                 msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
             )
+
             data = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertTrue(data["installed"])
             self.assertEqual(data["refresh_due"], "not_due")
@@ -593,10 +716,13 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
             for pb_file in (pre_cl_tree_a / "src" /
                             "install").glob("plugin_bundle*.py"):
                 pb_file.unlink()
+            cfg_file = (pre_cl_tree_a / "src" / "install" /
+                        "plugin_installer_config.py")
+            if cfg_file.exists():
+                cfg_file.unlink()
             tree_b = _copy_minimal_tree(base / "tree_b")
             dest = base / "cold_pre_cl" / "plugins" / "aemu-harness"
-            pi_b = (tree_b / "src" / "commands" / "harness" /
-                    "plugin_installer.py")
+            pi_b = (tree_b / "src" / "install" / "plugin_bundle_installer.py")
 
             script = textwrap.dedent(f"""\
                 import importlib.util
@@ -617,10 +743,10 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
 
                 loaded_bundle = mod_b._load_plugin_bundle()
                 loaded_bundle_file = getattr(loaded_bundle, "__file__", None)
+                {textwrap.indent(_CHILD_IS_LAZY_MOD_DEF, '                ').lstrip()}
                 orphaned_after_load = sorted(
                     m for m in sys.modules
-                    if m in ("install", "install.plugin_bundle")
-                    or m.startswith("install.plugin_bundle_")
+                    if m == "install" or _is_lazy_mod(m)
                 )
 
                 rep = mod_b.install_harness_plugin(
@@ -631,8 +757,7 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 )
                 orphaned_after_call1 = sorted(
                     m for m in sys.modules
-                    if m in ("install", "install.plugin_bundle")
-                    or m.startswith("install.plugin_bundle_")
+                    if m == "install" or _is_lazy_mod(m)
                 )
 
                 st = mod_b.get_harness_plugin_status(
@@ -655,6 +780,7 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 0,
                 msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
             )
+
             data = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertTrue(data["installed"])
             self.assertEqual(data["refresh_due"], "not_due")
@@ -666,6 +792,137 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 loaded_file.is_relative_to(tree_b.resolve()),
                 msg=f"Cold pre-CL call loaded from wrong tree: {loaded_file}",
             )
+
+    def test_pre_4a1_facade_by_path_load_pairs_same_tree_warm_and_cold(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pre_tree_a = _copy_minimal_tree(base / "pre_tree_a")
+            for stale in (pre_tree_a / "src" /
+                          "install").glob("plugin_bundle*.py"):
+                stale.unlink()
+            stale_cfg = (pre_tree_a / "src" / "install" /
+                         "plugin_installer_config.py")
+            if stale_cfg.exists():
+                stale_cfg.unlink()
+            tree_b = _copy_minimal_tree(base / "tree_b")
+            rel_b = build_release_layout(tree_b, base / "rel_b")
+            facade_b = (rel_b / "lib" / "commands" / "harness" /
+                        "plugin_installer.py")
+
+            for warm in (False, True):
+                dest = base / f"dest_{warm}" / "plugins" / "aemu-harness"
+                preload = ("import install\n"
+                           if warm else 'assert "install" not in sys.modules\n')
+                script = textwrap.dedent(f"""\
+                    import importlib.util
+                    import json
+                    import sys
+                    from pathlib import Path
+                    sys.path.insert(0, {str(pre_tree_a / 'src')!r})
+                    sys.path.insert(0, {str(pre_tree_a)!r})
+                    {preload}
+                    {textwrap.indent(_CHILD_IS_LAZY_MOD_DEF, '                    ').lstrip()}
+                    spec = importlib.util.spec_from_file_location(
+                        "_pre_4a1_facade", {str(facade_b)!r}
+                    )
+                    mod = importlib.util.module_from_spec(spec)
+                    sys.modules["_pre_4a1_facade"] = mod
+                    spec.loader.exec_module(mod)
+                    rep = mod.install_harness_plugin(
+                        target_dir={str(dest)!r},
+                        source_plugin_dir={str(rel_b / 'lib' / 'harness' / 'plugin')!r},
+                        cli_command="emu-dev-cli",
+                        cli_src_dir={str(rel_b / 'lib')!r},
+                    )
+                    st = mod.get_harness_plugin_status(
+                        target_dir={str(dest)!r},
+                        source_plugin_dir={str(rel_b / 'lib' / 'harness' / 'plugin')!r},
+                        cli_src_dir={str(rel_b / 'lib')!r},
+                    )
+                    orphaned = sorted(
+                        m for m in sys.modules
+                        if m in ("install", "install.plugin_bundle_installer")
+                        or _is_lazy_mod(m)
+                    )
+                    print(json.dumps({{
+                        "installed": rep["installed"],
+                        "refresh_due": st["refresh_due"],
+                        "impl_file": mod.install_harness_plugin.__code__.co_filename,
+                        "orphaned": orphaned,
+                    }}))
+                """)
+                with self.subTest(warm=warm):
+                    proc = _run_child_python(script)
+                    self.assertEqual(
+                        proc.returncode,
+                        0,
+                        msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
+                    )
+                    data = json.loads(proc.stdout.strip().splitlines()[-1])
+                    self.assertTrue(data["installed"], msg=str(data))
+                    self.assertEqual(data["refresh_due"], "not_due")
+                    impl_path = Path(str(data["impl_file"])).resolve()
+                    self.assertTrue(impl_path.is_relative_to(rel_b.resolve()))
+                    if not warm:
+                        self.assertEqual(data["orphaned"], [])
+
+    def test_warm_process_missing_sibling_fails_closed_no_cross_tree_leak(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            tree_a = _copy_minimal_tree(base / "tree_a")
+            for missing_name in ("plugin_installer_config.py",
+                                 "plugin_bundle.py", "plugin_bundle_stamp.py"):
+                with self.subTest(missing=missing_name):
+                    tree_b = _copy_minimal_tree(
+                        base / f"tree_b_{missing_name.replace('.', '_')}")
+                    rel_b = build_release_layout(
+                        tree_b,
+                        base / f"rel_b_{missing_name.replace('.', '_')}",
+                    )
+                    (rel_b / "lib" / "install" / missing_name).unlink()
+                    dest = (base / f"dest_{missing_name.replace('.', '_')}" /
+                            "plugins" / "aemu-harness")
+                    script = textwrap.dedent(f"""\
+                        import json
+                        import sys
+                        sys.path.insert(0, {str(tree_a / 'src')!r})
+                        sys.path.insert(0, {str(tree_a)!r})
+                        from install import installer
+                        import install.plugin_bundle  # preload tree_a copy
+                        import install.plugin_installer_config
+                        mod = installer._load_fresh_plugin_installer_module(
+                            {str(rel_b)!r}
+                        )
+                        rep = mod.install_harness_plugin(
+                            target_dir={str(dest)!r},
+                            source_plugin_dir={str(rel_b / 'lib' / 'harness' / 'plugin')!r},
+                            cli_command="emu-dev-cli",
+                            cli_src_dir={str(rel_b / 'lib')!r},
+                        )
+                        st = mod.get_harness_plugin_status(
+                            target_dir={str(dest)!r},
+                            source_plugin_dir={str(rel_b / 'lib' / 'harness' / 'plugin')!r},
+                            cli_src_dir={str(rel_b / 'lib')!r},
+                        )
+                        print(json.dumps({{
+                            "installed": rep["installed"],
+                            "error": rep.get("error", ""),
+                            "refresh_due": st["refresh_due"],
+                        }}))
+                    """)
+                    proc = _run_child_python(script)
+                    self.assertEqual(
+                        proc.returncode,
+                        0,
+                        msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
+                    )
+                    data = json.loads(proc.stdout.strip().splitlines()[-1])
+                    self.assertFalse(data["installed"], msg=str(data))
+                    self.assertIn("ModuleNotFoundError", data["error"])
+                    self.assertEqual(data["refresh_due"], "unknown")
+                    self.assertFalse(dest.exists())
 
 
 class LazyResolutionFailureTest(unittest.TestCase):
@@ -768,7 +1025,12 @@ class LazyResolutionFailureTest(unittest.TestCase):
             broken_tree = _copy_minimal_tree(base / "broken_tree")
             for pb_file in (broken_tree / "src" /
                             "install").glob("plugin_bundle*.py"):
-                pb_file.unlink()
+                if pb_file.name != "plugin_bundle_installer.py":
+                    pb_file.unlink()
+            broken_cfg = (broken_tree / "src" / "install" /
+                          "plugin_installer_config.py")
+            if broken_cfg.exists():
+                broken_cfg.unlink()
             fake_home = base / "home"
             fake_home.mkdir()
 
@@ -799,6 +1061,142 @@ class LazyResolutionFailureTest(unittest.TestCase):
                 0,
                 msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
             )
+
+            # Verify blocked/deleted `plugin_bundle` + `plugin_installer_config`
+            # never raise when Python API entrypoints run on `broken_tree`.
+            dest_missing = base / "broken_dest" / "plugins" / "aemu-harness"
+            api_script = textwrap.dedent(f"""\
+                import json
+                import sys
+                sys.path.insert(0, {str(broken_tree / 'src')!r})
+                sys.path.insert(0, {str(broken_tree)!r})
+                from install.plugin_bundle_installer import (
+                    get_harness_plugin_status,
+                    install_harness_plugin,
+                )
+                rep = install_harness_plugin(
+                    target_dir={str(dest_missing)!r},
+                    source_plugin_dir={str(broken_tree / 'harness' / 'plugin')!r},
+                    cli_command="emu-dev-cli",
+                )
+                st = get_harness_plugin_status(
+                    target_dir={str(dest_missing)!r},
+                    source_plugin_dir={str(broken_tree / 'harness' / 'plugin')!r},
+                )
+                print(json.dumps({{
+                    "installed": rep["installed"],
+                    "error": rep.get("error", ""),
+                    "refresh_due": st["refresh_due"],
+                    "refresh_reason": st["refresh_reason"],
+                }}))
+            """)
+            api_proc = _run_child_python(api_script)
+            self.assertEqual(
+                api_proc.returncode,
+                0,
+                msg=f"stderr:\n{api_proc.stderr}\nstdout:\n{api_proc.stdout}",
+            )
+            api_data = json.loads(api_proc.stdout.strip().splitlines()[-1])
+            self.assertFalse(api_data["installed"])
+            self.assertTrue(api_data["error"])
+            self.assertEqual(api_data["refresh_due"], "unknown")
+            self.assertEqual(api_data["refresh_reason"],
+                             "plugin_bundle_unavailable")
+
+    def test_blocked_config_and_halted_install_pkg_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = build_standard_reconciliation_fixture(
+                base / "src_plugin",
+                include_unlisted=False,
+            )
+            dest = base / "plugins" / "aemu-harness"
+            dest.mkdir(parents=True)
+            (dest / "keep.txt").write_text("intact\n", encoding="utf-8")
+            snap_before = snapshot_tree(dest)
+
+            install_pkg = sys.modules.get("install")
+            saved_mods = {
+                key: sys.modules[key] for key in (
+                    "install",
+                    "install.plugin_bundle",
+                    "install.plugin_installer_config",
+                ) if key in sys.modules
+            }
+            had_cfg_attr = (install_pkg is not None and
+                            hasattr(install_pkg, "plugin_installer_config"))
+            saved_cfg_attr = (getattr(install_pkg, "plugin_installer_config")
+                              if had_cfg_attr else None)
+            had_pb_attr = (install_pkg is not None and
+                           hasattr(install_pkg, "plugin_bundle"))
+            saved_pb_attr = (getattr(install_pkg, "plugin_bundle")
+                             if had_pb_attr else None)
+
+            def _restore() -> None:
+                for key in (
+                        "install",
+                        "install.plugin_bundle",
+                        "install.plugin_installer_config",
+                ):
+                    if key in saved_mods:
+                        sys.modules[key] = saved_mods[key]
+                    else:
+                        sys.modules.pop(key, None)
+                if install_pkg is not None:
+                    if had_cfg_attr:
+                        setattr(install_pkg, "plugin_installer_config",
+                                saved_cfg_attr)
+                    elif hasattr(install_pkg, "plugin_installer_config"):
+                        delattr(install_pkg, "plugin_installer_config")
+                    if had_pb_attr:
+                        setattr(install_pkg, "plugin_bundle", saved_pb_attr)
+                    elif hasattr(install_pkg, "plugin_bundle"):
+                        delattr(install_pkg, "plugin_bundle")
+
+            cases = (
+                ("config_none_only", ("install.plugin_installer_config",),
+                 "status_exception"),
+                (
+                    "both_none",
+                    ("install.plugin_bundle",
+                     "install.plugin_installer_config"),
+                    "plugin_bundle_unavailable",
+                ),
+                ("install_pkg_none", ("install",), "plugin_bundle_unavailable"),
+            )
+            for label, keys_to_block, expected_reason in cases:
+                with self.subTest(case=label):
+                    try:
+                        for key in keys_to_block:
+                            sys.modules[key] = None  # type: ignore[assignment]
+                        if install_pkg is not None:
+                            for attr in ("plugin_bundle",
+                                         "plugin_installer_config"):
+                                if (f"install.{attr}" in keys_to_block and
+                                        hasattr(install_pkg, attr)):
+                                    delattr(install_pkg, attr)
+                        rep = install_harness_plugin(
+                            target_dir=dest,
+                            source_plugin_dir=src,
+                            cli_command="emu-dev-cli",
+                        )
+                        self.assertFalse(rep["installed"])
+                        self.assertTrue(rep.get("error"))
+                        self.assertEqual(
+                            diff_snapshots(snap_before, snapshot_tree(dest)),
+                            [],
+                        )
+                        st = get_harness_plugin_status(
+                            target_dir=dest,
+                            source_plugin_dir=src,
+                        )
+                        self.assertEqual(st["refresh_due"], "unknown")
+                        self.assertEqual(st["refresh_reason"], expected_reason)
+                        for key in keys_to_block:
+                            self.assertIn(key, sys.modules)
+                            self.assertIsNone(sys.modules[key])
+                    finally:
+                        _restore()
 
 
 if __name__ == "__main__":
