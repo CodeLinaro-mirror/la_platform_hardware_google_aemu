@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import platform
 import threading
+from types import MappingProxyType
 from typing import Any, TYPE_CHECKING, TypeVar
 
 from core.errors import ExecutionError, UsageError
@@ -70,8 +71,10 @@ HOST_MAC_ARM64 = "mac-arm64"
 HOST_MAC_X64 = "mac-x64"
 HOST_WINDOWS_X64 = "windows-x64"
 
+ENV_CONFIG_PATH = "EMU_DEV_CLI_CONFIG_PATH"
+CONFIG_ERROR_CODE_CORRUPT = "CORRUPT_CONFIG_FILE"
 DEFAULT_BRANCH_MAIN_NEXT = "emu-main-next"
-DEFAULT_CODESEARCH_URLS: Mapping[str, str] = {
+DEFAULT_CODESEARCH_URLS: Mapping[str, str] = MappingProxyType({
     "emu-main-next": (
         "https://source.corp.google.com/h/googleplex-android/platform/"
         "superproject/emu-main-next/+/emu-main-next:"
@@ -88,7 +91,18 @@ DEFAULT_CODESEARCH_URLS: Mapping[str, str] = {
         "https://source.corp.google.com/h/googleplex-android/platform/"
         "superproject/main/+/main:"
     ),
-}
+})
+# Workspace-relative checkout directories for each Bazel repository alias, in
+# lookup order. qemu-next lives in third_party/qemu (emu-main-next) and QEMU2
+# lives in external/qemu (emu-main-dev).
+BAZEL_REPO_DIRS: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "@goldfish//": ("hardware/generic/goldfish",),
+    "@aemu//": ("hardware/google/aemu",),
+    "@gfxstream//": ("hardware/google/gfxstream",),
+    "@goldfish_build//": ("build/bazel",),
+    "@qemu//": ("third_party/qemu", "external/qemu"),
+    "@goldfish_test//": ("third_party/adt-infra",),
+})
 
 _ServiceT = TypeVar("_ServiceT")
 
@@ -108,21 +122,112 @@ def detect_host_platform(
     return HOST_LINUX_X64
 
 
-def _load_json_config_file(config_path: Path) -> dict[str, Any]:
-    """Reads `config_path` as UTF-8 JSON, returning an empty dict if missing or invalid."""
-    if not config_path.is_file():
-        return {}
+def empty_user_config_dict() -> dict[str, Any]:
+    """Returns a fresh normalized default user config dictionary."""
+    return {"source_directories": {}, "codesearch_urls": {}}
+
+
+def normalize_user_config_dict(data: object) -> dict[str, Any]:
+    """Normalizes parsed JSON into the canonical config dict structure."""
+    if not isinstance(data, Mapping):
+        raise ValueError(
+            f"Expected JSON object at root, got {type(data).__name__}"
+        )
+    normalized = dict(data)
+    raw_dirs = normalized.get("source_directories")
+    normalized["source_directories"] = (
+        dict(raw_dirs) if isinstance(raw_dirs, Mapping) else {}
+    )
+    raw_urls = normalized.get("codesearch_urls")
+    normalized["codesearch_urls"] = (
+        dict(raw_urls) if isinstance(raw_urls, Mapping) else {}
+    )
+    return normalized
+
+
+def resolve_user_config_path(
+    config_file: str | os.PathLike[str] | None = None,
+    *,
+    home_dir: str | os.PathLike[str] | None = None,
+) -> Path:
+    """Resolves `emu-dev-cli.json` honoring `EMU_DEV_CLI_CONFIG_PATH`.
+
+    When both `config_file` and `home_dir` are `None`, checks the
+    `EMU_DEV_CLI_CONFIG_PATH` environment variable before falling back to
+    `Path.home() / ".android" / "emu-dev-cli.json"`.
+    """
+    if config_file is not None:
+        return Path(os.path.expanduser(os.fspath(config_file)))
+    if home_dir is not None:
+        base = Path(os.path.expanduser(os.fspath(home_dir)))
+        return base / ".android" / "emu-dev-cli.json"
+    env_path = os.environ.get(ENV_CONFIG_PATH, "").strip()
+    if env_path:
+        return Path(os.path.expanduser(env_path))
+    return Path.home() / ".android" / "emu-dev-cli.json"
+
+
+def _read_user_config_file(path: Path) -> dict[str, Any]:
+    """Reads, parses, and normalizes UTF-8 (optional BOM) JSON from `path`."""
+    raw_text = path.read_text(encoding="utf-8-sig")
+    return normalize_user_config_dict(json.loads(raw_text))
+
+
+def load_user_config_dict(
+    config_path: str | os.PathLike[str],
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Loads a normalized config dict, recovering from `.bak` on error.
+
+    When `strict=True`, raises `ExecutionError` (`CORRUPT_CONFIG_FILE`) if
+    `config_path` exists but cannot be parsed and no valid `.bak` backup is
+    available.
+    """
+    primary = Path(os.fspath(config_path))
+    backup = Path(f"{primary}.bak")
+    if not primary.exists():
+        if backup.exists():
+            try:
+                return _read_user_config_file(backup)
+            except (OSError, ValueError, UnicodeDecodeError):
+                pass
+        return empty_user_config_dict()
+
     try:
-        raw_text = config_path.read_text(encoding="utf-8")
-        parsed = json.loads(raw_text)
-        return parsed if isinstance(parsed, dict) else {}
-    except (OSError, ValueError) as exc:
+        return _read_user_config_file(primary)
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
         LOGGER.warning(
-            "Could not parse configuration file '%s' (%s); using default settings.",
-            config_path,
+            "Failed to parse configuration file '%s' (%s).",
+            primary,
             exc,
         )
-        return {}
+        if backup.exists():
+            try:
+                recovered = _read_user_config_file(backup)
+                LOGGER.warning(
+                    "Recovered configuration from backup '%s'.",
+                    backup,
+                )
+                return recovered
+            except (OSError, ValueError, UnicodeDecodeError) as bak_exc:
+                LOGGER.warning(
+                    "Backup configuration '%s' is also unreadable (%s).",
+                    backup,
+                    bak_exc,
+                )
+        if strict:
+            remediation = (
+                f"Fix the JSON syntax in '{primary}' or restore '{backup}' "
+                "before modifying configuration."
+            )
+            raise ExecutionError(
+                f"Failed to parse configuration file '{primary}': {exc}. "
+                f"{remediation}",
+                remediation=remediation,
+                error_code=CONFIG_ERROR_CODE_CORRUPT,
+            ) from exc
+        return empty_user_config_dict()
 
 
 @dataclass(frozen=True)
@@ -148,7 +253,10 @@ class AppConfig:
         object.__setattr__(
             self,
             "source_directories",
-            {str(k): str(v) for k, v in (self.source_directories or {}).items()},
+            {
+                str(k): ("" if v is None else str(v))
+                for k, v in (self.source_directories or {}).items()
+            },
         )
         merged_cs = dict(DEFAULT_CODESEARCH_URLS)
         for k, v in (self.codesearch_urls or {}).items():
@@ -165,16 +273,20 @@ class AppConfig:
         config_file: str | os.PathLike[str] | None = None,
         cache_dir: str | os.PathLike[str] | None = None,
         release_dir: str | os.PathLike[str] | None = None,
+        home_dir: str | os.PathLike[str] | None = None,
         json_mode: bool = False,
         verbose: bool = False,
         log_file: str | os.PathLike[str] | None = None,
     ) -> AppConfig:
-        """Loads AppConfig from standard user paths and `~/.android/emu-dev-cli.json`."""
-        home = Path.home()
-        resolved_config = (
-            Path(os.fspath(config_file))
-            if config_file is not None
-            else home / ".android" / "emu-dev-cli.json"
+        """Loads AppConfig from standard user paths and config JSON."""
+        home = (
+            Path(os.path.expanduser(os.fspath(home_dir)))
+            if home_dir is not None
+            else Path.home()
+        )
+        resolved_config = resolve_user_config_path(
+            config_file,
+            home_dir=home_dir,
         )
         resolved_cache = (
             Path(os.fspath(cache_dir))
@@ -186,7 +298,7 @@ class AppConfig:
             if release_dir is not None
             else home / ".android" / "emu-dev-cli"
         )
-        raw_cfg = _load_json_config_file(resolved_config)
+        raw_cfg = load_user_config_dict(resolved_config, strict=False)
         raw_dirs = raw_cfg.get("source_directories")
         source_dirs = raw_dirs if isinstance(raw_dirs, Mapping) else {}
         raw_urls = raw_cfg.get("codesearch_urls")
