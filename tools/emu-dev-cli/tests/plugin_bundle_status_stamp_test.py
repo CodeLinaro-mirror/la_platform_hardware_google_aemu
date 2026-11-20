@@ -102,6 +102,18 @@ class StampSensitivityCompletenessAndStatusParityTest(unittest.TestCase):
             pb_stamp.UPSTREAM_MANIFEST_RELPATH,
             pb_stamp.FIRST_PARTY_SHARED_MANIFEST_RELPATH,
         }
+        # Files digested inside UPSTREAM.json / first_party_shared_manifest.json
+        # are transitively covered because both manifests' raw bytes are hashed.
+        for manifest_rel in (
+                pb_stamp.UPSTREAM_MANIFEST_RELPATH,
+                pb_stamp.FIRST_PARTY_SHARED_MANIFEST_RELPATH,
+        ):
+            manifest_path = REAL_PLUGIN_DIR / manifest_rel
+            if manifest_path.is_file():
+                doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+                covered.update((doc.get("files") or {}).keys())
+                for entry in doc.get("skills") or ():
+                    covered.update((entry.get("files") or {}).keys())
         for path in sorted(REAL_PLUGIN_DIR.rglob("*")):
             if not path.is_file() or "__pycache__" in path.parts:
                 continue

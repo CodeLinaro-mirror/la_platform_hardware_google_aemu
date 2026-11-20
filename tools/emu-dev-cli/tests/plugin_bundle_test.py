@@ -34,6 +34,7 @@ from commands.harness.plugin_installer import (
 )
 import install.plugin_bundle as pb
 import install.plugin_bundle_copy as pb_copy
+import install.plugin_bundle_fs as pb_fs
 from testlib.plugin_bundle_fixtures import (
     build_legacy_stamped_destination,
     build_minimal_cli_src,
@@ -710,6 +711,30 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
+            # No-manifest trees remain byte-identical across bundle/omit modes.
+            no_man_src = build_plugin_source_tree(base / "no_manifest_src")
+            dest_nb = base / "nb" / "plugins" / "aemu-harness"
+            dest_no = base / "no" / "plugins" / "aemu-harness"
+            self.assertTrue(
+                install_harness_plugin(
+                    target_dir=dest_nb,
+                    source_plugin_dir=no_man_src,
+                    cli_command="emu-dev-cli",
+                    pstack_skills="bundle",
+                )["installed"])
+            self.assertTrue(
+                install_harness_plugin(
+                    target_dir=dest_no,
+                    source_plugin_dir=no_man_src,
+                    cli_command="emu-dev-cli",
+                    pstack_skills="omit",
+                )["installed"])
+            snap_nb, snap_no = snapshot_tree(dest_nb), snapshot_tree(dest_no)
+            snap_nb.pop("plugin.json")
+            snap_no.pop("plugin.json")
+            self.assertEqual(diff_snapshots(snap_nb, snap_no), [])
+
+            # Real P2 vendored tree differs strictly by the colliding skills.
             dest_b = base / "b" / "plugins" / "aemu-harness"
             dest_o = base / "o" / "plugins" / "aemu-harness"
             rep_b = install_harness_plugin(
@@ -727,11 +752,23 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             self.assertTrue(rep_b["installed"], msg=str(rep_b))
             self.assertTrue(rep_o["installed"], msg=str(rep_o))
 
+            manifest = pb_fs.load_skill_bundle_manifests(
+                REAL_PLUGIN_DIR).manifest
+            self.assertEqual(len(manifest.colliding_skill_dirs), 32)
             snap_b = snapshot_tree(dest_b)
             snap_o = snapshot_tree(dest_o)
             snap_b.pop("plugin.json")
             snap_o.pop("plugin.json")
-            self.assertEqual(diff_snapshots(snap_b, snap_o), [])
+            only_b = sorted(set(snap_b) - set(snap_o))
+            only_o = sorted(set(snap_o) - set(snap_b))
+            self.assertEqual(only_o, [])
+            self.assertTrue(only_b)
+            for rel in only_b:
+                parts = Path(rel).parts
+                self.assertEqual(parts[0], "skills", msg=rel)
+                self.assertIn(parts[1], manifest.colliding_skill_dirs, msg=rel)
+            common_b = {k: v for k, v in snap_b.items() if k in snap_o}
+            self.assertEqual(diff_snapshots(common_b, snap_o), [])
 
             src_fix = build_standard_reconciliation_fixture(
                 base / "fix_src",

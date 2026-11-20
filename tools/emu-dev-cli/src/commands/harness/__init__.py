@@ -28,12 +28,17 @@ from commands.harness.guardrails import (
 )
 from commands.harness.ledger import SessionLedgerStore, get_harness_base_dir
 from commands.harness.mcp_server import run_stdio_mcp_server
+from commands.harness.payloads import build_harness_uninstall_payload
 from commands.harness.plugin_installer import (
     get_harness_plugin_status,
     install_harness_plugin,
     uninstall_harness_plugin,
 )
 from commands.harness.presets import list_harness_presets
+from commands.harness.pstack_bundle_cmd import (
+    HarnessPstackBundleCommand,
+    register_pstack_bundle_parser,
+)
 from commands.harness.review_history import (
     build_wave_metrics,
     load_recent_swarm_metrics,
@@ -296,6 +301,7 @@ class HarnessCommand(Command[argparse.Namespace, Dict[str, Any]]):
             "mcp-server": HarnessMcpServerCommand(),
             "presets": HarnessPresetsCommand(),
             "review-swarm": HarnessReviewSwarmCommand(),
+            "pstack-bundle": HarnessPstackBundleCommand(),
         }
 
     def validate(
@@ -377,7 +383,8 @@ def register_parser(subparsers: Any) -> None:
     install_p = _register_install_parser(harness_subparsers)
     core_parsers = _register_core_subparsers(harness_subparsers)
     swarm_p = _register_review_swarm_parser(harness_subparsers)
-    for sub_p in (install_p, *core_parsers, swarm_p):
+    pstack_p = register_pstack_bundle_parser(harness_subparsers)
+    for sub_p in (install_p, *core_parsers, swarm_p, pstack_p):
         sub_p.add_argument(
             "--json",
             action="store_true",
@@ -443,16 +450,7 @@ def run_harness_uninstall(
     json_mode = getattr(args, "json", False)
     target_dir = Path(args.target_dir) if getattr(args, "target_dir", None) else None
     report = uninstall_harness_plugin(target_dir=target_dir)
-    res_payload = {
-        "status": "success",
-        "action": "harness uninstall",
-        "summary": (
-            f"Removed aemu-harness plugin from {report['plugin_dir']}"
-            if report.get("removed")
-            else f"No plugin directory found at {report['plugin_dir']}"
-        ),
-        "details": report,
-    }
+    res_payload = build_harness_uninstall_payload(report)
     if render_output:
         print_result(
             res_payload,

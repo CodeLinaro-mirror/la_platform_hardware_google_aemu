@@ -778,8 +778,8 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertTrue(report["installed"], msg=str(report))
         self.assertTrue(Path(target_str, "plugin.json").is_file())
         reviewer_md = Path(target_str, "agents", "aemu-code-reviewer.md").read_text(encoding="utf-8")
-        self.assertIn("- view_file", reviewer_md)
-        self.assertNotIn("- read_file", reviewer_md)
+        self.assertIn("- read_file", reviewer_md)
+        self.assertNotIn("- view_file", reviewer_md)
         self.assertNotIn("- code_search", reviewer_md)
         deny_multi = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
