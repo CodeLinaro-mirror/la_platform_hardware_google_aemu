@@ -1631,7 +1631,7 @@ fn test_non_ascii_utf8_paths_tmpdir_and_avd_names() {
         },
     );
     let dash = crate::ui::build_dashboard(crate::ui::DashboardInput {
-        host_stats: &crate::initial_host_stats(),
+        host_stats: &crate::host::HostStats::initial(),
         guest_results: &guest_results,
         prev_stats: &mut HashMap::new(),
         iter_count: 1,

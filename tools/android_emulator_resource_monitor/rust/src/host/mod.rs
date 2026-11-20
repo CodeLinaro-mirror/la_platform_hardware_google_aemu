@@ -61,6 +61,34 @@ pub(crate) struct HostStats {
 }
 
 impl HostStats {
+    pub(crate) fn initial() -> Self {
+        Self {
+            cpu_usage: 0.0,
+            ram_used_gb: 0.0,
+            ram_total_gb: 0.0,
+            ram_percent: 0.0,
+            swap_used_gb: 0.0,
+            swap_total_gb: 0.0,
+            swap_percent: 0.0,
+            disk_read_mbs: 0.0,
+            disk_write_mbs: 0.0,
+            emulators: vec![],
+            netsim_cpu: 0.0,
+            netsim_ram_mb: 0.0,
+            netsim_count: 0,
+            netsim_daemons: vec![],
+            emu_groups: std::collections::HashMap::new(),
+            gpu_percent: None,
+            gpu_memory_mb: None,
+            thermal_temp: None,
+            paging_str: "Calculating...".to_string(),
+            paging_in: 0.0,
+            paging_out: 0.0,
+            battery_str: "Calculating...".to_string(),
+            battery_percent: None,
+        }
+    }
+
     /// Returns `(avd_id, display_name)` for `serial` from host emulator groups,
     /// falling back to `EmulatorProcess::avd_name` when no group metadata exists.
     pub(crate) fn emulator_identity(&self, serial: &str) -> (Option<&str>, Option<&str>) {
@@ -74,7 +102,7 @@ impl HostStats {
         let emu_avd = self
             .emulators
             .iter()
-            .find(|emu| crate::serial_matches_emu_port(serial, emu.port))
+            .find(|emu| serial_matches_emu_port(serial, emu.port))
             .and_then(|emu| emu.avd_name.as_deref())
             .filter(|s| !s.is_empty());
         (emu_avd, None)
@@ -686,3 +714,14 @@ pub(crate) fn get_static_hardware_info() -> String {
 #[cfg(test)]
 #[path = "../../tests/host/host_test.rs"]
 mod tests;
+
+pub(crate) fn parse_serial_port(serial: &str) -> Option<u16> {
+    serial.strip_prefix("emulator-").and_then(|s| s.parse::<u16>().ok())
+}
+
+pub(crate) fn serial_matches_emu_port(serial: &str, emu_port: Option<u16>) -> bool {
+    match (parse_serial_port(serial), emu_port) {
+        (Some(serial_port), Some(port)) => serial_port == port,
+        _ => false,
+    }
+}
