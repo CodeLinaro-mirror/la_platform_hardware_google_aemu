@@ -132,6 +132,10 @@ py_library(
             "**/test_*.py",
         ],
     ),
+    data = glob([
+        "src/core/web/*.js",
+        "src/core/web/*.json",
+    ]),
     # do not sort
     imports = [
         "src",
@@ -314,6 +318,9 @@ CORE_ONLY_TEST_FILES = glob(
 
 TEST_EXTRA_DATA = {
     "tests/core/architecture_ratchet_test.py": [":ratchet_test_tree_data"],
+    "tests/core/web_preview_sandbox_test.py": [
+        "@rules_nodejs//nodejs:current_node_toolchain",
+    ],
     "tests/gerrit/ui_assets_test.py": [
         "@rules_nodejs//nodejs:current_node_toolchain",
     ],
@@ -324,11 +331,15 @@ TEST_EXTRA_DATA = {
 }
 
 TEST_EXTRA_ENV = {
+    "tests/core/web_preview_sandbox_test.py": {"NODE_BIN": "$(NODE_PATH)"},
     "tests/gerrit/ui_assets_test.py": {"NODE_BIN": "$(NODE_PATH)"},
     "tests/gerrit_ui_test.py": {"NODE_BIN": "$(NODE_PATH)"},
 }
 
 TEST_EXTRA_TOOLCHAINS = {
+    "tests/core/web_preview_sandbox_test.py": [
+        "@rules_nodejs//nodejs:current_node_toolchain",
+    ],
     "tests/gerrit/ui_assets_test.py": [
         "@rules_nodejs//nodejs:current_node_toolchain",
     ],
