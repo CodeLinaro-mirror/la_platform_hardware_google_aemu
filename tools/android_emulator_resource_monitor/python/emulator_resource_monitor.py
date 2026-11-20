@@ -8,13 +8,12 @@ Optional: pip install GPUtil plotille (for discrete GPU tracking and ASCII chart
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import signal
 
-# Enable ANSI escape color codes natively for Windows CMD/PowerShell BEFORE any printing
 if os.name == 'nt':
-    os.system("")
     try:
         # Enforce UTF-8 to prevent Plotille Braille characters from crashing Windows terminals
         sys.stdout.reconfigure(encoding='utf-8')
@@ -38,7 +37,8 @@ import stat
 import traceback
 import dataclasses
 from collections import deque, namedtuple
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from enum import Enum
 from typing import (Any, Dict, List, NamedTuple, Optional, Set, Tuple)
 
 missing_deps = []
@@ -56,10 +56,12 @@ except ImportError:
 
 if missing_deps:
     print(
-        f"\033[91m[Error] Missing strictly required package: {', '.join(missing_deps)}\033[0m"
+        f"\033[91m[Error] Missing strictly required package: {', '.join(missing_deps)}\033[0m",
+        file=sys.stderr,
     )
     print(
-        f"\033[93mPlease install it via pip:\033[0m pip install {' '.join(missing_deps)}"
+        f"\033[93mPlease install it via pip:\033[0m pip install {' '.join(missing_deps)}",
+        file=sys.stderr,
     )
     sys.exit(1)
 
@@ -86,8 +88,21 @@ RE_GUEST_ERRS = re.compile(r'(\d+)\s*errs', re.IGNORECASE)
 RE_GUEST_PCT_EXTRACT = re.compile(r'(\d+)%')
 
 
+_WINDOWS_VT_ENABLED = False
+
+
+def _enable_windows_vt_mode():
+    """Enables ANSI escape sequences on Windows consoles when entering TTY text mode."""
+    global _WINDOWS_VT_ENABLED
+    if os.name == 'nt' and not _WINDOWS_VT_ENABLED and sys.stdout.isatty():
+        os.system("")
+        _WINDOWS_VT_ENABLED = True
+
+
 def setup_alt_screen(is_once, headless):
     """Enters TUI alternate buffer and hides cursor to prevent terminal scrollback pollution."""
+    if not headless:
+        _enable_windows_vt_mode()
     if not is_once and not headless and sys.stdout.isatty():
         sys.stdout.write('\033[?1049h\033[?25l\033[H')
         sys.stdout.flush()
@@ -110,14 +125,32 @@ def _validate_sudo_user(raw):
     return u
 
 
-def find_adb():
+def _path_is_runnable_if_stat_available(path, is_windows=False):
+    """Checks regular-file + execute bit when `os.stat` succeeds (rejects dirs/non-exec)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    if is_windows:
+        return True
+    return bool(stat.S_IMODE(st.st_mode) & 0o111)
+
+
+def discover_adb_path(is_windows: Optional[bool] = None) -> Optional[str]:
+    """Discovers an existing `adb` binary from PATH or SDK locations, or returns None."""
+    if is_windows is None:
+        is_windows = (os.name == 'nt')
     if adb_path := shutil.which("adb"):
-        return adb_path
+        if _path_is_runnable_if_stat_available(adb_path, is_windows=is_windows):
+            return adb_path
     for env in ['ANDROID_HOME', 'ANDROID_SDK_ROOT']:
         if env_path := os.environ.get(env):
             adb_exe = os.path.join(env_path, "platform-tools",
-                                   "adb" + (".exe" if os.name == 'nt' else ""))
-            if os.path.exists(adb_exe):
+                                   "adb" + (".exe" if is_windows else ""))
+            if os.path.exists(adb_exe) and _path_is_runnable_if_stat_available(
+                    adb_exe, is_windows=is_windows):
                 return adb_exe
 
     home = pathlib.Path.home()
@@ -130,7 +163,7 @@ def find_adb():
 
     s_user = (_validate_sudo_user(os.environ.get('SUDO_USER'))
               if hasattr(os, 'geteuid') and os.geteuid() == 0 else None)
-    if s_user and platform.system() != "Windows":
+    if s_user and not is_windows and platform.system() != "Windows":
         try:
             import pwd
             user_home = pathlib.Path(pwd.getpwnam(s_user).pw_dir)
@@ -138,48 +171,137 @@ def find_adb():
                 user_home / "Library" / "Android" / "sdk" / "platform-tools" /
                 "adb", user_home / "Android" / "Sdk" / "platform-tools" / "adb"
             ])
-        except Exception:
+        except (ImportError, KeyError, OSError):
+            # pwd may be unavailable or SUDO_USER absent from the passwd DB.
             pass
 
     for p in defaults:
-        if p.exists():
+        if p.exists() and _path_is_runnable_if_stat_available(
+                str(p), is_windows=is_windows):
             return str(p)
-    return "adb"
+    return None
 
 
-ADB_PATH = find_adb()
+def find_adb():
+    return discover_adb_path() or "adb"
+
+
+ADB_PATH: Optional[str] = None
 sudo_user = _validate_sudo_user(os.environ.get('SUDO_USER'))
 
+_ACTIVE_CHILD_PROCS_LOCK = threading.Lock()
+_ACTIVE_CHILD_PROCS: set[Any] = set()
+_SHUTDOWN_CHILD_PROCS = False
 
-def run_cmd(cmd, timeout=5, stderr_devnull=False):
+
+def _reset_child_proc_shutdown() -> None:
+    global _SHUTDOWN_CHILD_PROCS
+    with _ACTIVE_CHILD_PROCS_LOCK:
+        _SHUTDOWN_CHILD_PROCS = False
+
+
+def _terminate_active_child_procs(*, block_workers: bool = True) -> None:
+    """Terminates and reaps any in-flight `run_cmd` child processes on shutdown."""
+    global _SHUTDOWN_CHILD_PROCS
+    with _ACTIVE_CHILD_PROCS_LOCK:
+        if block_workers:
+            _SHUTDOWN_CHILD_PROCS = True
+        procs = list(_ACTIVE_CHILD_PROCS)
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            # Child process may have already exited before kill().
+            pass
+    for proc in procs:
+        try:
+            proc.wait(timeout=0.2)
+        except (OSError, subprocess.SubprocessError):
+            # Best-effort reaping during shutdown; child may exit after timeout.
+            pass
+
+
+class _CmdOutput(str):
+    """`str` subclass preserving whether `run_cmd` hit `subprocess.TimeoutExpired`."""
+
+    timed_out: bool = False
+
+    def __new__(cls, text: str = "", *, timed_out: bool = False) -> _CmdOutput:
+        obj = super().__new__(cls, text)
+        obj.timed_out = bool(timed_out)
+        return obj
+
+
+def _run_popen_tracked(cmd: list[str], timeout: float | None,
+                       stderr_target: Any, kwargs: dict[str, Any]) -> str:
+    is_worker = threading.current_thread() is not threading.main_thread()
+    with _ACTIVE_CHILD_PROCS_LOCK:
+        if is_worker and _SHUTDOWN_CHILD_PROCS:
+            return ""
+    proc = subprocess.Popen(cmd,
+                            stdout=subprocess.PIPE,
+                            stderr=stderr_target,
+                            text=True,
+                            errors='replace',
+                            **kwargs)
+    with _ACTIVE_CHILD_PROCS_LOCK:
+        if is_worker and _SHUTDOWN_CHILD_PROCS:
+            abort_now = True
+        else:
+            abort_now = False
+            _ACTIVE_CHILD_PROCS.add(proc)
+    if abort_now:
+        try:
+            proc.kill()
+            proc.wait(timeout=0.2)
+        except (OSError, subprocess.SubprocessError):
+            # Child may already have exited while aborting during shutdown.
+            pass
+        return ""
+    try:
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            return out or ""
+        except subprocess.TimeoutExpired as e:
+            proc.kill()
+            try:
+                tail, _ = proc.communicate(timeout=0.5)
+            except (OSError, subprocess.SubprocessError):
+                # Partial output drain after kill is best-effort.
+                tail = None
+            out = e.stdout if e.stdout is not None else tail
+            if isinstance(out, bytes):
+                out = out.decode('utf-8', errors='replace')
+            return _CmdOutput(out or "", timed_out=True)
+    finally:
+        with _ACTIVE_CHILD_PROCS_LOCK:
+            _ACTIVE_CHILD_PROCS.discard(proc)
+
+
+def run_cmd(cmd, timeout=5, stderr_devnull=False, adb_path=None):
     try:
         cmd = list(cmd)
-        kwargs = {'stdin': subprocess.DEVNULL}
+        kwargs: dict[str, Any] = {'stdin': subprocess.DEVNULL}
         if platform.system() == "Windows":
             kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW',
                                               0x08000000)
 
         if cmd[0] == 'adb':
-            cmd[0] = ADB_PATH
+            if adb_path is not None:
+                cmd[0] = adb_path
+            else:
+                global ADB_PATH
+                if ADB_PATH is None:
+                    ADB_PATH = find_adb()
+                cmd[0] = ADB_PATH
             valid_sudo = _validate_sudo_user(sudo_user)
             if valid_sudo and hasattr(os, 'geteuid') and os.geteuid() == 0:
-                cmd = ['sudo', '-n', '-u', valid_sudo] + cmd
+                cmd = ['sudo', '-n', '-u', valid_sudo, '--'] + cmd
 
-        stderr_target = subprocess.DEVNULL if stderr_devnull else subprocess.STDOUT
-        result = subprocess.run(cmd,
-                                stdout=subprocess.PIPE,
-                                stderr=stderr_target,
-                                text=True,
-                                errors='replace',
-                                timeout=timeout,
-                                **kwargs)
-        return result.stdout
-    except subprocess.TimeoutExpired as e:
-        out = e.stdout
-        # Hardened safety decode fixes a known Py3.8 bug where timeouts bypass text=True bounds
-        if isinstance(out, bytes):
-            out = out.decode('utf-8', errors='replace')
-        return out or ""
+        stderr_target = (subprocess.DEVNULL
+                         if stderr_devnull else subprocess.STDOUT)
+        return _run_popen_tracked(cmd, timeout, stderr_target, kwargs)
     except Exception:
         return ""
 
@@ -265,8 +387,8 @@ def get_static_hardware_info():
     return f"{os_str} | {cpu_str} | {ram_str} RAM | GPU: {gpu_str}"
 
 
-def get_devices():
-    out = run_cmd(['adb', 'devices'], timeout=5)
+def get_devices(adb_path=None):
+    out = run_cmd(['adb', 'devices'], timeout=5, adb_path=adb_path)
     devices = {}
     for line in out.splitlines():
         line = line.strip()
@@ -1564,18 +1686,46 @@ def _json_whole_seconds(value):
     return int(value)
 
 
+def _is_placeholder_avd(name):
+    return not name or str(name).strip().lower() == 'dummy'
+
+
+def _prefer_authoritative_avd(*candidates):
+    """Returns the first non-placeholder AVD label, else the first truthy one."""
+    for cand in candidates:
+        if cand and not _is_placeholder_avd(cand):
+            return cand
+    for cand in candidates:
+        if cand:
+            return cand
+    return None
+
+
+def _resolve_group_avd(avd_id, avd_name, display_name):
+    """Resolves final group AVD identity matching Rust's finalize_port_group precedence."""
+    norm_display = (display_name.replace(' ', '_')
+                    if display_name and not _is_placeholder_avd(display_name)
+                    else None)
+    return _prefer_authoritative_avd(avd_id, avd_name, norm_display)
+
+
 def _merge_discovery_ini(disc, port, avd_id, display_name, grpc_endpoint):
     """Fills fields the cmdline lacks from a pid_<pid>.ini dict.
 
     As in Rust, the display name comes only from avd.name, with '_' shown as
-    a space, and port.serial is a u16 above 0.
+    a space, and port.serial is a u16 above 0. Final fallback from display_name
+    to avd_id happens after hierarchy/group merging via `_resolve_group_avd`.
     """
     if not port:
         port = _parse_decimal(disc.get('port.serial'), _U16_MAX) or port
-    if not avd_id and disc.get('avd.id'):
-        avd_id = disc['avd.id']
-    if not display_name and disc.get('avd.name'):
-        display_name = disc['avd.name'].replace('_', ' ')
+    disc_avd_id = disc.get('avd.id')
+    disc_avd_name = disc.get('avd.name')
+    if (_is_placeholder_avd(avd_id) and disc_avd_id and
+            not _is_placeholder_avd(disc_avd_id)):
+        avd_id = disc_avd_id
+    if (_is_placeholder_avd(display_name) and disc_avd_name and
+            not _is_placeholder_avd(disc_avd_name)):
+        display_name = disc_avd_name.replace('_', ' ')
     if not grpc_endpoint and disc.get('netsim.endpoint'):
         grpc_endpoint = disc['netsim.endpoint']
     return port, avd_id, display_name, grpc_endpoint
@@ -1762,18 +1912,19 @@ class _EmuSample:
         if self.port is None and src.port is not None:
             self.port = src.port
             changed = True
-        if not self.avd_id and src.avd_id:
-            self.avd_id = src.avd_id
+        best_avd_id = _prefer_authoritative_avd(self.avd_id, src.avd_id)
+        if best_avd_id != self.avd_id:
+            self.avd_id = best_avd_id
             changed = True
-        if self.avd_id:
-            if self.avd_name != self.avd_id:
-                self.avd_name = self.avd_id
-                changed = True
-        elif not self.avd_name and src.avd_name:
-            self.avd_name = src.avd_name
+        best_avd_name = _prefer_authoritative_avd(self.avd_id, self.avd_name,
+                                                  src.avd_name)
+        if best_avd_name != self.avd_name:
+            self.avd_name = best_avd_name
             changed = True
-        if not self.display_name and src.display_name:
-            self.display_name = src.display_name
+        best_display = _prefer_authoritative_avd(self.display_name,
+                                                 src.display_name)
+        if best_display != self.display_name:
+            self.display_name = best_display
             changed = True
         if not self.grpc_endpoint and src.grpc_endpoint:
             self.grpc_endpoint = src.grpc_endpoint
@@ -1874,7 +2025,8 @@ def _accumulate_emu_sample(accumulated_emus: Dict[str, Dict[str, Any]],
             'max_rss': sample.rss,
             'avd_id': sample.avd_id,
             'display_name': sample.display_name,
-            'avd_name': sample.avd_id or sample.avd_name,
+            'avd_name': _prefer_authoritative_avd(sample.avd_id,
+                                                  sample.avd_name),
             'grpc_endpoint': sample.grpc_endpoint,
             'no_netsim': sample.no_netsim,
             'pids': {sample.pid} if sample.pid is not None else set(),
@@ -1920,16 +2072,16 @@ def _accumulate_emu_sample(accumulated_emus: Dict[str, Dict[str, Any]],
         entry['primary_pid'] = sample.pid
         entry['primary_ctime'] = sample.ctime
 
-    if sample.avd_id and not entry['avd_id']:
-        entry['avd_id'] = sample.avd_id
-    if sample.display_name and not entry['display_name']:
-        entry['display_name'] = sample.display_name
+    entry['avd_id'] = _prefer_authoritative_avd(entry['avd_id'], sample.avd_id)
+    entry['display_name'] = _prefer_authoritative_avd(entry['display_name'],
+                                                      sample.display_name)
     if sample.grpc_endpoint and not entry['grpc_endpoint']:
         entry['grpc_endpoint'] = sample.grpc_endpoint
     if sample.no_netsim:
         entry['no_netsim'] = True
-    entry['avd_name'] = (entry['avd_id'] or entry['avd_name'] or
-                         sample.avd_name)
+    entry['avd_name'] = _prefer_authoritative_avd(entry['avd_id'],
+                                                  entry['avd_name'],
+                                                  sample.avd_name)
 
 
 def get_process_stats():
@@ -2142,8 +2294,9 @@ def get_process_stats():
                          cmd_grpc_endpoint,
                          cmd_no_netsim) = _parse_cmdline_details(cmdline)
                         port = port if port is not None else cmd_port
-                        avd_id = avd_id or cmd_avd_id
-                        avd_name = avd_id or avd_name or cmd_avd_name
+                        avd_id = _prefer_authoritative_avd(avd_id, cmd_avd_id)
+                        avd_name = _prefer_authoritative_avd(
+                            avd_id, avd_name, cmd_avd_name)
                         grpc_endpoint = grpc_endpoint or cmd_grpc_endpoint
                         no_netsim = no_netsim or cmd_no_netsim
                 # The emulator writes pid_<pid>.ini after the worker starts,
@@ -2155,7 +2308,7 @@ def get_process_stats():
                         (port, avd_id, display_name,
                          grpc_endpoint) = _merge_discovery_ini(
                              disc, port, avd_id, display_name, grpc_endpoint)
-                        avd_name = avd_id or avd_name
+                        avd_name = _prefer_authoritative_avd(avd_id, avd_name)
                         ini_resolved = True
                 if not port and not unmapped_timeout:
                     port = _find_listening_console_port(cached_proc)
@@ -2187,7 +2340,7 @@ def get_process_stats():
                     (port, avd_id, display_name,
                      grpc_endpoint) = _merge_discovery_ini(
                          disc, port, avd_id, display_name, grpc_endpoint)
-                    avd_name = avd_id or avd_name
+                    avd_name = _prefer_authoritative_avd(avd_id, avd_name)
 
                 if not port:
                     port = _find_listening_console_port(cached_proc)
@@ -2245,9 +2398,13 @@ def get_process_stats():
         qemu_pids[serial] = entry['primary_pid']
         primary_proc_id[serial] = (entry['primary_pid'], entry['primary_ctime'])
         group_pids[serial] = set(entry['pids'])
-        # As in Rust, a cmdline avd_name= is the AVD id when nothing better
-        # is known.
-        entry['avd_id'] = entry['avd_id'] or entry['avd_name']
+        # Match Rust finalize_port_group precedence: authoritative avd_id,
+        # authoritative cmdline avd_name=, normalized display_name, then
+        # non-empty placeholder fallback.
+        resolved_avd = _resolve_group_avd(entry['avd_id'], entry['avd_name'],
+                                          entry['display_name'])
+        entry['avd_id'] = resolved_avd
+        entry['avd_name'] = resolved_avd
         group_info[serial] = entry
         if entry['avd_name']:
             qemu_avds[serial] = entry['avd_name']
@@ -2373,30 +2530,14 @@ def _parse_mac_vm_stat_used_bytes(out: Optional[str]) -> Optional[int]:
     return used_pages * page_size
 
 
-def get_host_stats():
-    global _LAST_DISK_IO, _LAST_DISK_TIME, _LAST_PAGING_SAMPLE_TIME
-    os_name = platform.system()
-    host_total = f"{host_cpu_percent():.1f}%"
-
-    mem = psutil.virtual_memory()
-    host_ram = f"{mem.percent:.1f}% ({mem.used / (1024**3):.1f}GB/{mem.total / (1024**3):.1f}GB)"
-
-    swap = psutil.swap_memory()
-    host_swap = f"{swap.percent:.1f}% ({swap.used / (1024**3):.1f}GB/{swap.total / (1024**3):.1f}GB)"
-
-    qemu_stats, unmapped_qemu, netsim_str, netsim_ram_str, qemu_pids, qemu_avds = get_process_stats(
-    )
-
+def _read_paging_counters(os_name: str,
+                          vm_stat_out: str | None = None) -> tuple[int, int]:
+    """Reads cumulative OS paging counters from vm_stat or /proc/vmstat."""
     pgin, pgout = 0, 0
     if os_name == "Darwin":
-        vm_stat_out = run_cmd(['vm_stat'], timeout=2)
-        mac_used = _parse_mac_vm_stat_used_bytes(vm_stat_out)
-        if mac_used is not None and mem.total > 0:
-            mac_pct = (mac_used / mem.total) * 100.0
-            host_ram = (f"{mac_pct:.1f}% "
-                        f"({mac_used / (1024**3):.1f}GB/"
-                        f"{mem.total / (1024**3):.1f}GB)")
-        for line in vm_stat_out.splitlines():
+        out = (run_cmd(['vm_stat'], timeout=2)
+               if vm_stat_out is None else vm_stat_out)
+        for line in out.splitlines():
             if ("Pages paged in:" in line or
                     "Pageins:" in line) and (m := RE_FLOAT.search(line)):
                 pgin = int(float(m.group(1)))
@@ -2411,8 +2552,36 @@ def get_host_stats():
                 pgin = int(m_in.group(1))
             if m_out := re.search(r'pgpgout\s+(\d+)', content):
                 pgout = int(m_out.group(1))
-        except Exception:
+        except (OSError, ValueError):
+            # /proc/vmstat may be unreadable in restricted containers.
             pass
+    return pgin, pgout
+
+
+def get_host_stats():
+    global _LAST_DISK_IO, _LAST_DISK_TIME, _LAST_PAGING_SAMPLE_TIME
+    os_name = platform.system()
+    host_total = f"{host_cpu_percent():.1f}%"
+
+    mem = psutil.virtual_memory()
+    host_ram = f"{mem.percent:.1f}% ({mem.used / (1024**3):.1f}GB/{mem.total / (1024**3):.1f}GB)"
+
+    swap = psutil.swap_memory()
+    host_swap = f"{swap.percent:.1f}% ({swap.used / (1024**3):.1f}GB/{swap.total / (1024**3):.1f}GB)"
+
+    qemu_stats, unmapped_qemu, netsim_str, netsim_ram_str, qemu_pids, qemu_avds = get_process_stats(
+    )
+
+    vm_stat_out = None
+    if os_name == "Darwin":
+        vm_stat_out = run_cmd(['vm_stat'], timeout=2)
+        mac_used = _parse_mac_vm_stat_used_bytes(vm_stat_out)
+        if mac_used is not None and mem.total > 0:
+            mac_pct = (mac_used / mem.total) * 100.0
+            host_ram = (f"{mac_pct:.1f}% "
+                        f"({mac_used / (1024**3):.1f}GB/"
+                        f"{mem.total / (1024**3):.1f}GB)")
+    pgin, pgout = _read_paging_counters(os_name, vm_stat_out=vm_stat_out)
     _LAST_PAGING_SAMPLE_TIME = time.monotonic()
 
     gpu_load, gpu_ram = get_gpu_stats()
@@ -2488,11 +2657,14 @@ def get_host_stats():
     return host_total, qemu_stats, netsim_str, host_ram, host_swap, pgin, pgout, unmapped_qemu, netsim_ram_str, qemu_pids, gpu_load, gpu_ram, emu_gpu_stats, temp_str, disk_str, read_mb, write_mb, batt_str, qemu_avds
 
 
-def get_guest_stats(serial, known_model, is_booting, status):
+def get_guest_stats(serial, known_model, is_booting, status, adb_path=None):
     if status != 'device':
         return known_model if known_model else f"Unknown ({status})", bool(
             is_booting
         ), f"N/A ({status})", f"N/A ({status})", f"N/A ({status})", f"N/A ({status})"
+
+    def _run_adb(cmd, timeout):
+        return run_cmd(cmd, timeout=timeout, adb_path=adb_path)
 
     model = known_model
     if not model or "android" not in model.lower(
@@ -2500,8 +2672,8 @@ def get_guest_stats(serial, known_model, is_booting, status):
     ) or "adb:" in model.lower() or "offline" in model.lower() or (
             "Res: N/A" in model and (is_booting is None or is_booting)):
         script = 'm=$(getprop ro.product.model); v=$(getprop ro.build.version.release); a=$(getprop ro.build.version.sdk); b=$(getprop ro.build.id); w=$(wm size 2>/dev/null); c=$(getprop sys.boot_completed); echo "$m|!|$v|!|$a|!|$b|!|$w|!|$c"'
-        m_out = run_cmd(['adb', '-s', serial, 'shell', script],
-                        timeout=2).strip()
+        m_out = _run_adb(['adb', '-s', serial, 'shell', script],
+                         timeout=2).strip()
         if m_out and not any(err in m_out.lower()
                              for err in ("error:", "adb:", "offline")):
             parts = m_out.split('|!|')
@@ -2525,7 +2697,7 @@ def get_guest_stats(serial, known_model, is_booting, status):
     # getprop (still booting) is not mistaken for a truncated reply.
     batch_script += "; echo '===ADB_MON_SPLIT==='"
 
-    out = run_cmd(['adb', '-s', serial, 'shell', batch_script], timeout=2.5)
+    out = _run_adb(['adb', '-s', serial, 'shell', batch_script], timeout=2.5)
 
     if out and not any(err in out.lower(
     ) for err in ["no devices", "offline", "unauthorized", "error:", "adb:"]):
@@ -2596,11 +2768,11 @@ def get_guest_stats(serial, known_model, is_booting, status):
     # rejects `-b`, so the guest shell falls back to an integer delay. Toolbox
     # top also dies of a divide-by-zero when its first frame spans no clock
     # ticks, so the fallback gets a second try.
-    out = run_cmd([
+    out = _run_adb([
         'adb', '-s', serial, 'shell',
         'top -b -n 2 -d 0.2 || top -n 2 -d 1 || top -n 2 -d 1'
     ],
-                  timeout=3)
+                   timeout=3)
 
     if out:
         out = RE_ANSI.sub('', out)
@@ -6633,7 +6805,7 @@ def format_boot_log(entries):
     return lines
 
 
-def _build_summary_lines(summary_data, end_time, ts_data):
+def _build_summary_lines(summary_data, end_time, ts_data, adb_path=None):
     duration = max(0.1, end_time - summary_data['start_time'])
 
     def get_p95(col_name):
@@ -6698,7 +6870,10 @@ def _build_summary_lines(summary_data, end_time, ts_data):
     adb_ver = summary_data.get('adb_version')
     if not adb_ver:
         adb_ver = "N/A"
-        adb_out = run_cmd(['adb', 'version'], timeout=2, stderr_devnull=True)
+        adb_out = run_cmd(['adb', 'version'],
+                          timeout=2,
+                          stderr_devnull=True,
+                          adb_path=adb_path)
         if adb_out:
             out_lines = adb_out.splitlines()
             if out_lines:
@@ -7049,29 +7224,79 @@ def _build_summary_lines(summary_data, end_time, ts_data):
     return lines
 
 
+def _expand_tilde_path(raw: str, home: str | None = None) -> str:
+    """Expands leading tilde paths using os.path.expanduser by default."""
+    if not raw:
+        return raw
+    if home is None:
+        return os.path.expanduser(raw)
+    if not home:
+        return raw
+    if raw == '~':
+        return home
+    if raw.startswith('~/') or raw.startswith('~\\'):
+        rest = raw[2:].lstrip('/\\')
+        if not rest:
+            return home
+        sep = '\\' if ('\\' in home and '/' not in home) else '/'
+        return home.rstrip('/\\') + sep + rest
+    return raw
+
+
+def _resolve_output_dir(raw: str | None, home: str | None = None) -> str:
+    if raw is None or not str(raw).strip():
+        return '.'
+    return _expand_tilde_path(str(raw), home=home) or '.'
+
+
+_SAVE_REMEDIATION_HINT = (
+    "Check --out-dir permissions, open file locks, and available disk space.")
+
+
+def _format_save_error(kind: str, path: str, err: Exception) -> str:
+    return (f"Failed to write {kind} '{path}': {err}. "
+            f"{_SAVE_REMEDIATION_HINT}")
+
+
+class SaveOutcome(NamedTuple):
+    txt_path: str | None = None
+    csv_path: str | None = None
+    errors: tuple[str, ...] = ()
+
+
 def save_summary(summary_data,
                  end_time,
                  save_csv=False,
                  save_txt=True,
                  out_dir='.',
-                 is_autosave=False):
+                 is_autosave=False,
+                 *,
+                 print_console=True,
+                 print_status_lines=True,
+                 adb_path=None):
     if summary_data.get('iterations',
                         0) == 0 and (not save_csv or
                                      not summary_data.get('time_series', [])):
-        return
+        return SaveOutcome()
 
     ts_data = list(summary_data.get('time_series', []))
-    lines = (_build_summary_lines(summary_data, end_time, ts_data) if
-             (save_txt or not is_autosave) else [])
+    should_build_text = save_txt or (print_console and not is_autosave)
+    lines = (_build_summary_lines(
+        summary_data, end_time, ts_data, adb_path=adb_path)
+             if should_build_text else [])
 
-    out_dir_expanded = os.path.expanduser(out_dir) or '.'
+    out_dir_expanded = _resolve_output_dir(out_dir)
     if save_txt or (save_csv and ts_data):
         try:
             os.makedirs(out_dir_expanded, exist_ok=True)
-        except Exception:
+        except OSError:
+            # Write errors are surfaced cleanly per file below.
             pass
 
     file_ts = time.strftime('%Y%m%d_%H%M%S')
+    errors: list[str] = []
+    txt_path: Optional[str] = None
+    csv_path: Optional[str] = None
 
     txt_ok = not save_txt
     if save_txt:
@@ -7082,15 +7307,17 @@ def save_summary(summary_data,
             with open(filename, 'w', encoding='utf-8') as f:
                 f.write('\n'.join(lines))
             txt_ok = True
-            if not is_autosave:
+            txt_path = filename
+            if print_status_lines and not is_autosave:
                 print(
                     f"\n{Colors.GREEN}Session summary saved to {Colors.BOLD}{pathlib.Path(os.path.abspath(filename)).as_uri()}{Colors.RESET}"
                 )
         except Exception as e:
-            print(
-                f"\n{Colors.RED}Failed to save summary file: {e}{Colors.RESET}")
+            msg = _format_save_error('summary file', filename, e)
+            errors.append(msg)
+            print(f"\n{Colors.RED}{msg}{Colors.RESET}", file=sys.stderr)
 
-    if not is_autosave:
+    if print_console and not is_autosave:
         # Print summary to console as requested by user
         print("\n" + "=" * 60)
         print("SESSION SUMMARY (Console Output)")
@@ -7139,26 +7366,34 @@ def save_summary(summary_data,
                     writer.writerow(row_copy)
 
             csv_ok = True
-            if not is_autosave:
+            csv_path = csv_filename
+            if print_status_lines and not is_autosave:
                 print(
                     f"{Colors.GREEN}CSV exported to {Colors.BOLD}{pathlib.Path(os.path.abspath(csv_filename)).as_uri()}{Colors.RESET}"
                 )
         except Exception as e:
-            print(f"\n{Colors.RED}Failed to export CSV file: {e}{Colors.RESET}")
+            msg = _format_save_error('CSV file', csv_filename, e)
+            errors.append(msg)
+            print(f"\n{Colors.RED}{msg}{Colors.RESET}", file=sys.stderr)
 
     if not is_autosave:
-        for ok, cleanup_file in [
-            (txt_ok, "device_monitor_summary_autosave.txt"),
-            (csv_ok, "device_monitor_summary_autosave.csv"),
+        for should_clean, cleanup_file in [
+            (save_txt and txt_ok, "device_monitor_summary_autosave.txt"),
+            (save_csv and bool(ts_data) and
+             csv_ok, "device_monitor_summary_autosave.csv"),
         ]:
-            if not ok:
+            if not should_clean:
                 continue
             target = os.path.join(out_dir_expanded, cleanup_file)
             try:
                 if os.path.exists(target):
                     os.remove(target)
-            except Exception:
+            except OSError:
+                # Best-effort cleanup of superseded autosave file.
                 pass
+    return SaveOutcome(txt_path=txt_path,
+                        csv_path=csv_path,
+                        errors=tuple(errors))
 
 
 def handle_sigterm(signum, frame):
@@ -9076,9 +9311,16 @@ class _MonitorSession:
             time.sleep(sleep_time)
 
     def _finish(self) -> None:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if hasattr(signal, 'SIGBREAK'):
+                signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+        except (ValueError, OSError):
+            # Signal masking is unavailable off the main interpreter thread.
+            pass
         self.executor.shutdown(wait=False)
+        _terminate_active_child_procs()
         if not self.args.headless:
             restore_screen(self.args.once, self.args.headless)
 
@@ -9087,25 +9329,27 @@ class _MonitorSession:
         try:
             self.netsim_tracker.cleanup()
         except Exception:
-            traceback.print_exc()
+            traceback.print_exc(file=sys.stderr)
 
         try:
             self.summary_data['netsim_summary_lines'] = (
                 self.netsim_tracker.format_summary_sections(
                     now_mono=time.monotonic()))
         except Exception:
-            traceback.print_exc()
+            traceback.print_exc(file=sys.stderr)
         try:
-            save_summary(self.summary_data,
-                         time.time(),
-                         save_csv=self.args.csv,
-                         save_txt=not self.args.no_summary,
-                         out_dir=self.args.out_dir)
+            save_res = save_summary(self.summary_data,
+                                    time.time(),
+                                    save_csv=self.args.csv,
+                                    save_txt=not self.args.no_summary,
+                                    out_dir=self.args.out_dir)
+            if isinstance(save_res, SaveOutcome) and save_res.errors:
+                self.exit_code = 1
         except Exception:
             print(
                 f"{Colors.RED}Failed to save the session summary:{Colors.RESET}",
                 file=sys.stderr)
-            traceback.print_exc()
+            traceback.print_exc(file=sys.stderr)
             self.exit_code = 1
 
         if self.exit_code == 0:
@@ -9113,8 +9357,10 @@ class _MonitorSession:
                 f"{Colors.GREEN}Monitoring stopped cleanly. Goodbye!{Colors.RESET}\033[K"
             )
         sys.stdout.flush()
+        sys.stderr.flush()
 
     def run(self) -> int:
+        _reset_child_proc_shutdown()
         try:
             if not self.args.headless:
                 setup_alt_screen(self.args.once, self.args.headless)
@@ -9162,17 +9408,38 @@ class _MonitorSession:
         return self.exit_code
 
 
-def main() -> None:
-    orig_sigterm = signal.getsignal(signal.SIGTERM)
-    orig_sigint = signal.getsignal(signal.SIGINT)
-    signal.signal(signal.SIGTERM, handle_sigterm)
-    signal.signal(signal.SIGINT, handle_sigterm)
+@contextlib.contextmanager
+def _signal_guard() -> Iterator[None]:
+    """Installs clean shutdown signal handlers (incl. Windows SIGBREAK) and always restores them."""
+    handled = [signal.SIGTERM, signal.SIGINT]
+    if hasattr(signal, 'SIGBREAK'):
+        handled.append(signal.SIGBREAK)
+    originals = {}
+    for sig in handled:
+        try:
+            originals[sig] = signal.getsignal(sig)
+            signal.signal(sig, handle_sigterm)
+        except (ValueError, OSError):
+            # Signal registration is unavailable off the main thread.
+            pass
+    try:
+        yield
+    finally:
+        for sig, orig in originals.items():
+            try:
+                signal.signal(sig, orig)
+            except (ValueError, OSError):
+                pass
 
+
+def main() -> None:
     args = parse_cli_args()
-    exit_code = _MonitorSession(args).run()
+    with _signal_guard():
+        exit_code = _MonitorSession(args).run()
+    _terminate_active_child_procs()
+    sys.stdout.flush()
+    sys.stderr.flush()
     os._exit(exit_code)
-    signal.signal(signal.SIGINT, orig_sigint)
-    signal.signal(signal.SIGTERM, orig_sigterm)
 
 
 if __name__ == "__main__":

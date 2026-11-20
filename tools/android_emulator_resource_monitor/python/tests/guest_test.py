@@ -736,14 +736,16 @@ class TestGuestAdbErrorAndSudoValidation(test_support.MockedCmdTestCase):
 
         seen_cmds = []
 
-        def fake_subproc_run(cmd, *args, **kwargs):
-            seen_cmds.append(list(cmd))
-            res = MagicMock()
-            res.stdout = 'ok'
-            return res
+        class _FakePopen:
+
+            def __init__(self, cmd, *_a, **_kw):
+                seen_cmds.append(list(cmd))
+
+            def communicate(self, timeout=None):
+                return ('ok', None)
 
         with patch.object(erm, 'run_cmd', _REAL_RUN_CMD), \
-                patch('subprocess.run', side_effect=fake_subproc_run), \
+                patch('subprocess.Popen', _FakePopen), \
                 patch('os.geteuid', return_value=0, create=True), \
                 patch.object(erm, 'ADB_PATH', '/sdk/adb'):
             for bad_user in ('root', '-u#0', 'bad user', 'alice;id',
@@ -758,7 +760,8 @@ class TestGuestAdbErrorAndSudoValidation(test_support.MockedCmdTestCase):
                 erm.run_cmd(['adb', 'devices'])
             self.assertEqual(
                 seen_cmds,
-                [['sudo', '-n', '-u', 'alice.dev-1_ok', '/sdk/adb', 'devices']])
+                [['sudo', '-n', '-u', 'alice.dev-1_ok', '--', '/sdk/adb',
+                  'devices']])
 
         if os.name != 'posix' or not hasattr(os, 'getuid'):
             self.skipTest('the rest of this test needs POSIX ownership')
