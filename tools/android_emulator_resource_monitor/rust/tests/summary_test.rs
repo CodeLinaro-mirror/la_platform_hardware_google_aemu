@@ -54,12 +54,8 @@ fn test_export_csv() {
         start_time: std::time::SystemTime::now(),
         iterations: 2,
         host_cpu_max: 20.0,
-        host_ram_max: 0.0,
         time_series: ts,
-        time_series_str: Vec::new(),
-        boot_logs: HashMap::new(),
-        device_names: HashMap::new(),
-        netsim_summary_lines: Vec::new(),
+        ..SessionSummary::new()
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -148,12 +144,8 @@ fn test_save_summary() {
         start_time: std::time::SystemTime::now(),
         iterations: 1,
         host_cpu_max: 10.0,
-        host_ram_max: 0.0,
         time_series: ts,
-        time_series_str: Vec::new(),
-        boot_logs: HashMap::new(),
-        device_names: HashMap::new(),
-        netsim_summary_lines: Vec::new(),
+        ..SessionSummary::new()
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -248,12 +240,9 @@ fn test_save_summary_deduplicates_emulators() {
         start_time: std::time::SystemTime::now(),
         iterations: 1,
         host_cpu_max: 10.0,
-        host_ram_max: 0.0,
         time_series: ts,
-        time_series_str: Vec::new(),
-        boot_logs: HashMap::new(),
         device_names,
-        netsim_summary_lines: Vec::new(),
+        ..SessionSummary::new()
     };
 
     let dir = tempfile::tempdir().unwrap();

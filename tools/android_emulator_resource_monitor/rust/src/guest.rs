@@ -10,17 +10,17 @@ const KB_PER_GB: f32 = 1_048_576.0;
 
 /// Parsed sections of the single-command `adb shell` guest stats batch.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BatchOutput<'a> {
-    pub ram: String,
-    pub is_booting: Option<bool>,
-    pub data_space: Option<String>,
-    pub err_count: u32,
-    pub data_pct: Option<f32>,
-    pub top_output: &'a str,
-    pub swap: Option<String>,
+pub(crate) struct BatchOutput<'a> {
+    pub(crate) ram: String,
+    pub(crate) is_booting: Option<bool>,
+    pub(crate) data_space: Option<String>,
+    pub(crate) err_count: u32,
+    pub(crate) data_pct: Option<f32>,
+    pub(crate) top_output: &'a str,
+    pub(crate) swap: Option<String>,
 }
 
-pub fn parse_model_info(stdout: &str) -> Option<(String, bool)> {
+pub(crate) fn parse_model_info(stdout: &str) -> Option<(String, bool)> {
     let parts: Vec<&str> = stdout.split("|!|").collect();
     if parts.len() >= 6 {
         let model = parts[0].trim().to_string();
@@ -49,7 +49,7 @@ pub fn parse_model_info(stdout: &str) -> Option<(String, bool)> {
 }
 
 /// Whether the cached model banner is missing or incomplete and should be re-queried.
-pub fn should_retry_model(model: &str, is_booting: bool) -> bool {
+pub(crate) fn should_retry_model(model: &str, is_booting: bool) -> bool {
     let model_lower = model.to_lowercase();
     model.is_empty()
         || !model_lower.contains("android")
@@ -140,7 +140,7 @@ fn parse_df_data_section(section: &str) -> (Option<String>, Option<f32>) {
     first_row.unwrap_or((None, None))
 }
 
-pub fn parse_batch_output(stdout: &str) -> BatchOutput<'_> {
+pub(crate) fn parse_batch_output(stdout: &str) -> BatchOutput<'_> {
     let parts: Vec<&str> = stdout.split(BATCH_SEPARATOR).collect();
     let (ram, swap) =
         parts.first().map(|s| parse_meminfo(s)).unwrap_or_else(|| ("N/A".to_string(), None));
@@ -157,7 +157,7 @@ pub fn parse_batch_output(stdout: &str) -> BatchOutput<'_> {
     BatchOutput { ram, is_booting, data_space, err_count, data_pct, top_output, swap }
 }
 
-pub fn parse_top_output(stdout: &str) -> (String, String) {
+pub(crate) fn parse_top_output(stdout: &str) -> (String, String) {
     let mut cpu_total = "N/A".to_string();
     let mut cpu_adjusted = "N/A".to_string();
 
@@ -225,7 +225,7 @@ pub fn parse_top_output(stdout: &str) -> (String, String) {
     (cpu_total, cpu_adjusted)
 }
 
-pub fn parse_adb_devices(stdout: &str) -> HashMap<String, String> {
+pub(crate) fn parse_adb_devices(stdout: &str) -> HashMap<String, String> {
     const VALID_STATES: &[&str] = &[
         "device",
         "offline",
@@ -532,7 +532,7 @@ pub(crate) fn build_online_guest_stats(
     }
 }
 
-pub struct RealGuestProvider;
+pub(crate) struct RealGuestProvider;
 
 impl crate::provider::GuestProvider for RealGuestProvider {
     async fn get_devices(&self) -> HashMap<String, String> {
@@ -592,7 +592,7 @@ fn adb_bin_candidates(prefer_exe: bool) -> [&'static str; 2] {
     if prefer_exe { ["adb.exe", "adb"] } else { ["adb", "adb.exe"] }
 }
 
-pub fn resolve_adb_path(
+pub(crate) fn resolve_adb_path(
     android_home: Option<&str>,
     android_sdk_root: Option<&str>,
     home_dir: Option<&str>,
@@ -646,7 +646,7 @@ pub(crate) fn resolve_adb_path_with_sudo(
 /// `shutil.which`), else the SDK copy (ANDROID_HOME, ANDROID_SDK_ROOT or the
 /// default SDK location, including `SUDO_USER`'s home when running under sudo
 /// on Unix), else plain `adb`. Resolved once per process.
-pub fn find_adb() -> &'static str {
+pub(crate) fn find_adb() -> &'static str {
     static ADB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ADB.get_or_init(|| {
         let env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
