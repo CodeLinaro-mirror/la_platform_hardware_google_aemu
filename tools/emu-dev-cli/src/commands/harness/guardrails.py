@@ -35,10 +35,6 @@ import re
 import string
 import sys
 from typing import Any, Dict, List, Optional, Tuple
-try:
-    import yaml
-except ImportError:
-    yaml = None
 
 from commands import docs
 from commands.harness.code_guardrails import (
@@ -68,16 +64,21 @@ from commands.harness.constants import (
     HookDecision,
     HookEvent,
     LedgerEventKind,
-    MAX_STOP_CONTINUATIONS,
     NOTIFY_OWNER_FLAG_PATTERN,
     NOTIFY_OWNER_JSON_PATTERN,
     SHELL_ASSIGNMENT_PATTERN,
     SHELL_COMMAND_TOOL_NAMES,
     SHELL_WRITE_TARGET_PATTERN,
-    WORKFLOW_STATE_FLAG_PATTERN,
 )
 from commands.harness.diagnostics import enrich_post_tool_result
 from commands.harness.ledger import SessionLedgerStore
+from commands.harness.session_binding import (
+    bind_post_tool_workflow_session,
+    build_pre_invocation_workflow_lines,
+    discover_active_workflows,
+    evaluate_stop_hook,
+    record_pre_tool_workflow_snapshot,
+)
 from commands.harness.shell_segments import find_command_segment
 from commands.harness.terminal_title import TerminalTitleUpdater
 from commands.harness.upload_guardrails import (
@@ -442,73 +443,10 @@ def rewrite_command_if_needed(command: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def get_workflow_state_root() -> Path:
-    """Returns the root directory where `emu-dev-cli workflow` stores state files."""
-    env_override = os.environ.get("EMU_DEV_CLI_WORKFLOW_STATE_DIR")
-    if env_override:
-        return Path(env_override)
-    try:
-        from workflows.core.yaml_runner import get_state_base_dir
-
-        return Path(get_state_base_dir())
-    except Exception:
-        return Path.home() / ".cache" / "emu-dev-cli" / "workflows" / "state"
-
-
-def discover_active_workflows(
-    conversation_id: Optional[str] = None,
-    state_root: Optional[Path] = None,
-) -> List[Dict[str, Any]]:
-    """Discovers active (`INIT`, `RUNNING`, `RETRY`, `WAITING_HUMAN`) workflow sessions."""
-    root = state_root or get_workflow_state_root()
-    if yaml is None or not root.is_dir():
-        return []
-
-    active_statuses = {"INIT", "RUNNING", "RETRY", "WAITING_HUMAN", "STUCK"}
-    results: List[Dict[str, Any]] = []
-
-    state_files = sorted(
-        root.rglob("STATE-*.yaml"),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-        reverse=True,
-    )
-    for state_file in state_files:
-        try:
-            data = yaml.safe_load(state_file.read_text(encoding="utf-8")) or {}
-        except Exception:
-            continue
-        if not isinstance(data, dict):
-            continue
-
-        meta = data.get("metadata") or {}
-        if meta.get("_parent_state_id"):
-            # Skip child sub-workflows; surface the top-level parent workflow.
-            continue
-
-        status = str(data.get("status", "")).upper()
-        if status not in active_statuses:
-            continue
-
-        wf_conv = str(meta.get("conversation_id") or "")
-        if conversation_id and wf_conv and wf_conv != conversation_id:
-            continue
-
-        results.append({
-            "workflow_name": data.get("workflow_name") or state_file.parent.name,
-            "state_id": data.get("state_id") or state_file.stem.replace("STATE-", ""),
-            "status": status,
-            "current_step": int(data.get("current_step", 0)),
-            "retries": int(data.get("retries", 0)),
-            "conversation_id": wf_conv,
-            "updated_at": data.get("updated_at", ""),
-            "state_file": str(state_file),
-        })
-    return results
-
-
 def handle_pre_tool_hook(
     payload: Dict[str, Any],
     store: Optional[SessionLedgerStore] = None,
+    state_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Handles Jetski `PreToolUse` hook events."""
     ledger_store = store or SessionLedgerStore()
@@ -570,6 +508,14 @@ def handle_pre_tool_hook(
             {"command": effective_command},
         )
 
+    record_pre_tool_workflow_snapshot(
+        payload,
+        command,
+        effective_command,
+        store=ledger_store,
+        state_root=state_root,
+    )
+
     if rewrite_result is not None:
         rewritten_cmd, rewrite_reason = rewrite_result
         ledger_store.record_event(
@@ -618,6 +564,7 @@ def _append_file_edit_advisory(
 def handle_post_tool_hook(
     payload: Dict[str, Any],
     store: Optional[SessionLedgerStore] = None,
+    state_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Handles Jetski `PostToolUse` hook events to track emulator and workflow state."""
     ledger_store = store or SessionLedgerStore()
@@ -640,15 +587,12 @@ def handle_post_tool_hook(
     elif EMU_TEARDOWN_CMD_PATTERN.search(command):
         ledger_store.register_emulator_teardown(conversation_id, command)
 
-    if "emu-dev-cli workflow" in command:
-        state_match = WORKFLOW_STATE_FLAG_PATTERN.search(command)
-        state_id = state_match.group(1) if state_match else None
-        ledger_store.record_event(
-            conversation_id,
-            LedgerEventKind.WORKFLOW_UPDATED,
-            f"Executed workflow command: {command[:80]}",
-            {"command": command, "state_id": state_id},
-        )
+    bind_post_tool_workflow_session(
+        payload,
+        command,
+        store=ledger_store,
+        state_root=state_root,
+    )
 
     overwritten_result: Optional[str] = None
     enriched = enrich_post_tool_result(command, payload)
@@ -694,9 +638,12 @@ def handle_session_start_hook(
     """Handles Jetski `SessionStart` hook events."""
     ledger_store = store or SessionLedgerStore()
     conversation_id = payload.get("conversationId") or payload.get("conversation_id")
-    ledger = ledger_store.load(conversation_id)
-    ledger["stop_continuations"] = 0
-    ledger_store.save(conversation_id, ledger)
+
+    def _reset(ledger: Dict[str, Any]) -> None:
+        ledger["stop_continuations"] = 0
+        ledger["last_continued_watermark"] = None
+
+    ledger_store.mutate(conversation_id, _reset)
     return {}
 
 
@@ -751,30 +698,20 @@ def handle_pre_invocation_hook(
     """Handles Jetski `PreInvocation` hook events by injecting active workflow/emulator/gRPC context."""
     ledger_store = store or SessionLedgerStore()
     conversation_id = payload.get("conversationId") or payload.get("conversation_id")
-    ledger = ledger_store.load(conversation_id)
-
-    active_workflows = discover_active_workflows(
-        conversation_id=conversation_id,
+    workflow_lines = build_pre_invocation_workflow_lines(
+        conversation_id,
+        store=ledger_store,
         state_root=state_root,
     )
+    ledger = ledger_store.load(conversation_id)
     active_emulators = ledger.get("active_emulators", [])
     inject_grpc_playbook = _should_inject_grpc_playbook_context(payload, ledger)
 
-    if not active_workflows and not active_emulators and not inject_grpc_playbook:
+    if not workflow_lines and not active_emulators and not inject_grpc_playbook:
         return {}
 
     lines: List[str] = ["[AEMU Custom Agent Harness Context]"]
-    if active_workflows:
-        lines.append("Active emu-dev-cli Workflows:")
-        for wf in active_workflows[:3]:
-            wf_name = wf["workflow_name"]
-            state_id = wf["state_id"]
-            status = wf["status"]
-            step = wf["current_step"]
-            lines.append(
-                f"  - {wf_name} (state={state_id}, status={status}, step={step}): "
-                f"resume via `emu-dev-cli workflow {wf_name} run --state {state_id}`"
-            )
+    lines.extend(workflow_lines)
 
     if active_emulators:
         avd_list = ", ".join(str(e.get("avd", "unknown")) for e in active_emulators)
@@ -806,49 +743,11 @@ def handle_stop_hook(
     conversation, automatically requests continuation up to `MAX_STOP_CONTINUATIONS` times.
     """
     ledger_store = store or SessionLedgerStore()
-    conversation_id = payload.get("conversationId") or payload.get("conversation_id")
-    ledger = ledger_store.load(conversation_id)
-
-    active_workflows = discover_active_workflows(
-        conversation_id=conversation_id,
+    return evaluate_stop_hook(
+        payload,
+        store=ledger_store,
         state_root=state_root,
     )
-    running_workflows = [
-        wf
-        for wf in active_workflows
-        if wf.get("status") in ("RUNNING", "RETRY")
-        and (not conversation_id or wf.get("conversation_id") == conversation_id)
-    ]
-
-    continuations = int(ledger.get("stop_continuations", 0))
-    if running_workflows and continuations < MAX_STOP_CONTINUATIONS:
-        wf = running_workflows[0]
-        ledger["stop_continuations"] = continuations + 1
-        ledger_store.save(conversation_id, ledger)
-        reason = (
-            f"Active emu-dev-cli workflow '{wf['workflow_name']}' (state {wf['state_id']}) "
-            f"is still {wf['status']} at step {wf['current_step']} "
-            f"(auto-continuation {continuations + 1}/{MAX_STOP_CONTINUATIONS}). "
-            f"Run `emu-dev-cli workflow {wf['workflow_name']} run --state {wf['state_id']}` "
-            "to verify and advance the workflow."
-        )
-        ledger_store.record_event(
-            conversation_id,
-            LedgerEventKind.STOP_CONTINUED,
-            reason,
-            {"workflow": wf},
-        )
-        return {
-            "decision": HookDecision.CONTINUE.value,
-            "reason": reason,
-        }
-
-    # Reset continuation counter once the agent stops cleanly
-    if continuations > 0:
-        ledger["stop_continuations"] = 0
-        ledger_store.save(conversation_id, ledger)
-
-    return {"decision": HookDecision.STOP.value}
 
 
 def dispatch_hook_event(
@@ -862,9 +761,13 @@ def dispatch_hook_event(
     ledger_store = store or SessionLedgerStore()
     normalized = event.strip().lower()
     if normalized == HookEvent.PRE_TOOL.value:
-        response = handle_pre_tool_hook(payload, store=ledger_store)
+        response = handle_pre_tool_hook(
+            payload, store=ledger_store, state_root=state_root
+        )
     elif normalized == HookEvent.POST_TOOL.value:
-        response = handle_post_tool_hook(payload, store=ledger_store)
+        response = handle_post_tool_hook(
+            payload, store=ledger_store, state_root=state_root
+        )
     elif normalized == HookEvent.PRE_INVOCATION.value:
         response = handle_pre_invocation_hook(
             payload, store=ledger_store, state_root=state_root

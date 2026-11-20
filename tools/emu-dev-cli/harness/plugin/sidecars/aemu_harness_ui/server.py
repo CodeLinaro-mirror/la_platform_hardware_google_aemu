@@ -15,7 +15,10 @@
 
 """Jetski Web AuxPane UI Sidecar for the Android Emulator Custom Agent Harness."""
 
+from collections.abc import Iterator
+import contextlib
 from http.server import ThreadingHTTPServer
+import importlib
 import importlib.util
 import json
 import os
@@ -27,17 +30,12 @@ import sys
 from types import ModuleType
 from typing import Any, Dict, List, Optional
 
-try:
-    import yaml
-except ImportError:
-    yaml = None  # type: ignore
-
-
 PORT: int = int(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT", "8765"))
 UI_TOKEN: str = os.environ.get("ANTIGRAVITY_SIDECAR_UI_TOKEN", "")
 UI_TOKEN_HINT: str = "Open this panel from Jetski, which supplies ANTIGRAVITY_SIDECAR_UI_TOKEN."
 WEB_SECURITY_FILENAME: str = "web_security.py"
 CONFIGURED_SRC_DIR: str = "__EMU_DEV_CLI_SRC_DIR__"
+_SRC_BOOTSTRAP_PACKAGES: tuple[str, ...] = ("core", "clients", "lib")
 
 
 def _resolve_cli_src_dir() -> Optional[Path]:
@@ -61,6 +59,18 @@ def _resolve_cli_src_dir() -> Optional[Path]:
     return None
 
 
+@contextlib.contextmanager
+def _rollback_sys_modules_on_error() -> Iterator[None]:
+    """Removes any `sys.modules` entries added within the block if an exception occurs."""
+    before_modules = set(sys.modules)
+    try:
+        yield
+    except BaseException:
+        for loaded_name in set(sys.modules) - before_modules:
+            sys.modules.pop(loaded_name, None)
+        raise
+
+
 def _ensure_package_loaded(pkg_name: str, pkg_dir: Path) -> ModuleType:
     """Loads a package into `sys.modules` via `importlib.util` without mutating `sys.path`."""
     existing = sys.modules.get(pkg_name)
@@ -74,25 +84,32 @@ def _ensure_package_loaded(pkg_name: str, pkg_dir: Path) -> ModuleType:
     )
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load package {pkg_name} from {pkg_dir}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[pkg_name] = module
-    spec.loader.exec_module(module)
+    with _rollback_sys_modules_on_error():
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[pkg_name] = module
+        spec.loader.exec_module(module)
     return module
 
 
-def _load_core_web() -> ModuleType:
-    """Imports `core.web` directly or via `importlib.util` package bootstrap."""
-    try:
-        import core.web as core_web_mod
+def _bootstrap_src_packages(src_dir: Path) -> None:
+    """Idempotently loads `core`, `clients`, and `lib` in order without mutating `sys.path`."""
+    with _rollback_sys_modules_on_error():
+        for pkg_name in _SRC_BOOTSTRAP_PACKAGES:
+            pkg_dir = src_dir / pkg_name
+            if pkg_name not in sys.modules and (pkg_dir / "__init__.py").is_file():
+                _ensure_package_loaded(pkg_name, pkg_dir)
 
-        return core_web_mod
+
+def _import_src_module(module_name: str) -> ModuleType:
+    """Imports `module_name` directly or after bootstrapping `src/` packages."""
+    try:
+        return importlib.import_module(module_name)
     except ImportError:
         src_dir = _resolve_cli_src_dir()
         if src_dir is None:
             raise
-        _ensure_package_loaded("core", src_dir / "core")
-        _ensure_package_loaded("clients", src_dir / "clients")
-        return _ensure_package_loaded("core.web", src_dir / "core" / "web")
+        _bootstrap_src_packages(src_dir)
+        return importlib.import_module(module_name)
 
 
 def _load_web_security() -> ModuleType:
@@ -122,7 +139,8 @@ def _load_web_security() -> ModuleType:
     )
 
 
-core_web = _load_core_web()
+core_web = _import_src_module("core.web")
+workflow_state_summary = _import_src_module("lib.workflow_state_summary")
 web_security = _load_web_security()
 AgentProxy = core_web.AgentProxy
 JsonRequestHandler = core_web.JsonRequestHandler
@@ -177,10 +195,7 @@ def _get_harness_dir() -> Path:
 
 
 def _get_workflow_state_dir() -> Path:
-    env_dir = os.environ.get("EMU_DEV_CLI_WORKFLOW_STATE_DIR")
-    if env_dir:
-        return Path(env_dir)
-    return Path.home() / ".cache" / "emu-dev-cli" / "workflows" / "state"
+    return workflow_state_summary.resolve_default_state_base_dir(create=False)
 
 
 def _sanitize_conv_id(conv_id: Optional[str]) -> str:
@@ -293,40 +308,31 @@ def load_ledger_data(conversation_id: Optional[str]) -> Dict[str, Any]:
 
 
 def list_workflow_sessions(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Reads recent `emu-dev-cli` workflow state files."""
+    """Reads recent `emu-dev-cli` workflow state files via `workflow_state_summary`."""
     state_root = _get_workflow_state_dir()
-    if not state_root.is_dir() or yaml is None:
-        return []
-
-    sessions: List[Dict[str, Any]] = []
-    state_files = sorted(
-        state_root.rglob("STATE-*.yaml"),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-        reverse=True,
+    summaries = workflow_state_summary.list_workflow_summaries(
+        state_root=state_root,
+        active_only=False,
+        include_sub_workflows=False,
+        limit=15,
     )
-    for sf in state_files[:15]:
-        try:
-            data = yaml.safe_load(sf.read_text(encoding="utf-8")) or {}
-        except Exception:
-            continue
-        if not isinstance(data, dict):
-            continue
-        meta = data.get("metadata") or {}
-        if meta.get("_parent_state_id"):
-            continue
-
-        wf_conv = str(meta.get("conversation_id") or "")
-        raw_state = data.get("state") or data.get("status", "UNKNOWN")
-        raw_step = data.get("step") if data.get("step") is not None else data.get("current_step", 0)
+    sessions: List[Dict[str, Any]] = []
+    for item in summaries:
+        wf_conv = item["conversation_id"]
         sessions.append({
-            "workflow_name": data.get("workflow_name") or sf.parent.name,
-            "state_id": data.get("state_id") or sf.stem.replace("STATE-", ""),
-            "status": str(raw_state).upper(),
-            "current_step": int(raw_step),
-            "retries": int(data.get("retries", 0)),
+            "workflow_name": item["workflow_name"],
+            "state_id": item["state_id"],
+            "state": item["state"],
+            "step": item["step"],
+            "retries": item["retries"],
+            "stuck_reason": item["stuck_reason"],
             "conversation_id": wf_conv,
             "matches_conversation": bool(conversation_id and wf_conv == conversation_id),
-            "updated_at": str(data.get("updated_at", "")),
+            "updated_at": item["updated_at"],
+            "is_runner_active": item["is_runner_active"],
+            "runner_lease_status": item["runner_lease_status"],
+            "is_display_active": item["is_display_active"],
+            "is_auto_resumable": item["is_auto_resumable"],
         })
     return sessions
 
@@ -757,14 +763,16 @@ INDEX_HTML: str = """<!DOCTYPE html>
           wfList.innerHTML = '<div class="muted">No workflows found in ~/.cache/emu-dev-cli/workflows/state.</div>';
         } else {
           wfList.innerHTML = workflows.slice(0, 6).map(wf => {
-            const approveBtn = wf.status === "WAITING_HUMAN"
+            const wfState = wf.state || wf.status || "UNKNOWN";
+            const wfStep = wf.step !== undefined ? wf.step : (wf.current_step ?? 0);
+            const approveBtn = wfState === "WAITING_HUMAN"
               ? ` <button style="padding:2px 6px;font-size:11px;" onclick="approveWorkflow('${wf.state_id}')">Approve</button>`
               : "";
             return `<div class="wf-item">
               <div>
                 <strong>${wf.workflow_name}</strong>
-                <span class="status-pill status-${wf.status}">${wf.status}</span>
-                <span class="muted">step ${wf.current_step} · ${wf.state_id}</span>
+                <span class="status-pill status-${wfState}">${wfState}</span>
+                <span class="muted">step ${wfStep} · ${wf.state_id}</span>
                 ${approveBtn}
               </div>
             </div>`;
