@@ -15,21 +15,47 @@
 
 """Verifier for compilation in test-driven-bug-fixer workflow.
 
-Verifies that the codebase compiles cleanly without build errors.
+Verifies that the codebase compiles cleanly without build errors. Direct CLI
+execution requires `PYTHONPATH=tools/emu-dev-cli/src` (automatically supplied
+when invoked by `yaml_runner.py`).
 """
+
+from __future__ import annotations
 
 import argparse
 import os
 from pathlib import Path
-import subprocess
+import shlex
 import sys
+
+from core.errors import redact_sensitive_text
+from core.process import ProcessRunner, SubprocessRunner
 
 # TODO: Add test execution verification once test runner commands are integrated.
 # - For Step 1 (test phase): verify that the newly authored test fails against unfixed code.
 # - For Step 3 (fix phase): verify that the test passes against the fixed code.
 
 
-def verify_compile(cmd: str, cwd: str = None, timeout: int = 600, phase: str = "") -> int:
+def _build_shell_cmd(cmd: str) -> list[str]:
+    """Builds the argv list used to run `cmd` across POSIX and Windows."""
+    if os.name != "nt" or os.path.exists("/bin/bash"):
+        return ["/bin/bash", "-c", cmd]
+    if not any(op in cmd for op in ("&&", "||", "|", ">", "<")):
+        tokens = shlex.split(cmd)
+        if tokens and tokens[0] in ("python3", "python"):
+            tokens[0] = sys.executable
+        return tokens
+    return ["cmd.exe", "/d", "/s", "/c", cmd]
+
+
+def verify_compile(
+    cmd: str,
+    cwd: str | None = None,
+    timeout: int | float | None = 600,
+    phase: str = "",
+    *,
+    runner: ProcessRunner | None = None,
+) -> int:
     """Executes the compilation command in bash and asserts clean exit code 0."""
     if not cmd or not cmd.strip():
         print("Error: No compilation command specified.", file=sys.stderr)
@@ -41,32 +67,30 @@ def verify_compile(cmd: str, cwd: str = None, timeout: int = 600, phase: str = "
         return 1
 
     phase_str = f" [{phase}]" if phase else ""
-    if os.name != "nt" or Path("/bin/bash").exists():
-        shell_cmd = ["/bin/bash", "-c", cmd]
-    elif not any(op in cmd for op in ("&&", "||", "|", ">", "<")):
-        import shlex
-
-        tokens = shlex.split(cmd)
-        if tokens and tokens[0] in ("python3", "python"):
-            tokens[0] = sys.executable
-        shell_cmd = tokens
-    else:
-        shell_cmd = ["cmd.exe", "/d", "/s", "/c", cmd]
+    active_runner = runner if runner is not None else SubprocessRunner()
+    timeout_val = float(timeout) if timeout is not None else None
     try:
-        proc = subprocess.run(
-            shell_cmd,
+        proc = active_runner.run(
+            _build_shell_cmd(cmd),
             cwd=str(work_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
+            timeout_sec=timeout_val,
+            check=False,
+            kill_process_group=True,
         )
-    except subprocess.TimeoutExpired:
-        print(f"Compilation{phase_str} timed out after {timeout} seconds.", file=sys.stderr)
-        return 1
     except Exception as e:
         print(f"Compilation{phase_str} failed to execute: {e}", file=sys.stderr)
+        return 1
+
+    if proc.timed_out:
+        partial = redact_sensitive_text(proc.stderr.strip() or proc.stdout.strip())
+        safe_cmd = redact_sensitive_text(cmd)
+        tail = f"\nPartial output:\n{partial}" if partial else ""
+        print(
+            f"Compilation{phase_str} timed out after {timeout} seconds "
+            f"while running '{safe_cmd}' in '{work_dir}'. "
+            f"Next step: Increase --timeout or inspect hung build processes.{tail}",
+            file=sys.stderr,
+        )
         return 1
 
     if proc.returncode != 0:
@@ -78,15 +102,25 @@ def verify_compile(cmd: str, cwd: str = None, timeout: int = 600, phase: str = "
     return 0
 
 
-def main() -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    runner: ProcessRunner | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description="Verify that the build/compile step succeeds.")
     parser.add_argument("--cmd", required=True, help="Build command to execute.")
     parser.add_argument("--cwd", default=None, help="Working directory for compilation.")
     parser.add_argument("--timeout", type=int, default=600, help="Build timeout in seconds.")
     parser.add_argument("--phase", default="", help="Optional phase label (e.g. 'test' or 'fix').")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    return verify_compile(cmd=args.cmd, cwd=args.cwd, timeout=args.timeout, phase=args.phase)
+    return verify_compile(
+        cmd=args.cmd,
+        cwd=args.cwd,
+        timeout=args.timeout,
+        phase=args.phase,
+        runner=runner,
+    )
 
 
 if __name__ == "__main__":

@@ -131,6 +131,7 @@ RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/update_cmd.py": 2,
     "src/commands/workflow.py": 2,
     "src/core/process.py": 1,
+    "src/core/process_group.py": 1,
     "src/install/installer.py": 2,
     "src/lib/bazel.py": 5,
     "src/lib/corp_sso.py": 3,
@@ -142,7 +143,6 @@ RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "workflows/address_review/verify_fixes.py": 1,
     "workflows/core/steps.py": 1,
     "workflows/core/yaml_runner.py": 1,
-    "workflows/test_driven_bug_fixer/verify_compile.py": 1,
     "workflows/ui/server.py": 2,
 })
 
