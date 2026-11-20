@@ -60,6 +60,27 @@ pub(crate) struct HostStats {
     pub(crate) battery_percent: Option<f32>,
 }
 
+impl HostStats {
+    /// Returns `(avd_id, display_name)` for `serial` from host emulator groups,
+    /// falling back to `EmulatorProcess::avd_name` when no group metadata exists.
+    pub(crate) fn emulator_identity(&self, serial: &str) -> (Option<&str>, Option<&str>) {
+        if let Some(group) = self.emu_groups.get(serial) {
+            let avd_id = group.avd_id.as_deref().filter(|s| !s.is_empty());
+            let display_name = group.display_name.as_deref().filter(|s| !s.is_empty());
+            if avd_id.is_some() || display_name.is_some() {
+                return (avd_id, display_name);
+            }
+        }
+        let emu_avd = self
+            .emulators
+            .iter()
+            .find(|emu| crate::serial_matches_emu_port(serial, emu.port))
+            .and_then(|emu| emu.avd_name.as_deref())
+            .filter(|s| !s.is_empty());
+        (emu_avd, None)
+    }
+}
+
 pub(crate) struct RealHostProvider {
     sys: System,
     last_pgin: u64,

@@ -11,7 +11,9 @@ mod ui;
 
 use clap::Parser;
 use provider::{GuestProvider, GuestStats, HostProvider};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -624,7 +626,17 @@ struct Monitor<H, G> {
     stats: crate::host::HostStats,
     /// Whether `stats` came from a host sample that finished during the current tick.
     host_sample_fresh: bool,
+    /// Host-wide `adb devices` snapshot kept unfiltered for `NetsimTracker::update`.
+    raw_devices: HashMap<String, String>,
+    /// Scoped `adb devices` map (equals `raw_devices` when `--device` is unset).
     devices: HashMap<String, String>,
+    device_filter: Option<cli::DeviceTarget>,
+    matched_serials: HashSet<String>,
+    target_device_seen: bool,
+    output_plan: cli::OutputWritePlan,
+    adb_path: Option<PathBuf>,
+    end_deadline: Option<Instant>,
+    exit_reason: cli::ExitReason,
     device_states: HashMap<String, DeviceState>,
     /// Serials whose metrics were recorded under the bare serial before their AVD was known.
     bare_key_serials: HashMap<String, BareKeyOwner>,
@@ -639,17 +651,44 @@ struct Monitor<H, G> {
     netsim_tracker: Arc<Mutex<netsim::NetsimTracker>>,
 }
 
+pub(crate) struct RunOutcome {
+    #[cfg(test)]
+    pub(crate) summary: summary::SessionSummary,
+    pub(crate) exit_reason: cli::ExitReason,
+    pub(crate) target_device_seen: bool,
+    pub(crate) save_outcome: summary::SaveOutcome,
+}
+
+struct CollectedSummaryEmulators {
+    all_netsim: Vec<(String, String, u32, f64)>,
+    matched_keys: HashSet<String>,
+}
+
 impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
+    #[cfg(test)]
     fn new(host_prov: H, guest_prov: G, args: Args, hardware_specs: String) -> Self {
+        let config = cli::ValidatedCliConfig::for_test(&args);
+        Self::with_config(host_prov, guest_prov, args, hardware_specs, config)
+    }
+
+    fn with_config(
+        host_prov: H,
+        guest_prov: G,
+        args: Args,
+        hardware_specs: String,
+        config: cli::ValidatedCliConfig,
+    ) -> Self {
         let interval = sanitize_interval(args.interval);
         let cpu_cores = host_prov.get_cpu_cores();
+        let pcap_arg = config.output_plan.netsim_pcap_arg();
         let netsim_tracker = Arc::new(Mutex::new(netsim::NetsimTracker::new(
-            args.netsim_pcap.as_deref(),
+            pcap_arg.as_deref(),
             args.netsim_pcap_max_mb,
             !args.no_netsim_log,
-            &args.out_dir,
+            &config.output_plan.target_dir,
         )));
         let now = Instant::now();
+        let end_deadline = config.duration.and_then(|d| now.checked_add(d));
         Self {
             host_prov: Arc::new(Mutex::new(host_prov)),
             guest_prov: Arc::new(guest_prov),
@@ -660,7 +699,15 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             summary: summary::SessionSummary::new(),
             stats: initial_host_stats(),
             host_sample_fresh: false,
+            raw_devices: HashMap::new(),
             devices: HashMap::new(),
+            device_filter: config.device_filter,
+            matched_serials: HashSet::new(),
+            target_device_seen: false,
+            output_plan: config.output_plan,
+            adb_path: config.adb_path.map(|p| p.as_path().to_path_buf()),
+            end_deadline,
+            exit_reason: cli::ExitReason::Interrupted,
             device_states: HashMap::new(),
             bare_key_serials: HashMap::new(),
             prev_stats: HashMap::new(),
@@ -723,7 +770,8 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
     }
 
     /// Queries `adb devices` (unless a previous query is still in flight) and waits for the
-    /// result until `deadline` (`None`: no limit).
+    /// result until `deadline` (`None`: no limit). Applies Phase-1 speculative `--device`
+    /// filtering to `self.devices` while preserving host-wide `self.raw_devices`.
     async fn poll_devices(&mut self, deadline: Option<Instant>) {
         if self.active_devices_task.is_none() {
             let guest_clone = self.guest_prov.clone();
@@ -736,9 +784,89 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         if let Some(result) = join_by(task, deadline).await {
             self.active_devices_task = None;
             if let Ok(devices) = result {
-                self.devices = devices;
+                self.raw_devices = devices;
             }
         }
+        self.apply_phase1_device_filter();
+    }
+
+    fn apply_phase1_device_filter(&mut self) {
+        let Some(ref target) = self.device_filter else {
+            self.devices = self.raw_devices.clone();
+            return;
+        };
+        self.devices = self
+            .raw_devices
+            .iter()
+            .filter(|(serial, _)| {
+                target.matches_serial(serial) || self.matched_serials.contains(serial.as_str())
+            })
+            .map(|(s, st)| (s.clone(), st.clone()))
+            .collect();
+    }
+
+    /// Phase-2 `--device` revalidation against the latest host sample. Runs strictly
+    /// before `update_device_caches` so Tick-1 AVD matches initialize `DeviceState`
+    /// cleanly and any speculative guest task on a port reused by a bystander is
+    /// aborted before its result can be collected.
+    fn revalidate_device_scope(&mut self) {
+        if let Some(ref target) = self.device_filter {
+            if self.host_sample_fresh {
+                let mut refreshed = HashSet::new();
+                for serial in self.raw_devices.keys() {
+                    let (avd_id, display_name) = self.stats.emulator_identity(serial);
+                    if target.matches_identity(serial, avd_id, display_name) {
+                        refreshed.insert(serial.clone());
+                    }
+                }
+                for emu in &self.stats.emulators {
+                    if let Some(port) = emu.port {
+                        let serial = format!("emulator-{port}");
+                        let (avd_id, display_name) = self.stats.emulator_identity(&serial);
+                        if target.matches_identity(&serial, avd_id, display_name) {
+                            refreshed.insert(serial);
+                        }
+                    }
+                }
+                self.matched_serials = refreshed;
+            } else {
+                for serial in self.raw_devices.keys() {
+                    if target.matches_serial(serial) {
+                        self.matched_serials.insert(serial.clone());
+                    }
+                }
+            }
+        } else {
+            self.apply_phase1_device_filter();
+            return;
+        }
+
+        self.apply_phase1_device_filter();
+
+        // Abort any speculative guest task whose port was reused by a bystander AVD.
+        let scoped = &self.devices;
+        self.active_guest_tasks.retain(|serial, task| {
+            let keep = scoped.contains_key(serial);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+
+        if !self.devices.is_empty() || !self.matched_serials.is_empty() {
+            self.target_device_seen = true;
+        }
+    }
+
+    fn emulator_matches_filter(&self, serial: &str) -> bool {
+        let Some(ref target) = self.device_filter else {
+            return true;
+        };
+        if target.matches_serial(serial) || self.matched_serials.contains(serial) {
+            return true;
+        }
+        let (avd_id, display_name) = self.stats.emulator_identity(serial);
+        target.matches_identity(serial, avd_id, display_name)
     }
 
     #[cfg(test)]
@@ -909,7 +1037,8 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
 
     /// Reconciles connected serials against the latest host emulator PIDs. When a new emulator
     /// process replaces an earlier one on the same serial, its speculative/in-flight guest query
-    /// and cached state are dropped and re-spawned if time remains before `deadline`.
+    /// and cached state are dropped and re-spawned if time remains before `deadline`. Also spawns
+    /// guest queries for serials newly matched by Phase-2 `--device` AVD resolution.
     fn reconcile_guest_tasks(&mut self, deadline: Option<Instant>) {
         let host_scan_pending = !self.host_sample_fresh && self.active_host_task.is_some();
         let qemu_pids = self.qemu_pids();
@@ -920,12 +1049,23 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 .get(&serial)
                 .map(|&pid| (pid, build_group_procs(pid, self.stats.emu_groups.get(&serial))));
             let Some((pid, procs)) = curr_procs else {
-                let state = self.device_states.entry(serial).or_default();
+                let state = self.device_states.entry(serial.clone()).or_default();
                 if !host_scan_pending {
                     if !state.had_prior_emulator() && status != "device" {
                         state.seen_offline_without_host = true;
                     }
                     state.clear_host_process();
+                }
+                if !self.active_guest_tasks.contains_key(&serial)
+                    && deadline.is_none_or(|d| Instant::now() < d)
+                {
+                    let is_booting = self
+                        .device_states
+                        .get(&serial)
+                        .filter(|s| !s.evicted)
+                        .and_then(|s| s.is_booting)
+                        .unwrap_or(true);
+                    self.spawn_guest_task_for(&serial, &status, is_booting);
                 }
                 continue;
             };
@@ -937,8 +1077,19 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 self.reset_replaced_session(&serial, &status, Some(&procs));
             }
             self.device_states.entry(serial.clone()).or_default().record_emu_group(pid, &procs);
-            if replaced && deadline.is_none_or(|d| Instant::now() < d) {
-                self.spawn_guest_task_for(&serial, &status, true);
+            if (replaced || !self.active_guest_tasks.contains_key(&serial))
+                && deadline.is_none_or(|d| Instant::now() < d)
+            {
+                let is_booting = if replaced {
+                    true
+                } else {
+                    self.device_states
+                        .get(&serial)
+                        .filter(|s| !s.evicted)
+                        .and_then(|s| s.is_booting)
+                        .unwrap_or(true)
+                };
+                self.spawn_guest_task_for(&serial, &status, is_booting);
             }
         }
     }
@@ -1125,23 +1276,29 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         &mut self,
         elapsed_total: f64,
         ts_entry: &mut HashMap<String, f32>,
-    ) -> Vec<(String, String, u32, f64)> {
-        let mut summary_emulators = Vec::new();
+    ) -> CollectedSummaryEmulators {
+        let mut all_netsim = Vec::new();
+        let mut matched_keys = HashSet::new();
         for emu in &self.stats.emulators {
             let Some(port) = emu.port else {
                 continue;
             };
             let serial = format!("emulator-{port}");
+            let is_matched = self.emulator_matches_filter(&serial);
             let curr_procs = build_group_procs(emu.pid, self.stats.emu_groups.get(&serial));
-            let active_state = if let Some(s) = self
-                .device_states
-                .get_mut(&serial)
-                .filter(|s| !s.evicted && s.matches_emu_session(&curr_procs))
-            {
-                if let Some(ref avd) = emu.avd_name {
-                    s.last_avd_name = Some(avd.clone());
+            let active_state = if is_matched {
+                if let Some(s) = self
+                    .device_states
+                    .get_mut(&serial)
+                    .filter(|s| !s.evicted && s.matches_emu_session(&curr_procs))
+                {
+                    if let Some(ref avd) = emu.avd_name {
+                        s.last_avd_name = Some(avd.clone());
+                    }
+                    Some(&*s)
+                } else {
+                    None
                 }
-                Some(&*s)
             } else {
                 None
             };
@@ -1152,6 +1309,16 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                     .and_then(|s| s.current_storage_key.clone())
                     .unwrap_or_else(|| serial.clone())
             };
+            let fs_mono = active_state
+                .and_then(|s| s.first_seen_time)
+                .map(|t| t.saturating_duration_since(self.loop_start_time).as_secs_f64())
+                .unwrap_or(elapsed_total);
+            all_netsim.push((storage_key.clone(), serial.clone(), emu.pid, fs_mono));
+
+            if !is_matched {
+                continue;
+            }
+            matched_keys.insert(storage_key.clone());
             note_or_migrate_bare_key(
                 &mut self.summary,
                 &mut self.bare_key_serials,
@@ -1184,13 +1351,8 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 (Some(_), None) => {}
             }
             record_qemu_metrics(ts_entry, &storage_key, emu, self.host_sample_fresh);
-            let fs_mono = active_state
-                .and_then(|s| s.first_seen_time)
-                .map(|t| t.saturating_duration_since(self.loop_start_time).as_secs_f64())
-                .unwrap_or(elapsed_total);
-            summary_emulators.push((storage_key, serial, emu.pid, fs_mono));
         }
-        summary_emulators
+        CollectedSummaryEmulators { all_netsim, matched_keys }
     }
 
     async fn record_netsim(
@@ -1198,20 +1360,25 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         elapsed_total: f64,
         ts_entry: &mut HashMap<String, f32>,
     ) -> (netsim::NetsimDashboardSnapshot, bool) {
-        let summary_emulators = self.collect_summary_emulators(elapsed_total, ts_entry);
+        let CollectedSummaryEmulators {
+            all_netsim: all_netsim_emulators,
+            matched_keys: matched_storage_keys,
+        } = self.collect_summary_emulators(elapsed_total, ts_entry);
         let now_wall = netsim::now_wall_secs();
         let now_mono = Instant::now().saturating_duration_since(self.loop_start_time).as_secs_f64();
         let ns_tracker_clone = self.netsim_tracker.clone();
         let ns_daemons = self.stats.netsim_daemons.clone();
         let ns_emu_groups = self.stats.emu_groups.clone();
-        let ns_devices = self.devices.clone();
-        let (ns_str_fields, ns_summary_lines, ns_snap, has_connecting) =
+        // Keep NetsimTracker::update strictly host-wide so bystander emulators never cause
+        // active netsimd daemons to be misclassified as orphaned.
+        let ns_devices = self.raw_devices.clone();
+        let (mut ns_str_fields, ns_summary_lines, ns_snap, has_connecting) =
             tokio::task::spawn_blocking(move || {
                 let mut tracker = ns_tracker_clone.lock().unwrap_or_else(|e| e.into_inner());
                 tracker.update(
                     &ns_daemons,
                     &ns_emu_groups,
-                    &summary_emulators,
+                    &all_netsim_emulators,
                     &ns_devices,
                     now_wall,
                     now_mono,
@@ -1225,25 +1392,42 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             })
             .await
             .unwrap_or_else(|_| (BTreeMap::new(), Vec::new(), Default::default(), false));
+        if self.device_filter.is_some() {
+            ns_str_fields.retain(|k, _| {
+                k.strip_prefix("netsim_state_").is_none_or(|key| {
+                    matched_storage_keys.contains(key)
+                        || self.summary.device_names.contains_key(key)
+                })
+            });
+        }
         push_capped(&mut self.summary.time_series_str, ns_str_fields, MAX_TIME_SERIES_LEN);
         self.summary.netsim_summary_lines = ns_summary_lines;
         (ns_snap, has_connecting)
     }
 
     fn maybe_auto_save(&mut self) {
+        // Bounded runs with an unseen `--device` skip final summary saving (which normally
+        // unlinks autosaves), so defer autosave without resetting `last_auto_save` until matched.
+        if (self.args.once || self.end_deadline.is_some())
+            && self.device_filter.is_some()
+            && !self.target_device_seen
+        {
+            return;
+        }
         if self.args.auto_save_interval > 0
+            && (self.output_plan.save_txt || self.output_plan.save_csv)
             && self.last_auto_save.elapsed().as_secs() >= (self.args.auto_save_interval as u64 * 60)
         {
             let opts = summary::SaveOptions {
-                out_dir: &self.args.out_dir,
-                save_csv: self.args.csv,
-                save_txt: !self.args.no_summary,
+                out_dir: &self.output_plan.target_dir,
+                save_csv: self.output_plan.save_csv,
+                save_txt: self.output_plan.save_txt,
                 print_console: false,
                 print_status_lines: false,
                 hardware_specs: &self.hardware_specs,
                 cpu_cores: self.cpu_cores,
                 is_autosave: true,
-                adb_path: None,
+                adb_path: self.adb_path.as_deref(),
             };
             let _ = crate::summary::save_summary_with_options(&self.summary, &opts);
             self.last_auto_save = Instant::now();
@@ -1300,13 +1484,16 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             tick_start.saturating_duration_since(self.loop_start_time).as_secs_f64();
         // Samples are waited for until the next tick is due, as in the Python monitor. The
         // first tick and `--once` have nothing earlier to show, so they wait for everything.
+        // On later ticks, also clamp to `end_deadline` so slow probes cannot overshoot `--duration`.
         let deadline = (self.summary.iterations > 0 && !self.args.once)
-            .then(|| tick_start + Duration::from_secs_f64(self.interval));
+            .then(|| tick_start + Duration::from_secs_f64(self.interval))
+            .map(|dl| self.end_deadline.map_or(dl, |end| dl.min(end)));
 
         self.spawn_host_task();
         self.poll_devices(deadline).await;
         self.spawn_guest_tasks(deadline);
         self.collect_host_sample(deadline).await;
+        self.revalidate_device_scope();
         self.update_device_caches();
         self.reconcile_guest_tasks(deadline);
         self.collect_guest_samples(deadline).await;
@@ -1322,17 +1509,35 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
     }
 
     async fn sleep(&self, tick_start: Instant, has_connecting: bool) {
-        let sleep_time =
-            calculate_sleep_duration(self.interval, tick_start.elapsed().as_secs_f64());
+        let mut sleep_dur = Duration::from_secs_f64(calculate_sleep_duration(
+            self.interval,
+            tick_start.elapsed().as_secs_f64(),
+        ));
+        if let Some(end_dl) = self.end_deadline {
+            let rem = end_dl.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return;
+            }
+            sleep_dur = sleep_dur.min(rem);
+        }
+        let sleep_time = sleep_dur.as_secs_f64();
         if has_connecting && sleep_time > FAST_POLL_STEP_SECS {
-            let deadline = Instant::now() + Duration::from_secs_f64(sleep_time);
+            let deadline = Instant::now() + sleep_dur;
             let shared_emu_groups = Arc::new(self.stats.emu_groups.clone());
             while Instant::now() < deadline {
-                let step = deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_secs_f64()
-                    .clamp(MIN_FAST_POLL_STEP_SECS, FAST_POLL_STEP_SECS);
+                let rem_secs = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
+                let step = if self.end_deadline.is_some() {
+                    rem_secs.min(FAST_POLL_STEP_SECS)
+                } else {
+                    rem_secs.clamp(MIN_FAST_POLL_STEP_SECS, FAST_POLL_STEP_SECS)
+                };
+                if step <= 0.0 {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_secs_f64(step)).await;
+                if self.end_deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    break;
+                }
                 let ns_tracker_clone = self.netsim_tracker.clone();
                 let ns_emu_groups = Arc::clone(&shared_emu_groups);
                 let still_connecting = tokio::task::spawn_blocking(move || {
@@ -1355,14 +1560,14 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
                 }
             }
         } else {
-            tokio::time::sleep(Duration::from_secs_f64(sleep_time)).await;
+            tokio::time::sleep(sleep_dur).await;
         }
     }
 
     async fn finish(
         mut self,
         loop_outcome: Result<(), Box<dyn std::any::Any + Send>>,
-    ) -> summary::SessionSummary {
+    ) -> RunOutcome {
         if let Some(task) = self.active_devices_task.take() {
             task.abort();
         }
@@ -1390,22 +1595,37 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             self.summary.netsim_summary_lines = lines;
         }
 
-        let opts = summary::SaveOptions {
-            out_dir: &self.args.out_dir,
-            save_csv: self.args.csv,
-            save_txt: !self.args.no_summary,
-            print_console: true,
-            print_status_lines: true,
-            hardware_specs: &self.hardware_specs,
-            cpu_cores: self.cpu_cores,
-            is_autosave: false,
-            adb_path: None,
+        let bounded_missing_device = matches!(
+            self.exit_reason,
+            cli::ExitReason::OnceCompleted | cli::ExitReason::DurationElapsed
+        ) && self.device_filter.is_some()
+            && !self.target_device_seen;
+        let save_outcome = if bounded_missing_device {
+            summary::SaveOutcome::default()
+        } else {
+            let opts = summary::SaveOptions {
+                out_dir: &self.output_plan.target_dir,
+                save_csv: self.output_plan.save_csv,
+                save_txt: self.output_plan.save_txt,
+                print_console: true,
+                print_status_lines: true,
+                hardware_specs: &self.hardware_specs,
+                cpu_cores: self.cpu_cores,
+                is_autosave: false,
+                adb_path: self.adb_path.as_deref(),
+            };
+            summary::save_summary_with_options(&self.summary, &opts)
         };
-        let _ = summary::save_summary_with_options(&self.summary, &opts);
         if let Err(panic) = loop_outcome {
             std::panic::resume_unwind(panic);
         }
-        self.summary
+        RunOutcome {
+            #[cfg(test)]
+            summary: self.summary,
+            exit_reason: self.exit_reason,
+            target_device_seen: self.target_device_seen,
+            save_outcome,
+        }
     }
 }
 
@@ -1484,12 +1704,24 @@ impl<F: std::future::Future + std::panic::UnwindSafe> std::future::Future for Ca
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn run<H: HostProvider + 'static, G: GuestProvider + 'static>(
     host_prov: H,
     guest_prov: G,
     args: Args,
     hardware_specs: String,
 ) -> summary::SessionSummary {
+    let config = cli::ValidatedCliConfig::for_test(&args);
+    run_with_config(host_prov, guest_prov, args, hardware_specs, config).await.summary
+}
+
+pub(crate) async fn run_with_config<H: HostProvider + 'static, G: GuestProvider + 'static>(
+    host_prov: H,
+    guest_prov: G,
+    args: Args,
+    hardware_specs: String,
+    config: cli::ValidatedCliConfig,
+) -> RunOutcome {
     if should_use_alternate_screen(&args) {
         let _ = crossterm::execute!(
             std::io::stdout(),
@@ -1498,7 +1730,7 @@ pub(crate) async fn run<H: HostProvider + 'static, G: GuestProvider + 'static>(
         );
     }
 
-    let mut monitor = Monitor::new(host_prov, guest_prov, args, hardware_specs);
+    let mut monitor = Monitor::with_config(host_prov, guest_prov, args, hardware_specs, config);
 
     // A panic in the loop is caught so the summary and netsim cleanup below
     // still run; it is re-raised at the end.
@@ -1508,13 +1740,23 @@ pub(crate) async fn run<H: HostProvider + 'static, G: GuestProvider + 'static>(
                 let tick_start = Instant::now();
                 let has_connecting = monitor.tick(tick_start).await;
                 if monitor.args.once && monitor.summary.iterations >= 2 {
+                    monitor.exit_reason = cli::ExitReason::OnceCompleted;
+                    break;
+                }
+                if monitor.end_deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    monitor.exit_reason = cli::ExitReason::DurationElapsed;
                     break;
                 }
 
                 monitor.sleep(tick_start, has_connecting).await;
+                if monitor.end_deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    monitor.exit_reason = cli::ExitReason::DurationElapsed;
+                    break;
+                }
             }
         })) => outcome,
         _ = wait_for_shutdown_signal() => {
+            monitor.exit_reason = cli::ExitReason::Interrupted;
             if !monitor.args.headless && monitor.args.once {
                 println!("\nCtrl+C received, exiting...");
             }
@@ -1525,27 +1767,55 @@ pub(crate) async fn run<H: HostProvider + 'static, G: GuestProvider + 'static>(
     monitor.finish(loop_outcome).await
 }
 
-pub async fn run_cli() {
+pub async fn run_cli() -> ExitCode {
     let args = Args::parse();
-    let args_clone = args.clone();
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic_info| {
-        if should_use_alternate_screen(&args_clone) {
+    let config = match cli::validate_cli_args(&args) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if should_use_alternate_screen(&args) {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic_info| {
             let _ = crossterm::execute!(
                 std::io::stdout(),
                 crossterm::terminal::LeaveAlternateScreen,
                 crossterm::cursor::Show
             );
-        }
-        default_hook(panic_info);
-    }));
+            default_hook(panic_info);
+        }));
+    }
 
+    let device_filter = config.device_filter.clone();
     let host_prov = host::RealHostProvider::default();
-
-    let guest_prov = guest::RealGuestProvider::with_adb_path(None);
+    let guest_prov = guest::RealGuestProvider::with_adb_path(
+        config.adb_path.as_ref().map(|p| p.as_path().to_path_buf()),
+    );
 
     let hardware_specs = host::get_static_hardware_info();
-    run(host_prov, guest_prov, args, hardware_specs).await;
+    let outcome = run_with_config(host_prov, guest_prov, args, hardware_specs, config).await;
+
+    let bounded_complete = matches!(
+        outcome.exit_reason,
+        cli::ExitReason::OnceCompleted | cli::ExitReason::DurationElapsed
+    );
+    if bounded_complete {
+        if let Some(ref target) = device_filter {
+            if !outcome.target_device_seen {
+                eprintln!(
+                    "Error: Device '{}' was not found in 'adb devices' or running host emulators before the run completed. Check 'adb devices' or verify the AVD name.",
+                    target.as_str()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if !outcome.save_outcome.errors.is_empty() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(all(test, unix))]
