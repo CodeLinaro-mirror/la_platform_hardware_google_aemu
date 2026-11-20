@@ -11,7 +11,7 @@ import sys
 
 RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = (".py", ".html", ".md", ".css", ".js")
 
-from commands.source_directory import (
+from lib.source_config import (
     ensure_codesearch_urls_config,
     get_all_source_directories,
     get_source_directory,
