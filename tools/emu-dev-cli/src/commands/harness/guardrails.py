@@ -36,7 +36,6 @@ import string
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from commands import docs
 from commands.harness.code_guardrails import (
     build_file_edit_advisory,
     evaluate_file_edit_payload,
@@ -86,6 +85,7 @@ from commands.harness.upload_guardrails import (
     first_regex_group,
     resolve_command_cwd,
 )
+from lib import wiki_doc_lint
 
 
 def _load_commit_verifier():
@@ -172,7 +172,7 @@ def _evaluate_goldfish_doc_drift_for_commit(
     ):
         scan_root = goldfish_root.parent.parent.parent
 
-    report = docs.lint_wiki_documents([str(scan_root)])
+    report = wiki_doc_lint.lint_wiki_documents([str(scan_root)])
     goldfish_issues = [
         iss
         for iss in report.get("issues", [])
