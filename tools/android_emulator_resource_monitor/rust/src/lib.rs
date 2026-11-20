@@ -1,6 +1,5 @@
 #![warn(unreachable_pub)]
 
-#[cfg(test)]
 mod agent_summary;
 mod chart;
 mod cli;
@@ -71,7 +70,7 @@ fn push_capped<T>(series: &mut Vec<T>, item: T, max_len: usize) {
 }
 
 fn should_use_alternate_screen_with_tty(args: &Args, stdout_is_tty: bool) -> bool {
-    !args.once && !args.headless && stdout_is_tty
+    args.format == cli::OutputFormat::Text && !args.once && !args.headless && stdout_is_tty
 }
 
 fn should_use_alternate_screen(args: &Args) -> bool {
@@ -698,6 +697,96 @@ fn update_device_summary_meta(
     };
 }
 
+fn extract_panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unexpected internal panic".to_string()
+    }
+}
+
+fn write_json_line(out: &mut dyn std::io::Write, text: &str, kind: &str) -> bool {
+    use std::io::Write as _;
+    if let Err(err) = writeln!(out, "{text}").and_then(|()| out.flush()) {
+        let _ = writeln!(std::io::stderr(), "Failed to write {kind}: {err}");
+        return false;
+    }
+    true
+}
+
+fn emit_json_with_serializer<F>(serialize: F, out: &mut dyn std::io::Write) -> bool
+where
+    F: FnOnce() -> Result<String, serde_json::Error>,
+{
+    use std::io::Write as _;
+    match serialize() {
+        Ok(json) => write_json_line(out, &json, "JSON output"),
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "Failed to serialize JSON output: {err}");
+            let fallback =
+                agent_summary::JsonCliOutput::Error(agent_summary::AgentErrorReport::new(
+                    agent_summary::AgentErrorCode::InternalError,
+                    format!("JSON serialization failed: {err}"),
+                ));
+            if let Ok(text) = fallback.to_pretty_json() {
+                write_json_line(out, &text, "JSON error output");
+            }
+            false
+        }
+    }
+}
+
+fn emit_json_output(output: &agent_summary::JsonCliOutput) -> bool {
+    let mut stdout = std::io::stdout().lock();
+    emit_json_with_serializer(|| output.to_pretty_json(), &mut stdout)
+}
+
+fn format_loop_panic_message(payload: &str) -> String {
+    format!(
+        "Internal error in the monitoring loop: {payload}. No summary was produced; re-run with RUST_BACKTRACE=1 and report the stderr output."
+    )
+}
+
+fn select_json_cli_output(
+    outcome: &RunOutcome,
+    missing_device_msg: Option<String>,
+    device_filter: Option<&str>,
+    interval_secs: f64,
+    end_time: std::time::SystemTime,
+    collect_env: impl FnOnce() -> summary::HostEnvironmentInfo,
+) -> (agent_summary::JsonCliOutput, u8) {
+    if let Some(ref msg) = outcome.panic_message {
+        let report = agent_summary::AgentErrorReport::new(
+            agent_summary::AgentErrorCode::InternalError,
+            format_loop_panic_message(msg),
+        );
+        return (agent_summary::JsonCliOutput::Error(report), agent_summary::EXIT_CODE_ERROR);
+    }
+    if let Some(msg) = missing_device_msg {
+        let report = agent_summary::AgentErrorReport::new(
+            agent_summary::AgentErrorCode::DeviceNotFound,
+            msg,
+        );
+        return (agent_summary::JsonCliOutput::Error(report), agent_summary::EXIT_CODE_ERROR);
+    }
+    let agent = agent_summary::build_agent_summary(agent_summary::AgentSummaryInput {
+        summary: &outcome.summary,
+        end_time,
+        interval_secs,
+        device_filter,
+        env: collect_env(),
+        save_outcome: &outcome.save_outcome,
+    });
+    let code = if outcome.save_outcome.errors.is_empty() {
+        agent_summary::EXIT_CODE_OK
+    } else {
+        agent_summary::EXIT_CODE_ERROR
+    };
+    (agent_summary::JsonCliOutput::Summary(Box::new(agent)), code)
+}
+
 fn insert_host_extra_metrics(
     extra_entry: &mut HashMap<String, f32>,
     stats: &crate::host::HostStats,
@@ -769,6 +858,7 @@ pub(crate) struct RunOutcome {
     pub(crate) summary: summary::SessionSummary,
     pub(crate) target_device_seen: bool,
     pub(crate) save_outcome: summary::SaveOutcome,
+    pub(crate) panic_message: Option<String>,
 }
 
 struct CollectedSummaryEmulators {
@@ -1627,6 +1717,9 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
         guest_results: &HashMap<String, GuestUiStats>,
         ns_snap: &netsim::NetsimDashboardSnapshot,
     ) {
+        if self.args.format == cli::OutputFormat::Json {
+            return;
+        }
         if !self.args.headless && (!self.args.once || self.summary.iterations > 1) {
             let term_width =
                 crossterm::terminal::size().map(|(w, _)| w).unwrap_or(DEFAULT_TERM_WIDTH);
@@ -1778,20 +1871,33 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             self.summary.netsim_summary_lines = lines;
         }
 
+        let is_json = self.args.format == cli::OutputFormat::Json;
         let bounded_missing_device = matches!(
             self.exit_reason,
             cli::ExitReason::OnceCompleted | cli::ExitReason::DurationElapsed
         ) && self.device_filter.is_some()
             && !self.target_device_seen;
-        let save_outcome = if bounded_missing_device {
+        let skip_save_on_json_panic = is_json && loop_outcome.is_err();
+        if skip_save_on_json_panic && (self.output_plan.save_txt || self.output_plan.save_csv) {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "Warning: Skipping final summary save in JSON mode after monitoring loop panic; any existing autosave files under '{}' were left intact.",
+                self.output_plan.target_dir.display()
+            );
+        }
+        let skip_save = bounded_missing_device
+            || skip_save_on_json_panic
+            || (is_json && !self.output_plan.save_txt && !self.output_plan.save_csv);
+        let save_outcome = if skip_save {
             summary::SaveOutcome::default()
         } else {
             let opts = summary::SaveOptions {
                 out_dir: &self.output_plan.target_dir,
                 save_csv: self.output_plan.save_csv,
                 save_txt: self.output_plan.save_txt,
-                print_console: true,
-                print_status_lines: true,
+                print_console: !is_json,
+                print_status_lines: !is_json,
                 hardware_specs: &self.hardware_specs,
                 cpu_cores: self.cpu_cores,
                 is_autosave: false,
@@ -1799,13 +1905,16 @@ impl<H: HostProvider + 'static, G: GuestProvider + 'static> Monitor<H, G> {
             };
             summary::save_summary_with_options(&self.summary, &opts)
         };
-        if let Err(panic) = loop_outcome {
-            std::panic::resume_unwind(panic);
-        }
+        let panic_message = match loop_outcome {
+            Ok(()) => None,
+            Err(panic) if is_json => Some(extract_panic_message(panic.as_ref())),
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
         RunOutcome {
             summary: self.summary,
             target_device_seen: self.target_device_seen,
             save_outcome,
+            panic_message,
         }
     }
 }
@@ -1913,14 +2022,16 @@ pub(crate) async fn run_with_config<H: HostProvider + 'static, G: GuestProvider 
 
     let mut monitor = Monitor::with_config(host_prov, guest_prov, args, hardware_specs, config);
 
-    // A panic in the loop is caught so the summary and netsim cleanup below
-    // still run; it is re-raised at the end.
+    // A panic in the loop is caught so netsim cleanup always runs. In text mode the
+    // summary is saved and the panic is re-raised; in JSON mode the final summary save
+    // is skipped and the payload is returned via `RunOutcome::panic_message`.
     let loop_outcome = tokio::select! {
         outcome = CatchUnwind::new(std::panic::AssertUnwindSafe(async {
+            let target_once_iters = if monitor.args.format == cli::OutputFormat::Json { 1 } else { 2 };
             loop {
                 let tick_start = Instant::now();
                 let has_connecting = monitor.tick(tick_start).await;
-                if monitor.args.once && monitor.summary.iterations >= 2 {
+                if monitor.args.once && monitor.summary.iterations >= target_once_iters {
                     monitor.exit_reason = cli::ExitReason::OnceCompleted;
                     break;
                 }
@@ -1938,7 +2049,10 @@ pub(crate) async fn run_with_config<H: HostProvider + 'static, G: GuestProvider 
         })) => outcome,
         _ = wait_for_shutdown_signal() => {
             monitor.exit_reason = cli::ExitReason::Interrupted;
-            if !monitor.args.headless && monitor.args.once {
+            if monitor.args.format == cli::OutputFormat::Text
+                && !monitor.args.headless
+                && monitor.args.once
+            {
                 println!("\nCtrl+C received, exiting...");
             }
             Ok(())
@@ -1949,12 +2063,23 @@ pub(crate) async fn run_with_config<H: HostProvider + 'static, G: GuestProvider 
 }
 
 pub async fn run_cli() -> ExitCode {
+    use std::io::Write as _;
+    let exit_ok = ExitCode::from(agent_summary::EXIT_CODE_OK);
+    let exit_err = ExitCode::from(agent_summary::EXIT_CODE_ERROR);
+
     let args = Args::parse();
+    let format = args.format;
+    let interval_secs = sanitize_interval(args.interval);
     let config = match cli::validate_cli_args(&args) {
         Ok(cfg) => cfg,
         Err(err) => {
-            eprintln!("Error: {err}");
-            return ExitCode::FAILURE;
+            if format == cli::OutputFormat::Json {
+                let report = agent_summary::AgentErrorReport::from_validation_error(&err);
+                emit_json_output(&agent_summary::JsonCliOutput::Error(report));
+            } else {
+                let _ = writeln!(std::io::stderr(), "Error: {err}");
+            }
+            return exit_err;
         }
     };
     if should_use_alternate_screen(&args) {
@@ -1970,33 +2095,59 @@ pub async fn run_cli() -> ExitCode {
     }
 
     let device_filter = config.device_filter.clone();
+    let adb_path_for_env = config.adb_path.as_ref().map(|p| p.as_path().to_path_buf());
     let host_prov = host::RealHostProvider::default();
-    let guest_prov = guest::RealGuestProvider::with_adb_path(
-        config.adb_path.as_ref().map(|p| p.as_path().to_path_buf()),
-    );
+    let cpu_cores = host_prov.get_cpu_cores();
+    let guest_prov = guest::RealGuestProvider::with_adb_path(adb_path_for_env.clone());
 
     let hardware_specs = host::get_static_hardware_info();
-    let outcome = run_with_config(host_prov, guest_prov, args, hardware_specs, config).await;
+    let outcome =
+        run_with_config(host_prov, guest_prov, args, hardware_specs.clone(), config).await;
 
     let bounded_complete = matches!(
         outcome.summary.exit_reason,
         cli::ExitReason::OnceCompleted | cli::ExitReason::DurationElapsed
     );
-    if bounded_complete {
-        if let Some(ref target) = device_filter {
-            if !outcome.target_device_seen {
-                eprintln!(
-                    "Error: Device '{}' was not found in 'adb devices' or running host emulators before the run completed. Check 'adb devices' or verify the AVD name.",
-                    target.as_str()
-                );
-                return ExitCode::FAILURE;
-            }
+    let missing_device_msg = bounded_complete
+        .then_some(device_filter.as_ref())
+        .flatten()
+        .filter(|_| !outcome.target_device_seen)
+        .map(|target| {
+            format!(
+                "Device '{}' was not found in 'adb devices' or running host emulators before the run completed. Check 'adb devices' or verify the AVD name.",
+                target.as_str()
+            )
+        });
+
+    if format == cli::OutputFormat::Json {
+        if let Some(ref msg) = outcome.panic_message {
+            let _ = writeln!(std::io::stderr(), "Internal error: {msg}");
         }
+        let (output, code) = select_json_cli_output(
+            &outcome,
+            missing_device_msg,
+            device_filter.as_ref().map(cli::DeviceTarget::as_str),
+            interval_secs,
+            std::time::SystemTime::now(),
+            || {
+                summary::collect_host_environment(
+                    &hardware_specs,
+                    cpu_cores,
+                    adb_path_for_env.as_deref(),
+                )
+            },
+        );
+        return if emit_json_output(&output) { ExitCode::from(code) } else { exit_err };
+    }
+
+    if let Some(msg) = missing_device_msg {
+        let _ = writeln!(std::io::stderr(), "Error: {msg}");
+        return exit_err;
     }
     if !outcome.save_outcome.errors.is_empty() {
-        return ExitCode::FAILURE;
+        return exit_err;
     }
-    ExitCode::SUCCESS
+    exit_ok
 }
 
 #[cfg(all(test, unix))]

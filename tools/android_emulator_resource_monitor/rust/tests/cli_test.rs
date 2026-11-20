@@ -390,3 +390,75 @@ fn test_validate_cli_args_output_write_plan_and_pcap_probing() {
         );
     }
 }
+
+#[test]
+fn test_output_format_parsing_and_quiet_cwd_write_plan() {
+    let parsed_default = Args::try_parse_from(["rust"]).unwrap();
+    assert_eq!(parsed_default.format, OutputFormat::Text);
+    let plan_default = OutputWritePlan::from_args(&parsed_default, None);
+    assert!(plan_default.save_txt);
+    assert!(!plan_default.save_csv);
+    assert_eq!(plan_default.pcap, PcapOutputTarget::Disabled);
+
+    let parsed_json = Args::try_parse_from(["rust", "--once", "-f", "json"]).unwrap();
+    assert_eq!(parsed_json.format, OutputFormat::Json);
+    let plan_json_quiet = OutputWritePlan::from_args(&parsed_json, None);
+    assert!(!plan_json_quiet.save_txt, "JSON mode without --out-dir must keep cwd quiet");
+    assert!(!plan_json_quiet.writes_target_dir());
+    assert!(plan_json_quiet.custom_pcap_dir().is_none());
+
+    let parsed_json_out =
+        Args::try_parse_from(["rust", "--format", "json", "-o", "/tmp/out"]).unwrap();
+    let plan_json_out = OutputWritePlan::from_args(&parsed_json_out, None);
+    assert!(plan_json_out.save_txt, "explicit --out-dir enables txt saving under JSON");
+
+    // Non-ASCII UTF-8 -o path enables save_txt and expands `~/` consistently.
+    let home = Path::new("/home/dev");
+    let parsed_unicode_out =
+        Args::try_parse_from(["rust", "--format", "json", "-o", "~/täst_中文_🚀/out"]).unwrap();
+    let plan_unicode = OutputWritePlan::from_args(&parsed_unicode_out, Some(home));
+    assert!(plan_unicode.save_txt);
+    assert_eq!(plan_unicode.target_dir, home.join("täst_中文_🚀/out"));
+
+    // Non-UTF-8 Unix path must be treated as a non-empty explicit --out-dir under JSON.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let raw_os = PathBuf::from(std::ffi::OsStr::from_bytes(b"out_\xff_dir"));
+        let non_utf8_args =
+            Args { format: OutputFormat::Json, out_dir: Some(raw_os.clone()), ..Args::default() };
+        let plan_non_utf8 = OutputWritePlan::from_args(&non_utf8_args, Some(home));
+        assert!(plan_non_utf8.save_txt);
+        assert_eq!(plan_non_utf8.target_dir, raw_os);
+    }
+
+    // Whitespace-only --out-dir (and programmatically empty PathBuf) under JSON must preserve
+    // quiet-cwd semantics; clap itself rejects `--out-dir ""` at parse time.
+    assert!(Args::try_parse_from(["rust", "--format", "json", "--out-dir", ""]).is_err());
+    let parsed_ws = Args::try_parse_from(["rust", "--format", "json", "--out-dir", "   "]).unwrap();
+    let plan_ws = OutputWritePlan::from_args(&parsed_ws, None);
+    assert!(!plan_ws.save_txt, "whitespace --out-dir must not enable save_txt under JSON");
+    assert!(!plan_ws.writes_target_dir());
+    let empty_args =
+        Args { format: OutputFormat::Json, out_dir: Some(PathBuf::from("")), ..Args::default() };
+    let plan_empty = OutputWritePlan::from_args(&empty_args, None);
+    assert!(!plan_empty.save_txt, "empty --out-dir must not enable save_txt under JSON");
+    assert!(!plan_empty.writes_target_dir());
+
+    let parsed_json_out_nosum = Args::try_parse_from([
+        "rust",
+        "--format",
+        "json",
+        "-o",
+        "/tmp/out",
+        "--no-summary",
+        "--csv",
+    ])
+    .unwrap();
+    let plan_nosum = OutputWritePlan::from_args(&parsed_json_out_nosum, None);
+    assert!(!plan_nosum.save_txt);
+    assert!(plan_nosum.save_csv);
+
+    // Invalid format value is rejected by clap (exit code 2).
+    assert!(Args::try_parse_from(["rust", "--format", "yaml"]).is_err());
+}

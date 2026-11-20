@@ -6,17 +6,55 @@ use serde::Serialize;
 
 use crate::cli::{CliValidationError, ExitReason};
 use crate::netsim::{
-    DaemonSummaryRecord, EmulatorNetsimSummaryRecord, NetsimSummarySnapshot, PcapSummaryRecord,
+    DaemonStatus, DaemonSummaryRecord, EmulatorNetsimSummaryRecord, NetsimSummarySnapshot,
+    PcapSummaryRecord,
 };
 use crate::summary::{
-    HostEnvironmentInfo, SaveOutcome, SessionSummary, compute_series_stats, deduplicated_emulators,
-    system_time_to_local_datetime,
+    DeviceSummaryMeta, HostEnvironmentInfo, SaveOutcome, SessionSummary, compute_series_stats,
+    deduplicated_emulators, system_time_to_local_datetime,
 };
 
 pub(crate) const AGENT_SUMMARY_SCHEMA_VERSION: u32 = 1;
+pub(crate) const EXIT_CODE_OK: u8 = 0;
+pub(crate) const EXIT_CODE_ERROR: u8 = 1;
 
 const TOOL_NAME: &str = "android_emulator_resource_monitor";
 const IMPLEMENTATION_NAME: &str = "rust";
+
+const HOST_CPU_WARN_PCT: f64 = 90.0;
+const HOST_CPU_CRIT_PCT: f64 = 95.0;
+const HOST_RAM_WARN_PCT: f64 = 90.0;
+const HOST_RAM_CRIT_PCT: f64 = 95.0;
+const GUEST_CPU_WARN_PCT: f64 = 90.0;
+const GUEST_RAM_WARN_PCT: f64 = 90.0;
+const GUEST_DISK_WARN_PCT: f64 = 90.0;
+const GUEST_DISK_CRIT_PCT: f64 = 95.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentWarningSeverity {
+    Critical,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentWarningCode {
+    HighHostCpu,
+    HighHostRam,
+    HighGuestCpu,
+    HighGuestRam,
+    HighDiskUsage,
+    BootIncomplete,
+    HostSampleTimeout,
+    GuestShellTimeout,
+    NetsimDaemonOrphaned,
+    NetsimDaemonRestarted,
+    NetsimStaleIni,
+    UnmappedQemuProcesses,
+    LogcatErrorsDetected,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +156,14 @@ pub(crate) struct AgentNetsimSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentWarning {
+    pub(crate) code: AgentWarningCode,
+    pub(crate) severity: AgentWarningSeverity,
+    pub(crate) scope: String,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentArtifacts {
     pub(crate) summary_txt: Option<String>,
     pub(crate) csv: Option<String>,
@@ -133,7 +179,7 @@ pub(crate) struct AgentSummary {
     pub(crate) host: AgentHostSummary,
     pub(crate) emulators: Vec<AgentEmulatorSummary>,
     pub(crate) netsim: AgentNetsimSummary,
-    pub(crate) warnings: Vec<serde_json::Value>,
+    pub(crate) warnings: Vec<AgentWarning>,
     pub(crate) artifacts: AgentArtifacts,
 }
 
@@ -536,6 +582,162 @@ fn build_emulator_summary(
     }
 }
 
+fn push_peak_threshold_warning(
+    warnings: &mut Vec<AgentWarning>,
+    metric: Option<&MetricSummary>,
+    warn_pct: f64,
+    crit_pct: Option<f64>,
+    code: AgentWarningCode,
+    scope: &str,
+    label: &str,
+) {
+    if let Some(m) = metric.filter(|m| m.peak >= warn_pct) {
+        let (severity, threshold_note) = match crit_pct {
+            Some(c) if m.peak >= c => {
+                (AgentWarningSeverity::Critical, format!("critical threshold {c:.0}%"))
+            }
+            _ => (AgentWarningSeverity::Warning, format!("warning threshold {warn_pct:.0}%")),
+        };
+        warnings.push(AgentWarning {
+            code,
+            severity,
+            scope: scope.to_string(),
+            message: format!("{label} peaked at {:.1}% ({threshold_note})", m.peak),
+        });
+    }
+}
+
+fn collect_emulator_warnings(
+    warnings: &mut Vec<AgentWarning>,
+    emu: &AgentEmulatorSummary,
+    meta_rec: Option<&DeviceSummaryMeta>,
+) {
+    push_peak_threshold_warning(
+        warnings,
+        emu.guest.cpu_pct.as_ref(),
+        GUEST_CPU_WARN_PCT,
+        None,
+        AgentWarningCode::HighGuestCpu,
+        &emu.key,
+        "Guest CPU",
+    );
+    push_peak_threshold_warning(
+        warnings,
+        emu.guest.ram_pct.as_ref(),
+        GUEST_RAM_WARN_PCT,
+        None,
+        AgentWarningCode::HighGuestRam,
+        &emu.key,
+        "Guest RAM",
+    );
+    push_peak_threshold_warning(
+        warnings,
+        emu.guest.data_disk_pct.as_ref(),
+        GUEST_DISK_WARN_PCT,
+        Some(GUEST_DISK_CRIT_PCT),
+        AgentWarningCode::HighDiskUsage,
+        &emu.key,
+        "Guest /data disk usage",
+    );
+    if meta_rec.is_some_and(|m| m.boot_state_known && m.boot_observed_booting && !m.boot_completed)
+    {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::BootIncomplete,
+            severity: AgentWarningSeverity::Warning,
+            scope: emu.key.clone(),
+            message: "Device was still booting when monitoring ended".to_string(),
+        });
+    }
+    if emu.guest_timeout_ticks > 0 {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::GuestShellTimeout,
+            severity: AgentWarningSeverity::Warning,
+            scope: emu.key.clone(),
+            message: format!(
+                "Guest ADB shell timed out or failed on {} tick(s)",
+                emu.guest_timeout_ticks
+            ),
+        });
+    }
+    if let Some(errs) = emu.guest.emu_errors_peak.filter(|&e| e > 0) {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::LogcatErrorsDetected,
+            severity: AgentWarningSeverity::Info,
+            scope: emu.key.clone(),
+            message: format!("Guest logcat reported up to {errs} error(s)"),
+        });
+    }
+}
+
+fn collect_host_warnings(warnings: &mut Vec<AgentWarning>, host: &AgentHostSummary) {
+    push_peak_threshold_warning(
+        warnings,
+        host.cpu_pct.as_ref(),
+        HOST_CPU_WARN_PCT,
+        Some(HOST_CPU_CRIT_PCT),
+        AgentWarningCode::HighHostCpu,
+        "host",
+        "Host CPU",
+    );
+    push_peak_threshold_warning(
+        warnings,
+        host.ram_pct.as_ref(),
+        HOST_RAM_WARN_PCT,
+        Some(HOST_RAM_CRIT_PCT),
+        AgentWarningCode::HighHostRam,
+        "host",
+        "Host RAM",
+    );
+    if host.host_timeout_ticks > 0 {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::HostSampleTimeout,
+            severity: AgentWarningSeverity::Warning,
+            scope: "host".to_string(),
+            message: format!("Host sampler timed out on {} tick(s)", host.host_timeout_ticks),
+        });
+    }
+    if host.unmapped_qemu_cpu_pct.as_ref().is_some_and(|m| m.peak > 0.0)
+        || host.unmapped_qemu_ram_mb.as_ref().is_some_and(|m| m.peak > 0.0)
+    {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::UnmappedQemuProcesses,
+            severity: AgentWarningSeverity::Info,
+            scope: "host".to_string(),
+            message: "Detected QEMU emulator process(es) without an assigned ADB console port"
+                .to_string(),
+        });
+    }
+}
+
+fn collect_netsim_warnings(warnings: &mut Vec<AgentWarning>, snapshot: &NetsimSummarySnapshot) {
+    let orphaned_count =
+        snapshot.daemons.iter().filter(|d| d.status == DaemonStatus::Orphaned).count();
+    if orphaned_count > 0 {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::NetsimDaemonOrphaned,
+            severity: AgentWarningSeverity::Warning,
+            scope: "netsim".to_string(),
+            message: format!("Detected {orphaned_count} orphaned netsimd daemon(s)"),
+        });
+    }
+    if snapshot.restart_count > 0 {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::NetsimDaemonRestarted,
+            severity: AgentWarningSeverity::Warning,
+            scope: "netsim".to_string(),
+            message: format!("netsimd restarted {} time(s) during session", snapshot.restart_count),
+        });
+    }
+    if !snapshot.stale_inis.is_empty() {
+        warnings.push(AgentWarning {
+            code: AgentWarningCode::NetsimStaleIni,
+            severity: AgentWarningSeverity::Info,
+            scope: "netsim".to_string(),
+            message: format!("Detected {} stale netsim .ini file(s)", snapshot.stale_inis.len()),
+        });
+    }
+}
+
 pub(crate) fn build_agent_summary(input: AgentSummaryInput<'_>) -> AgentSummary {
     let summary = input.summary;
     let duration_raw =
@@ -592,6 +794,7 @@ pub(crate) fn build_agent_summary(input: AgentSummaryInput<'_>) -> AgentSummary 
         .collect();
 
     let mut emulators = Vec::with_capacity(key_serial_pairs.len());
+    let mut warnings = Vec::new();
 
     for (key, serial) in key_serial_pairs {
         let netsim = netsim_by_key
@@ -604,9 +807,17 @@ pub(crate) fn build_agent_summary(input: AgentSummaryInput<'_>) -> AgentSummary 
                     .flatten()
             })
             .map(|rec| (*rec).clone());
+        let meta_rec = summary.device_metadata.get(&key);
         let emu = build_emulator_summary(summary, key, serial, netsim);
+        collect_emulator_warnings(&mut warnings, &emu, meta_rec);
         emulators.push(emu);
     }
+
+    collect_host_warnings(&mut warnings, &host);
+    collect_netsim_warnings(&mut warnings, &snapshot);
+    warnings.sort_by(|a, b| {
+        (a.severity, a.code, &a.scope, &a.message).cmp(&(b.severity, b.code, &b.scope, &b.message))
+    });
 
     let mut pcap_files: Vec<String> = snapshot.pcap.files.iter().map(|f| f.path.clone()).collect();
     pcap_files.sort();
@@ -631,7 +842,7 @@ pub(crate) fn build_agent_summary(input: AgentSummaryInput<'_>) -> AgentSummary 
         host,
         emulators,
         netsim,
-        warnings: Vec::new(),
+        warnings,
         artifacts,
     }
 }

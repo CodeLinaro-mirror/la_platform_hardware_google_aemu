@@ -411,6 +411,113 @@ fn test_agent_summary_emulator_and_physical_device_schema() {
 }
 
 #[test]
+fn test_agent_summary_warnings_and_deterministic_sorting() {
+    let (summary, end, save_outcome) = rich_session_fixture();
+    let v = build_fixture_json(&summary, end, &save_outcome, Some("Pixel_8"));
+
+    let warnings = v["warnings"].as_array().unwrap();
+    let ordered: Vec<(&str, &str, &str)> = warnings
+        .iter()
+        .map(|w| {
+            (
+                w["severity"].as_str().unwrap(),
+                w["code"].as_str().unwrap(),
+                w["scope"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ordered,
+        vec![
+            ("critical", "high_host_cpu", "host"),
+            ("critical", "high_disk_usage", "Pixel_8_emulator-5554"),
+            ("warning", "high_host_ram", "host"),
+            ("warning", "high_guest_cpu", "Pixel_8_emulator-5554"),
+            ("warning", "high_guest_ram", "Pixel_8_emulator-5554"),
+            ("warning", "boot_incomplete", "Pixel_8_emulator-5554"),
+            ("warning", "host_sample_timeout", "host"),
+            ("warning", "guest_shell_timeout", "Pixel_8_emulator-5554"),
+            ("warning", "netsim_daemon_orphaned", "netsim"),
+            ("warning", "netsim_daemon_restarted", "netsim"),
+            ("info", "netsim_stale_ini", "netsim"),
+            ("info", "unmapped_qemu_processes", "host"),
+            ("info", "logcat_errors_detected", "Pixel_8_emulator-5554"),
+        ]
+    );
+    let msg_for = |code: &str| {
+        warnings
+            .iter()
+            .find(|w| w["code"] == code)
+            .and_then(|w| w["message"].as_str())
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(msg_for("high_host_cpu"), "Host CPU peaked at 96.3% (critical threshold 95%)");
+    assert_eq!(msg_for("high_host_ram"), "Host RAM peaked at 91.0% (warning threshold 90%)");
+    assert!(msg_for("guest_shell_timeout").contains("timed out or failed on 2 tick(s)"));
+}
+
+#[test]
+fn test_warning_threshold_boundaries_and_tie_break_sorting() {
+    let make_for_cpu = |peak: f32| {
+        let mut s = SessionSummary::new();
+        s.iterations = 1;
+        s.time_series.push(HashMap::from([("host_cpu".to_string(), peak)]));
+        let agent = build_agent_summary(AgentSummaryInput {
+            summary: &s,
+            end_time: s.start_time,
+            interval_secs: 2.0,
+            device_filter: None,
+            env: sample_env(),
+            save_outcome: &SaveOutcome::default(),
+        });
+        agent.warnings
+    };
+    assert!(make_for_cpu(89.9).is_empty(), "89.9% must remain below warning threshold");
+
+    let warn_90 = make_for_cpu(90.0);
+    assert_eq!(warn_90.len(), 1);
+    assert_eq!(warn_90[0].severity, AgentWarningSeverity::Warning);
+    assert_eq!(warn_90[0].code, AgentWarningCode::HighHostCpu);
+    assert_eq!(warn_90[0].message, "Host CPU peaked at 90.0% (warning threshold 90%)");
+
+    let crit_95 = make_for_cpu(95.0);
+    assert_eq!(crit_95.len(), 1);
+    assert_eq!(crit_95[0].severity, AgentWarningSeverity::Critical);
+    assert_eq!(crit_95[0].code, AgentWarningCode::HighHostCpu);
+    assert_eq!(crit_95[0].message, "Host CPU peaked at 95.0% (critical threshold 95%)");
+
+    // Verify tie-breaking by (code, scope, message) across two emulators hitting the same code.
+    let mut s = SessionSummary::new();
+    s.iterations = 1;
+    s.device_names.insert("Zed_emulator-5556".to_string(), "Zed".to_string());
+    s.device_names.insert("Alpha_emulator-5554".to_string(), "Alpha".to_string());
+    s.time_series.push(HashMap::from([
+        ("emu_cpu_adj_Zed_emulator-5556".to_string(), 90.0),
+        ("emu_cpu_adj_Alpha_emulator-5554".to_string(), 91.0),
+        ("emu_ram_Zed_emulator-5556".to_string(), 90.0),
+    ]));
+    let agent = build_agent_summary(AgentSummaryInput {
+        summary: &s,
+        end_time: s.start_time,
+        interval_secs: 2.0,
+        device_filter: None,
+        env: sample_env(),
+        save_outcome: &SaveOutcome::default(),
+    });
+    let keys: Vec<(AgentWarningSeverity, AgentWarningCode, &str)> =
+        agent.warnings.iter().map(|w| (w.severity, w.code, w.scope.as_str())).collect();
+    assert_eq!(
+        keys,
+        vec![
+            (AgentWarningSeverity::Warning, AgentWarningCode::HighGuestCpu, "Alpha_emulator-5554"),
+            (AgentWarningSeverity::Warning, AgentWarningCode::HighGuestCpu, "Zed_emulator-5556"),
+            (AgentWarningSeverity::Warning, AgentWarningCode::HighGuestRam, "Zed_emulator-5556"),
+        ]
+    );
+}
+
+#[test]
 fn test_agent_summary_artifacts_sorted_with_write_errors() {
     let (summary, end, save_outcome) = rich_session_fixture();
     let v = build_fixture_json(&summary, end, &save_outcome, None);
@@ -614,6 +721,16 @@ fn test_schema_contract_v1_keys_enums_and_rounding_match_fixture() {
     );
     {
         use clap::Parser;
+        assert_eq!(
+            i64::from(EXIT_CODE_OK),
+            contract["exit_codes"]["normal_or_interrupted"].as_i64().unwrap(),
+        );
+        assert_eq!(
+            i64::from(EXIT_CODE_ERROR),
+            contract["exit_codes"]["error_or_missing_device_or_write_error_or_internal_error"]
+                .as_i64()
+                .unwrap(),
+        );
         let conflict_err = crate::cli::Args::try_parse_from(["erm", "--once", "--duration", "5"])
             .expect_err("mutually exclusive flags must fail clap parsing");
         assert_eq!(
@@ -621,6 +738,8 @@ fn test_schema_contract_v1_keys_enums_and_rounding_match_fixture() {
             contract["exit_codes"]["cli_syntax_or_flag_conflict"].as_i64().unwrap(),
         );
     }
+    let warn0 = &v["warnings"][0];
+    assert_eq!(sorted_json_keys(warn0), sorted_contract_strings(&contract["warning_keys"]));
 
     let err_v: serde_json::Value = serde_json::from_str(
         &JsonCliOutput::Error(AgentErrorReport::new(AgentErrorCode::InternalError, "boom"))
@@ -668,6 +787,46 @@ fn test_schema_contract_v1_keys_enums_and_rounding_match_fixture() {
     error_codes.sort();
     assert_eq!(error_codes, sorted_contract_strings(&contract["enums"]["error_code"]));
 
+    let mut warning_codes: Vec<String> = [
+        AgentWarningCode::HighHostCpu,
+        AgentWarningCode::HighHostRam,
+        AgentWarningCode::HighGuestCpu,
+        AgentWarningCode::HighGuestRam,
+        AgentWarningCode::HighDiskUsage,
+        AgentWarningCode::BootIncomplete,
+        AgentWarningCode::HostSampleTimeout,
+        AgentWarningCode::GuestShellTimeout,
+        AgentWarningCode::NetsimDaemonOrphaned,
+        AgentWarningCode::NetsimDaemonRestarted,
+        AgentWarningCode::NetsimStaleIni,
+        AgentWarningCode::UnmappedQemuProcesses,
+        AgentWarningCode::LogcatErrorsDetected,
+    ]
+    .iter()
+    .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_string())
+    .collect();
+    warning_codes.sort();
+    assert_eq!(warning_codes, sorted_contract_strings(&contract["enums"]["warning_code"]));
+
+    let mut warning_severities: Vec<String> =
+        [AgentWarningSeverity::Info, AgentWarningSeverity::Warning, AgentWarningSeverity::Critical]
+            .iter()
+            .map(|s| serde_json::to_value(s).unwrap().as_str().unwrap().to_string())
+            .collect();
+    warning_severities.sort();
+    assert_eq!(warning_severities, sorted_contract_strings(&contract["enums"]["warning_severity"]));
+
+    // Verify canonical warning thresholds match the shared contract fixture.
+    let thresholds = &contract["warning_thresholds"];
+    assert_eq!(HOST_CPU_WARN_PCT, thresholds["host_cpu_warn_pct"].as_f64().unwrap());
+    assert_eq!(HOST_CPU_CRIT_PCT, thresholds["host_cpu_crit_pct"].as_f64().unwrap());
+    assert_eq!(HOST_RAM_WARN_PCT, thresholds["host_ram_warn_pct"].as_f64().unwrap());
+    assert_eq!(HOST_RAM_CRIT_PCT, thresholds["host_ram_crit_pct"].as_f64().unwrap());
+    assert_eq!(GUEST_CPU_WARN_PCT, thresholds["guest_cpu_warn_pct"].as_f64().unwrap());
+    assert_eq!(GUEST_RAM_WARN_PCT, thresholds["guest_ram_warn_pct"].as_f64().unwrap());
+    assert_eq!(GUEST_DISK_WARN_PCT, thresholds["guest_disk_warn_pct"].as_f64().unwrap());
+    assert_eq!(GUEST_DISK_CRIT_PCT, thresholds["guest_disk_crit_pct"].as_f64().unwrap());
+
     // Verify canonical rounding rules, midpoint vectors, NaN/Inf rejection, and +0.0 normalization.
     assert_eq!(contract["rounding_rules"]["mode"], "half_away_from_zero");
     assert_eq!(contract["rounding_rules"]["normalize_neg_zero"], true);
@@ -684,5 +843,40 @@ fn test_schema_contract_v1_keys_enums_and_rounding_match_fixture() {
         if expected == 0.0 {
             assert!(actual.is_sign_positive(), "expected +0.0 for input {input}");
         }
+    }
+}
+
+#[test]
+fn test_boot_incomplete_warning_requires_all_three_latches() {
+    for (label, known, observed_booting, completed, expect_warn) in [
+        ("active_boot", true, true, false, true),
+        ("unknown_boot_state", false, true, false, false),
+        ("never_observed_booting", true, false, false, false),
+        ("already_booted", true, true, true, false),
+    ] {
+        let mut summary = SessionSummary::new();
+        summary.iterations = 1;
+        summary.device_names.insert("Pixel_8_emulator-5554".to_string(), "Pixel_8".to_string());
+        summary.device_metadata.insert(
+            "Pixel_8_emulator-5554".to_string(),
+            DeviceSummaryMeta {
+                serial: "emulator-5554".to_string(),
+                avd_name: Some("Pixel_8".to_string()),
+                boot_state_known: known,
+                boot_observed_booting: observed_booting,
+                boot_completed: completed,
+                ..Default::default()
+            },
+        );
+        let agent = build_agent_summary(AgentSummaryInput {
+            summary: &summary,
+            end_time: summary.start_time,
+            interval_secs: 2.0,
+            device_filter: None,
+            env: sample_env(),
+            save_outcome: &SaveOutcome::default(),
+        });
+        let has_warn = agent.warnings.iter().any(|w| w.code == AgentWarningCode::BootIncomplete);
+        assert_eq!(has_warn, expect_warn, "boot_incomplete mismatch for case '{label}'");
     }
 }

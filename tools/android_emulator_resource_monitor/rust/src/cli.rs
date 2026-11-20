@@ -60,6 +60,17 @@ pub(crate) struct Args {
     /// Stop automatically after monitoring for the specified number of seconds.
     #[arg(long, conflicts_with = "once")]
     pub(crate) duration: Option<f64>,
+
+    /// Output format: interactive `text` (default) or machine-readable `json` on stdout.
+    #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+    pub(crate) format: OutputFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub(crate) enum OutputFormat {
+    #[default]
+    Text,
+    Json,
 }
 
 impl Default for Args {
@@ -78,6 +89,7 @@ impl Default for Args {
             adb_path: None,
             device: None,
             duration: None,
+            format: OutputFormat::Text,
         }
     }
 }
@@ -153,6 +165,11 @@ pub(crate) struct OutputWritePlan {
 
 impl OutputWritePlan {
     pub(crate) fn from_args(args: &Args, home: Option<&Path>) -> Self {
+        let has_explicit_out_dir = args.out_dir.as_deref().is_some_and(is_non_empty_path);
+        let save_txt = match args.format {
+            OutputFormat::Text => !args.no_summary,
+            OutputFormat::Json => has_explicit_out_dir && !args.no_summary,
+        };
         let pcap = match args.netsim_pcap.as_deref().map(str::trim) {
             None => PcapOutputTarget::Disabled,
             Some("") => PcapOutputTarget::InTargetDir,
@@ -160,7 +177,7 @@ impl OutputWritePlan {
         };
         Self {
             target_dir: resolve_output_dir(args.out_dir.as_deref(), home),
-            save_txt: !args.no_summary,
+            save_txt,
             save_csv: args.csv,
             pcap,
         }
@@ -242,14 +259,13 @@ pub(crate) fn expand_tilde_path(raw: &Path, home: Option<&Path>) -> PathBuf {
     raw.to_path_buf()
 }
 
+fn is_non_empty_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.to_str().is_none_or(|s| !s.trim().is_empty())
+}
+
 pub(crate) fn resolve_output_dir(raw: Option<&Path>, home: Option<&Path>) -> PathBuf {
     match raw {
-        Some(path)
-            if !path.as_os_str().is_empty()
-                && path.to_str().is_none_or(|s| !s.trim().is_empty()) =>
-        {
-            expand_tilde_path(path, home)
-        }
+        Some(path) if is_non_empty_path(path) => expand_tilde_path(path, home),
         _ => PathBuf::from("."),
     }
 }
