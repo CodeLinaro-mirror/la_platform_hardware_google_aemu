@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 
-RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = (".py", ".html", ".md", ".css", ".js")
+RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = (".py", ".html", ".md", ".css", ".js", ".json")
 
 from lib.source_config import (
     ensure_codesearch_urls_config,
@@ -136,7 +136,7 @@ def copy_src_to_release_lib(src_dir, release_lib_dir):
 
     for root, _, files in os.walk(src_dir):
         for f in files:
-            if not f.endswith(RELEASE_SRC_ASSET_EXTENSIONS):
+            if not f.endswith(RELEASE_SRC_ASSET_EXTENSIONS) or (f.startswith("tsconfig") and f.endswith(".json")):
                 continue
             rel_path = os.path.relpath(os.path.join(root, f), src_dir)
             dest_py = os.path.join(release_lib_dir, rel_path)
