@@ -1,6 +1,7 @@
 use super::*;
 use crate::host::{EmulatorProcess, HostStats};
 use std::collections::HashMap;
+use std::path::PathBuf;
 #[test]
 fn test_calculate_sleep_duration() {
     assert_eq!(calculate_sleep_duration(2.0, 0.5), 1.5);
@@ -70,14 +71,10 @@ async fn test_main_run_mocked() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
-        out_dir: PathBuf::from("."),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
 
     // If this finishes without hanging, dependency injection is working properly!
@@ -93,14 +90,11 @@ async fn test_main_headless_flag() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     let summary = run(MockHostProvider, MockGuestProvider, args, "Mock Specs".to_string()).await;
     assert_eq!(summary.iterations, 2);
@@ -114,14 +108,11 @@ async fn test_main_no_summary_flag() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     let summary = run(MockHostProvider, MockGuestProvider, args, "Mock Specs".to_string()).await;
     assert_eq!(summary.iterations, 2);
@@ -163,14 +154,11 @@ async fn test_main_loop_booting_device() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     let summary =
         run(MockHostProvider, MockBootingGuestProvider, args, "Mock Specs".to_string()).await;
@@ -207,14 +195,11 @@ async fn test_main_loop_offline_device() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     let summary =
         run(MockHostProvider, MockOfflineGuestProvider, args, "Mock Specs".to_string()).await;
@@ -232,10 +217,8 @@ async fn test_main_csv_flag() {
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     run(MockHostProvider, MockGuestProvider, args, "Mock Specs".to_string()).await;
     let files: Vec<PathBuf> =
@@ -259,15 +242,11 @@ async fn test_main_out_dir_flag() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let args = Args {
         once: true,
-        no_summary: false,
-        csv: false,
         out_dir: out_dir.clone(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     run(MockHostProvider, MockGuestProvider, args, "Mock Specs".to_string()).await;
     let txt_files: Vec<PathBuf> = std::fs::read_dir(&out_dir)
@@ -287,14 +266,11 @@ async fn test_main_loop_serial_migration() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
 
     struct DelayedAvdHostProvider {
@@ -387,14 +363,11 @@ async fn test_main_loop_physical_device() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
         out_dir: dir.path().to_path_buf(),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     let summary =
         run(MockHostProvider, MockPhysicalDeviceGuestProvider, args, "Mock Specs".to_string())
@@ -624,14 +597,10 @@ async fn test_avd_key_collision() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
-        out_dir: std::path::PathBuf::from("."),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
 
     let summary =
@@ -743,14 +712,10 @@ async fn test_boot_tracking_restart_detected() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
-        out_dir: std::path::PathBuf::from("."),
         interval: 1.0,
         headless: true,
-        auto_save_interval: 5,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
 
     let host_prov = MockDynamicHostProvider { iteration: std::sync::Mutex::new(0) };
@@ -870,16 +835,12 @@ fn scripted_guest_stats(model: &str, is_booting: bool) -> GuestStats {
 /// Arguments for a headless, continuous monitor that writes no files.
 fn scripted_args() -> Args {
     Args {
-        once: false,
         no_summary: true,
-        csv: false,
-        out_dir: PathBuf::from("."),
         interval: 1.0,
         headless: true,
         auto_save_interval: 0,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     }
 }
 
@@ -1102,14 +1063,11 @@ async fn test_unavailable_guest_stats_record_nan_in_time_series() {
     let args = Args {
         once: true,
         no_summary: true,
-        csv: false,
-        out_dir: PathBuf::from("."),
         interval: 1.0,
         headless: true,
         auto_save_interval: 0,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
         no_netsim_log: true,
+        ..Args::default()
     };
     let summary = run(MockHostProvider, MockOfflineGuestProvider, args, "Specs".to_string()).await;
     let row = &summary.time_series[0];
@@ -1659,7 +1617,6 @@ async fn test_qemu_next_group_pid_shifts_preserve_session_and_pid_reuse_resets()
     let group_info =
         |primary_pid: u32, start_time: u64, pids: Vec<u32>| netsim::EmuGroupNetsimInfo {
             serial: serial.to_string(),
-            port: 5554,
             primary_pid,
             primary_start_time: start_time,
             pids,
@@ -2019,16 +1976,12 @@ async fn test_dashboard_pending_guest_avd_retention_thermal_zero_and_non_leading
 async fn test_non_finite_interval_time_series_cap_and_sudo_adb_resolution() {
     for bad_interval in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let args = Args {
-            once: false,
             no_summary: true,
-            csv: false,
-            out_dir: PathBuf::from("."),
             interval: bad_interval,
             headless: true,
             auto_save_interval: 0,
-            netsim_pcap: None,
-            netsim_pcap_max_mb: 500,
             no_netsim_log: true,
+            ..Args::default()
         };
         let mut monitor = Monitor::new(
             ScriptedHostProvider::default(),
@@ -2046,18 +1999,8 @@ async fn test_non_finite_interval_time_series_cap_and_sudo_adb_resolution() {
     }
 
     // Non-TTY stdout must never enter/leave the alternate screen.
-    let interactive_args = Args {
-        once: false,
-        no_summary: true,
-        csv: false,
-        out_dir: PathBuf::from("."),
-        interval: 2.0,
-        headless: false,
-        auto_save_interval: 0,
-        netsim_pcap: None,
-        netsim_pcap_max_mb: 500,
-        no_netsim_log: true,
-    };
+    let interactive_args =
+        Args { no_summary: true, auto_save_interval: 0, no_netsim_log: true, ..Args::default() };
     assert!(!should_use_alternate_screen_with_tty(&interactive_args, false));
     assert!(should_use_alternate_screen_with_tty(&interactive_args, true));
     let mut headless_args = interactive_args.clone();
@@ -2207,7 +2150,6 @@ async fn test_qemu_next_fishtank_shutdown_shift_preserves_session_and_rejects_re
     let group_info_with_members =
         |primary_pid: u32, start_time: u64, members: &[(u32, u64)]| netsim::EmuGroupNetsimInfo {
             serial: serial.to_string(),
-            port: 5554,
             primary_pid,
             primary_start_time: start_time,
             pids: members.iter().map(|&(p, _)| p).collect(),
@@ -2496,7 +2438,6 @@ async fn test_bare_serial_prior_session_isolated_when_later_avd_has_initial_bare
     let serial = "emulator-5554";
     let group_info = |pid: u32, st: u64, members: &[(u32, u64)]| netsim::EmuGroupNetsimInfo {
         serial: serial.to_string(),
-        port: 5554,
         primary_pid: pid,
         primary_start_time: st,
         pids: members.iter().map(|&(p, _)| p).collect(),
@@ -2797,7 +2738,6 @@ async fn test_eviction_and_pid_reset_preserve_new_live_emulator_bare_key_owner()
     let serial = "emulator-5554";
     let group_info = |pid: u32, st: u64, members: &[(u32, u64)]| netsim::EmuGroupNetsimInfo {
         serial: serial.to_string(),
-        port: 5554,
         primary_pid: pid,
         primary_start_time: st,
         pids: members.iter().map(|&(p, _)| p).collect(),
@@ -2959,7 +2899,6 @@ async fn test_pre_adb_replacement_within_5s_evicts_dead_session_state() {
     let serial = "emulator-5554";
     let group_info = |pid: u32, st: u64| netsim::EmuGroupNetsimInfo {
         serial: serial.to_string(),
-        port: 5554,
         primary_pid: pid,
         primary_start_time: st,
         pids: vec![pid],
@@ -3127,7 +3066,6 @@ async fn test_host_exit_reconnect_and_offline_to_device_isolate_dead_session_and
     let serial = "emulator-5554";
     let group_info = |pid: u32, st: u64| netsim::EmuGroupNetsimInfo {
         serial: serial.to_string(),
-        port: 5554,
         primary_pid: pid,
         primary_start_time: st,
         pids: vec![pid],
@@ -3262,7 +3200,6 @@ async fn test_host_only_bare_to_avd_migration_updates_summary_device_name() {
         serial.to_string(),
         netsim::EmuGroupNetsimInfo {
             serial: serial.to_string(),
-            port: 5554,
             primary_pid: 100,
             primary_start_time: 1000,
             pids: vec![100],
@@ -3282,7 +3219,6 @@ async fn test_host_only_bare_to_avd_migration_updates_summary_device_name() {
         serial.to_string(),
         netsim::EmuGroupNetsimInfo {
             serial: serial.to_string(),
-            port: 5554,
             primary_pid: 101,
             primary_start_time: 1001,
             pids: vec![100, 100 + 1],
@@ -3308,7 +3244,6 @@ async fn test_host_only_bare_to_avd_migration_updates_summary_device_name() {
         serial2.to_string(),
         netsim::EmuGroupNetsimInfo {
             serial: serial2.to_string(),
-            port: 5556,
             primary_pid: 300,
             primary_start_time: 3000,
             pids: vec![300],
@@ -3388,4 +3323,45 @@ async fn test_had_prior_emulator_and_reset_replaced_session_helper() {
     monitor.reset_replaced_session(serial, "offline", Some(&new_procs));
     assert_eq!(monitor.device_states[serial].last_status.as_deref(), Some("offline"));
     assert!(monitor.device_states[serial].online_indicator_until.is_none());
+}
+
+#[tokio::test]
+async fn test_catch_unwind_normal_panic_and_never_repolls_after_panic() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+
+    // Normal completion across a Pending yield returns Ok(val).
+    let res = CatchUnwind::new(std::panic::AssertUnwindSafe(async {
+        tokio::task::yield_now().await;
+        42_u32
+    }))
+    .await;
+    assert_eq!(res.unwrap(), 42);
+
+    // Panicking future returns Err and clears the inner future so a second poll
+    // cannot repoll the panicked inner future.
+    struct PanicOnce(Arc<AtomicUsize>);
+    impl Future for PanicOnce {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("boom");
+        }
+    }
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let mut fut = CatchUnwind::new(std::panic::AssertUnwindSafe(PanicOnce(polls.clone())));
+    let outcome = (&mut fut).await;
+    assert!(outcome.is_err());
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+
+    let repoll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let waker = std::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let _ = Pin::new(&mut fut).poll(&mut cx);
+    }));
+    assert!(repoll.is_err());
+    assert_eq!(polls.load(Ordering::SeqCst), 1, "panicked inner future must never be repolled");
 }

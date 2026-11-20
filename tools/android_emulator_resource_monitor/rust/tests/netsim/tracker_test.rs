@@ -27,8 +27,6 @@ fn test_netsim_tracker_standalone_and_orphaned_and_exit() {
         exe: Some(PathBuf::from("/sdk/emulator/bin/netsimd")),
         cmd: vec!["/sdk/emulator/bin/netsimd".to_string(), "--no-shutdown".to_string()],
         environ: env,
-        cpu: 1.0,
-        ram_mb: 30.0,
         uid: None,
         same_user: true,
     }];
@@ -382,8 +380,6 @@ fn test_netsim_tracker_ini_instance_fallback_without_proc_locks() {
         exe: Some(PathBuf::from(r"C:\Android\Sdk\emulator\netsimd.exe")),
         cmd: vec![r"C:\Android\Sdk\emulator\netsimd.exe".to_string()],
         environ: env_of(&[("TMPDIR", dir.path().to_str().unwrap())]),
-        cpu: 1.0,
-        ram_mb: 30.0,
         uid: None,
         same_user: true,
     }];
@@ -2369,7 +2365,6 @@ fn test_prior_bare_serial_session_preserved_and_reused_pid_bare_migration() {
     // Part 1: Unnamed Session 1 runs on emulator-5554 from t=5..25 (20s connected), then exits.
     let mut unnamed_g = EmuGroupNetsimInfo {
         serial: "emulator-5554".to_string(),
-        port: 5554,
         primary_pid: WORKER_A,
         primary_start_time: START,
         pids: vec![WORKER_A],
@@ -2426,7 +2421,6 @@ fn test_prior_bare_serial_session_preserved_and_reused_pid_bare_migration() {
 
     let mut phone2_bare = EmuGroupNetsimInfo {
         serial: "emulator-5554".to_string(),
-        port: 5554,
         primary_pid: WORKER_A,
         primary_start_time: START + 20,
         pids: vec![WORKER_A],
@@ -2579,7 +2573,6 @@ fn test_settled_bare_preserved_on_named_shutdown_and_worker_reset_clears_names()
     // Part 1: Unnamed bare-serial Session 1 runs t=5..25 (20s connected) and settles.
     let unnamed = EmuGroupNetsimInfo {
         serial: "emulator-5554".to_string(),
-        port: 5554,
         primary_pid: WORKER_A,
         primary_start_time: START,
         pids: vec![WORKER_A],
@@ -2604,7 +2597,6 @@ fn test_settled_bare_preserved_on_named_shutdown_and_worker_reset_clears_names()
 
     let launcher_bare = EmuGroupNetsimInfo {
         serial: "emulator-5554".to_string(),
-        port: 5554,
         primary_pid: launcher_pid,
         primary_start_time: START + 39,
         pids: vec![launcher_pid],
@@ -2637,7 +2629,6 @@ fn test_settled_bare_preserved_on_named_shutdown_and_worker_reset_clears_names()
 
     let unnamed2 = EmuGroupNetsimInfo {
         serial: "emulator-5554".to_string(),
-        port: 5554,
         primary_pid: launcher_pid,
         primary_start_time: START + 40,
         pids: vec![launcher_pid],

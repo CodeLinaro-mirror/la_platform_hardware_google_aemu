@@ -4,9 +4,9 @@ mod metrics;
 
 use sysinfo::System;
 
-pub use cmdline::*;
-pub use grouping::*;
-pub use metrics::*;
+pub(crate) use cmdline::*;
+pub(crate) use grouping::*;
+pub(crate) use metrics::*;
 
 pub(super) const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 pub(super) const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -23,44 +23,44 @@ const WIN_GPU_FETCH_INTERVAL: std::time::Duration = std::time::Duration::from_se
 const WIN_GPU_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone)]
-pub struct EmulatorProcess {
-    pub pid: u32,
-    pub port: Option<u16>,
-    pub avd_name: Option<String>,
-    pub cpu_usage: f32,
-    pub ram_mb: f64,
-    pub threads: u64,
-    pub context_switches: u32,
-    pub gpu_load: Option<f32>,
+pub(crate) struct EmulatorProcess {
+    pub(crate) pid: u32,
+    pub(crate) port: Option<u16>,
+    pub(crate) avd_name: Option<String>,
+    pub(crate) cpu_usage: f32,
+    pub(crate) ram_mb: f64,
+    pub(crate) threads: u64,
+    pub(crate) context_switches: u32,
+    pub(crate) gpu_load: Option<f32>,
 }
 
-pub struct HostStats {
-    pub cpu_usage: f32,
-    pub ram_used_gb: f64,
-    pub ram_total_gb: f64,
-    pub ram_percent: f32,
-    pub swap_used_gb: f64,
-    pub swap_total_gb: f64,
-    pub swap_percent: f32,
-    pub disk_read_mbs: f64,
-    pub disk_write_mbs: f64,
-    pub emulators: Vec<EmulatorProcess>,
-    pub netsim_cpu: f32,
-    pub netsim_ram_mb: f64,
-    pub netsim_count: usize,
-    pub netsim_daemons: Vec<crate::netsim::NetsimDaemonProc>,
-    pub emu_groups: std::collections::HashMap<String, crate::netsim::EmuGroupNetsimInfo>,
-    pub gpu_percent: Option<f32>,
-    pub gpu_memory_mb: Option<f32>,
-    pub thermal_temp: Option<f32>,
-    pub paging_str: String,
-    pub paging_in: f64,
-    pub paging_out: f64,
-    pub battery_str: String,
-    pub battery_percent: Option<f32>,
+pub(crate) struct HostStats {
+    pub(crate) cpu_usage: f32,
+    pub(crate) ram_used_gb: f64,
+    pub(crate) ram_total_gb: f64,
+    pub(crate) ram_percent: f32,
+    pub(crate) swap_used_gb: f64,
+    pub(crate) swap_total_gb: f64,
+    pub(crate) swap_percent: f32,
+    pub(crate) disk_read_mbs: f64,
+    pub(crate) disk_write_mbs: f64,
+    pub(crate) emulators: Vec<EmulatorProcess>,
+    pub(crate) netsim_cpu: f32,
+    pub(crate) netsim_ram_mb: f64,
+    pub(crate) netsim_count: usize,
+    pub(crate) netsim_daemons: Vec<crate::netsim::NetsimDaemonProc>,
+    pub(crate) emu_groups: std::collections::HashMap<String, crate::netsim::EmuGroupNetsimInfo>,
+    pub(crate) gpu_percent: Option<f32>,
+    pub(crate) gpu_memory_mb: Option<f32>,
+    pub(crate) thermal_temp: Option<f32>,
+    pub(crate) paging_str: String,
+    pub(crate) paging_in: f64,
+    pub(crate) paging_out: f64,
+    pub(crate) battery_str: String,
+    pub(crate) battery_percent: Option<f32>,
 }
 
-pub struct RealHostProvider {
+pub(crate) struct RealHostProvider {
     sys: System,
     last_pgin: u64,
     last_pgout: u64,
@@ -94,7 +94,7 @@ impl Default for RealHostProvider {
 }
 
 impl RealHostProvider {
-    pub fn new(sys: System) -> Self {
+    pub(crate) fn new(sys: System) -> Self {
         Self {
             sys,
             last_pgin: 0,
@@ -636,7 +636,7 @@ fn format_static_os_name(name: Option<&str>, kernel_version: Option<&str>) -> St
     }
 }
 
-pub fn get_static_hardware_info() -> String {
+pub(crate) fn get_static_hardware_info() -> String {
     let sys = static_hardware_system();
 
     let os = format_static_os_name(System::name().as_deref(), System::kernel_version().as_deref());

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::*;
 
 impl NetsimTracker {
-    pub fn format_chip_summary(rec: &EmulatorNetsimRecord) -> String {
+    pub(crate) fn format_chip_summary(rec: &EmulatorNetsimRecord) -> String {
         if !rec.chip_attach_s.is_empty() {
             let parts: Vec<String> = rec
                 .chip_attach_s
@@ -22,7 +22,7 @@ impl NetsimTracker {
         "no-chips".to_string()
     }
 
-    pub fn get_dashboard_snapshot(&self, now_wall: f64) -> NetsimDashboardSnapshot {
+    pub(crate) fn get_dashboard_snapshot(&self, now_wall: f64) -> NetsimDashboardSnapshot {
         let mut daemon_rows = Vec::new();
         let active_daemons: Vec<&DaemonRecord> =
             self.daemons.values().filter(|d| !d.exited && !d.client_mode_recorded).collect();
@@ -112,7 +112,7 @@ impl NetsimTracker {
     /// This tick's CSV columns: daemon totals and every emulator's state. Covers
     /// emulators adb does not list yet, since netsim can connect first, and ones
     /// that have exited.
-    pub fn get_csv_fields(&self) -> BTreeMap<String, String> {
+    pub(crate) fn get_csv_fields(&self) -> BTreeMap<String, String> {
         let active_daemons: Vec<&DaemonRecord> =
             self.daemons.values().filter(|d| !d.exited && !d.client_mode_recorded).collect();
         let mut fields = BTreeMap::new();
@@ -137,7 +137,7 @@ impl NetsimTracker {
         fields
     }
 
-    pub fn format_summary_sections(&self, now_mono: f64) -> Vec<String> {
+    pub(crate) fn format_summary_sections(&self, now_mono: f64) -> Vec<String> {
         let mut lines = vec!["Netsim daemon lifecycle:".to_string()];
         if self.timeline.is_empty() && self.daemons.is_empty() {
             lines.push("  No netsimd daemon activity observed.".to_string());

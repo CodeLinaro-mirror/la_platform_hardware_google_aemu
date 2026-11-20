@@ -103,7 +103,7 @@ fn is_ts_placeholder(s: &str) -> bool {
 ///
 /// When `for_ts` is true, status placeholders (such as leading `"N/A"` or `"Timeout"`)
 /// and unparseable strings yield `f32::NAN` so time-series aggregators skip them.
-pub fn get_val(s: &str, for_ts: bool) -> f32 {
+pub(crate) fn get_val(s: &str, for_ts: bool) -> f32 {
     if for_ts && is_ts_placeholder(s) {
         return f32::NAN;
     }
@@ -131,16 +131,16 @@ pub fn get_val(s: &str, for_ts: bool) -> f32 {
     if for_ts { f32::NAN } else { 0.0 }
 }
 
-pub struct SessionSummary {
-    pub start_time: SystemTime,
-    pub iterations: u64,
-    pub host_cpu_max: f32,
-    pub host_ram_max: f32,
-    pub time_series: Vec<HashMap<String, f32>>,
-    pub time_series_str: Vec<BTreeMap<String, String>>,
-    pub boot_logs: HashMap<String, Vec<(String, String)>>,
-    pub device_names: HashMap<String, String>,
-    pub netsim_summary_lines: Vec<String>,
+pub(crate) struct SessionSummary {
+    pub(crate) start_time: SystemTime,
+    pub(crate) iterations: u64,
+    pub(crate) host_cpu_max: f32,
+    pub(crate) host_ram_max: f32,
+    pub(crate) time_series: Vec<HashMap<String, f32>>,
+    pub(crate) time_series_str: Vec<BTreeMap<String, String>>,
+    pub(crate) boot_logs: HashMap<String, Vec<(String, String)>>,
+    pub(crate) device_names: HashMap<String, String>,
+    pub(crate) netsim_summary_lines: Vec<String>,
 }
 
 impl Default for SessionSummary {
@@ -150,7 +150,7 @@ impl Default for SessionSummary {
 }
 
 impl SessionSummary {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             start_time: SystemTime::now(),
             iterations: 0,
@@ -164,11 +164,12 @@ impl SessionSummary {
         }
     }
 
-    pub fn migrate_keys(&mut self, old_key: &str, new_key: &str) {
+    #[cfg(test)]
+    pub(crate) fn migrate_keys(&mut self, old_key: &str, new_key: &str) {
         self.migrate_keys_from(old_key, new_key, 0, 0);
     }
 
-    pub fn migrate_keys_from(
+    pub(crate) fn migrate_keys_from(
         &mut self,
         old_key: &str,
         new_key: &str,
@@ -228,15 +229,15 @@ impl SessionSummary {
 
 /// Summary statistics (average, peak, 95th percentile, and sample count) for a metric series.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct SeriesStats {
-    pub avg: f32,
-    pub peak: f32,
-    pub p95: f32,
-    pub count: usize,
+pub(crate) struct SeriesStats {
+    pub(crate) avg: f32,
+    pub(crate) peak: f32,
+    pub(crate) p95: f32,
+    pub(crate) count: usize,
 }
 
 /// Computes average, maximum (peak), P95, and finite sample count for `key` across `time_series`.
-pub fn compute_series_stats(time_series: &[HashMap<String, f32>], key: &str) -> SeriesStats {
+pub(crate) fn compute_series_stats(time_series: &[HashMap<String, f32>], key: &str) -> SeriesStats {
     let mut vals: Vec<f32> = time_series
         .iter()
         .filter_map(|entry| entry.get(key).copied())
@@ -317,7 +318,7 @@ fn format_csv_timestamp(start_time: SystemTime, elapsed: f32) -> String {
 }
 
 #[cfg(test)]
-pub fn export_csv(
+pub(crate) fn export_csv(
     summary: &SessionSummary,
     filename: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -399,7 +400,7 @@ fn export_csv_to_path(
     Ok(())
 }
 
-pub fn get_chart_str(summary: &SessionSummary, key: &str, title: &str) -> Option<String> {
+pub(crate) fn get_chart_str(summary: &SessionSummary, key: &str, title: &str) -> Option<String> {
     let points: Vec<(f32, f32)> = summary
         .time_series
         .iter()
@@ -752,7 +753,7 @@ pub(crate) fn expand_tilde_with(
     std::path::PathBuf::from(raw_path)
 }
 
-pub fn save_summary(
+pub(crate) fn save_summary(
     summary: &SessionSummary,
     out_dir: &str,
     save_csv: bool,

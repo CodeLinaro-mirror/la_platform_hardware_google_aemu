@@ -170,13 +170,15 @@ fn is_emulator_utility_invocation(cmd: &[OsString]) -> bool {
 }
 
 #[cfg(test)]
-pub fn parse_cmdline_with_no_netsim(cmdline: &[OsString]) -> (Option<u16>, Option<String>, bool) {
+pub(crate) fn parse_cmdline_with_no_netsim(
+    cmdline: &[OsString],
+) -> (Option<u16>, Option<String>, bool) {
     let (port, explicit_avd, fallback_avd, no_netsim) = parse_cmdline_details(cmdline);
     (port, explicit_avd.or(fallback_avd), no_netsim)
 }
 
 #[cfg(test)]
-pub fn parse_cmdline(cmdline: &[OsString]) -> (Option<u16>, Option<String>) {
+pub(crate) fn parse_cmdline(cmdline: &[OsString]) -> (Option<u16>, Option<String>) {
     let (port, avd_name, _) = parse_cmdline_with_no_netsim(cmdline);
     (port, avd_name)
 }
@@ -205,7 +207,11 @@ fn extract_basenames(
     (name_low, exe_base, cmd0_base)
 }
 
-pub fn is_netsimd_process(name: &str, exe: Option<&std::path::Path>, cmd: &[OsString]) -> bool {
+pub(crate) fn is_netsimd_process(
+    name: &str,
+    exe: Option<&std::path::Path>,
+    cmd: &[OsString],
+) -> bool {
     let (name_low, exe_base, cmd0_base) = extract_basenames(name, exe, cmd);
     fn strip_exe(s: &str) -> &str {
         s.strip_suffix(".exe").unwrap_or(s)
@@ -222,7 +228,11 @@ fn is_monitor_token(t: &str) -> bool {
         || t.contains("emulator-resour")
 }
 
-pub fn is_emulator_process(name: &str, exe: Option<&std::path::Path>, cmd: &[OsString]) -> bool {
+pub(crate) fn is_emulator_process(
+    name: &str,
+    exe: Option<&std::path::Path>,
+    cmd: &[OsString],
+) -> bool {
     let (name_low, exe_base, cmd0_base) = extract_basenames(name, exe, cmd);
     if is_netsimd_process(name, exe, cmd) {
         return false;
