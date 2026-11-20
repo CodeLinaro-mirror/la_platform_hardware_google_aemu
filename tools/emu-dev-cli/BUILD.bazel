@@ -297,7 +297,9 @@ _ALL_PY_TEST_SRCS = glob(
     exclude = PY_TEST_EXCLUDES,
 )
 
-CORE_ONLY_ROOT_TEST_FILES = []
+CORE_ONLY_ROOT_TEST_FILES = [
+    "tests/oauth_test.py",
+]
 
 CORE_ONLY_EXCLUDED_TESTS = [
     "tests/core/architecture_ratchet_test.py",
