@@ -1,5 +1,7 @@
 #![warn(unreachable_pub)]
 
+#[cfg(test)]
+mod agent_summary;
 mod chart;
 mod cli;
 mod guest;
