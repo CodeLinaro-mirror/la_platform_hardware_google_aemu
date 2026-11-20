@@ -10505,6 +10505,7 @@ class _MonitorSession:
         self.save_outcome = SaveOutcome()
         self.error_message: str | None = None
         self._crash_traceback: str | None = None
+        self._finalized = False
 
         self.devices = _DeviceCacheState()
         self.paging = _PagingState(prev_paging_sample=_LAST_PAGING_SAMPLE_TIME)
@@ -10549,9 +10550,62 @@ class _MonitorSession:
         print(self._crash_traceback, end='', file=sys.stderr)
         self._crash_traceback = None
 
+    def _cleanup_netsim_tracker(self, netsim_tracker: NetsimTracker) -> None:
+        try:
+            netsim_tracker.cleanup()
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        try:
+            final_snap = netsim_tracker.build_summary_snapshot(
+                now_mono=time.monotonic(),
+                device_filter=self.config.device_filter)
+            self.summary_data['netsim_summary'] = final_snap
+            self.summary_data['netsim_summary_lines'] = (
+                netsim_tracker.format_summary_sections_for_snapshot(
+                    final_snap))
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+
+    def _finalize_outputs_once(self) -> None:
+        """Finalizes and saves session outputs at most once."""
+        if self._finalized:
+            return
+        self._finalize_outputs()
+        self._finalized = True
+
+    def _finalize_outputs_masked(self) -> None:
+        """Runs `_finalize_outputs_once` under a `SIG_IGN` shutdown mask."""
+        if self._finalized:
+            return
+        with _override_shutdown_signals(signal.SIG_IGN):
+            self._finalize_outputs_once()
+
+    def _shutdown_runtime(
+        self,
+        executor: concurrent.futures.ThreadPoolExecutor,
+        netsim_tracker: NetsimTracker,
+        alt_screen_entered: bool,
+        *,
+        finalize: bool,
+    ) -> None:
+        """Tears down runtime resources and optionally finalizes outputs."""
+        with _override_shutdown_signals(signal.SIG_IGN):
+            executor.shutdown(wait=False)
+            _terminate_active_child_procs()
+            if alt_screen_entered:
+                restore_screen(self.args.once, self.args.headless)
+            self._flush_crash_report()
+            self._cleanup_netsim_tracker(netsim_tracker)
+            if finalize:
+                self._finalize_outputs_once()
+
     @contextlib.contextmanager
     def _open_session_runtime(self) -> Iterator[_SessionRuntime]:
-        """Acquires executor, netsim tracker, and alt-screen with teardown."""
+        """Acquires runtime resources, then tears down and finalizes once.
+
+        On exit, signals `SIGINT`, `SIGTERM`, and Windows `SIGBREAK` are masked
+        with `SIG_IGN` across teardown and summary saving, then restored.
+        """
         _LAST_NETSIMD_PROCS.clear()
         _LAST_EMU_GROUP_PIDS.clear()
         _LAST_EMU_GROUP_INFO.clear()
@@ -10568,6 +10622,8 @@ class _MonitorSession:
         )
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=40)
         alt_screen_entered = False
+        runtime_yielded = False
+        json_startup_interrupted = False
         try:
             if self.is_json or self.config.duration is not None:
                 prime_wait = (0.0 if (self.config.duration is not None and
@@ -10580,6 +10636,7 @@ class _MonitorSession:
             if not self.args.headless and not self.is_json:
                 setup_alt_screen(self.args.once, self.args.headless)
                 alt_screen_entered = True
+            runtime_yielded = True
             yield _SessionRuntime(
                 hardware_specs=hardware_specs,
                 netsim_tracker=netsim_tracker,
@@ -10587,34 +10644,18 @@ class _MonitorSession:
                 end_deadline=end_deadline,
                 alt_screen_entered=alt_screen_entered,
             )
+        except KeyboardInterrupt:
+            if self.is_json:
+                self.exit_reason = ExitReason.INTERRUPTED
+                json_startup_interrupted = True
+            raise
         finally:
-            try:
-                signal.signal(signal.SIGINT, signal.SIG_IGN)
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                if hasattr(signal, 'SIGBREAK'):
-                    signal.signal(signal.SIGBREAK, signal.SIG_IGN)
-            except (ValueError, OSError):
-                # Signal masking is unavailable off the main thread.
-                pass
-            executor.shutdown(wait=False)
-            _terminate_active_child_procs()
-            if alt_screen_entered:
-                restore_screen(self.args.once, self.args.headless)
-            self._flush_crash_report()
-            try:
-                netsim_tracker.cleanup()
-            except Exception:
-                traceback.print_exc(file=sys.stderr)
-            try:
-                final_snap = netsim_tracker.build_summary_snapshot(
-                    now_mono=time.monotonic(),
-                    device_filter=self.config.device_filter)
-                self.summary_data['netsim_summary'] = final_snap
-                self.summary_data['netsim_summary_lines'] = (
-                    netsim_tracker.format_summary_sections_for_snapshot(
-                        final_snap))
-            except Exception:
-                traceback.print_exc(file=sys.stderr)
+            self._shutdown_runtime(
+                executor,
+                netsim_tracker,
+                alt_screen_entered,
+                finalize=(runtime_yielded or json_startup_interrupted),
+            )
 
     def _submit_devices(
         self,
@@ -11963,7 +12004,7 @@ class _MonitorSession:
             if not self.is_json:
                 raise
             self.exit_reason = ExitReason.INTERRUPTED
-        self._finalize_outputs()
+            self._finalize_outputs_masked()
         return SessionOutcome(
             summary_data=self.summary_data,
             exit_code=self.exit_code,
@@ -11976,6 +12017,10 @@ class _MonitorSession:
 def run_session(args: argparse.Namespace,
                 config: ValidatedCliConfig) -> SessionOutcome:
     """Executes a full monitoring session and returns its outcome.
+
+    During teardown and summary saving, masks `SIGINT`, `SIGTERM`, and Windows
+    `SIGBREAK` with `SIG_IGN`, then restores the caller's signal handlers on
+    exit (skipped off the main thread).
 
     Args:
         args: Parsed CLI arguments from `parse_cli_args`.

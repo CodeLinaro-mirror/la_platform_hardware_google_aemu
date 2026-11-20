@@ -1449,6 +1449,113 @@ class TestCliPlumbingAndValidation(test_support.MonitorTestCase):
         self.assertIn('Application Crashed', err_buf.getvalue())
         self.assertIn('AssertionError', err_buf.getvalue())
 
+    def test_run_session_masks_and_restores_shutdown_signals(self):
+        args = erm.parse_cli_args([
+            '--once', '--headless', '--no-netsim-log',
+            '--auto-save-interval', '0',
+        ])
+        cfg = _validated_config(args)
+        orig_int = signal.getsignal(signal.SIGINT)
+        orig_term = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGINT, orig_int)
+        self.addCleanup(signal.signal, signal.SIGTERM, orig_term)
+        observed_cleanup = []
+        observed_save = []
+        override_handlers = []
+        real_override = erm._override_shutdown_signals
+
+        @contextlib.contextmanager
+        def spy_override(handler):
+            override_handlers.append(handler)
+            with real_override(handler):
+                yield
+
+        def spy_cleanup(_self):
+            observed_cleanup.append((
+                signal.getsignal(signal.SIGINT),
+                signal.getsignal(signal.SIGTERM),
+            ))
+
+        def spy_save(*_args, **_kwargs):
+            observed_save.append((
+                signal.getsignal(signal.SIGINT),
+                signal.getsignal(signal.SIGTERM),
+            ))
+            return erm.SaveOutcome()
+
+        with patch('emulator_resource_monitor._override_shutdown_signals',
+                   side_effect=spy_override), \
+                patch.object(erm.NetsimTracker, 'cleanup', spy_cleanup), \
+                patch('emulator_resource_monitor.save_summary',
+                      side_effect=spy_save), \
+                patch('emulator_resource_monitor.get_host_stats',
+                      return_value=_host_tuple()), \
+                patch('emulator_resource_monitor.get_devices',
+                      return_value={}), \
+                patch('time.sleep', return_value=None), \
+                patch('sys.stdout', io.StringIO()):
+            erm.run_session(args, cfg)
+
+        self.assertEqual(override_handlers, [signal.SIG_IGN])
+        self.assertEqual(observed_cleanup, [(signal.SIG_IGN, signal.SIG_IGN)])
+        self.assertEqual(observed_save, [(signal.SIG_IGN, signal.SIG_IGN)])
+        self.assertEqual(signal.getsignal(signal.SIGINT), orig_int)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), orig_term)
+
+    def test_json_startup_interrupt_masks_finalize_once_and_restores(self):
+        # get_static_hardware_info runs before the runtime try (run() fallback);
+        # _prime_host_baseline runs inside it (teardown block).
+        for stage in ('get_static_hardware_info', '_prime_host_baseline'):
+            with self.subTest(stage=stage), \
+                    tempfile.TemporaryDirectory() as tmp:
+                args = erm.parse_cli_args([
+                    '--once', '-f', 'json', '-o', tmp, '--no-netsim-log',
+                    '--auto-save-interval', '0',
+                ])
+                orig = (
+                    signal.getsignal(signal.SIGINT),
+                    signal.getsignal(signal.SIGTERM),
+                )
+                self.addCleanup(signal.signal, signal.SIGINT, orig[0])
+                self.addCleanup(signal.signal, signal.SIGTERM, orig[1])
+                overrides = []
+                saves = []
+                real_override = erm._override_shutdown_signals
+
+                @contextlib.contextmanager
+                def spy_override(handler):
+                    overrides.append(handler)
+                    with real_override(handler):
+                        yield
+
+                def spy_save(*_args, **_kwargs):
+                    saves.append((
+                        signal.getsignal(signal.SIGINT),
+                        signal.getsignal(signal.SIGTERM),
+                    ))
+                    return erm.SaveOutcome()
+
+                with patch(
+                    'emulator_resource_monitor._override_shutdown_signals',
+                    side_effect=spy_override,
+                ), patch(
+                    f'emulator_resource_monitor.{stage}',
+                    side_effect=KeyboardInterrupt,
+                ), patch(
+                    'emulator_resource_monitor.save_summary',
+                    side_effect=spy_save,
+                ):
+                    outcome = erm.run_session(args, _validated_config(args))
+
+                self.assertEqual(outcome.exit_reason,
+                                 erm.ExitReason.INTERRUPTED)
+                self.assertEqual(overrides, [signal.SIG_IGN])
+                self.assertEqual(saves, [(signal.SIG_IGN, signal.SIG_IGN)])
+                self.assertEqual(
+                    (signal.getsignal(signal.SIGINT),
+                     signal.getsignal(signal.SIGTERM)),
+                    orig,
+                )
 
 if __name__ == '__main__':
     unittest.main()
