@@ -30,8 +30,8 @@ from commands.harness.guardrails import (
     rewrite_command_if_needed,
 )
 from commands.harness.ledger import SessionLedgerStore
-from commands.harness.shell_segments import iter_command_segments
 from commands.harness.upload_guardrails import evaluate_upload_command
+from core.shell_segments import iter_command_segments
 
 VALID_COMMIT_MESSAGE = (
     "fix(harness): Resolve commit message paths 测试_🚀_é\n\n"

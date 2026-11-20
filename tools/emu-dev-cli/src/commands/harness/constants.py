@@ -157,7 +157,7 @@ NOTIFY_OWNER_JSON_PATTERN: re.Pattern[str] = re.compile(
     r"\"notify\"\s*:\s*\"OWNER\""
 )
 # The following patterns are matched against a single top-level command segment (see
-# `shell_segments.iter_command_segments`), so quoted mentions such as `grep "bazel test"`
+# `core.shell_segments.iter_command_segments`), so quoted mentions such as `grep "bazel test"`
 # or `git commit -m "... git commit ..."` never match.
 _SEGMENT_ENV_PREFIX_RE: str = r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
 

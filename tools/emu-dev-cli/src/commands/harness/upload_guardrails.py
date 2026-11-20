@@ -37,7 +37,7 @@ from commands.harness.review_swarm import (
     prepare_review_swarm_bundle,
     resolve_git_repo_dir,
 )
-from commands.harness.shell_segments import iter_command_segments
+from core.shell_segments import iter_command_segments
 
 _PRE_UPLOAD_GATE_PREFIX = "Blocked by AEMU Harness Pre-Upload Review-Swarm Gate"
 

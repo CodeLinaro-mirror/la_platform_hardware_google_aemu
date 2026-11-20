@@ -28,7 +28,7 @@ import re
 import shlex
 from typing import Any
 
-from commands.harness.shell_segments import iter_command_segments
+from core.shell_segments import iter_command_segments
 from lib.workflow_state_summary import is_safe_state_token
 
 _MAX_OUTPUT_EXTRACT_DEPTH = 6

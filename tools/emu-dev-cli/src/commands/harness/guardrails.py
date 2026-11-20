@@ -78,13 +78,13 @@ from commands.harness.session_binding import (
     evaluate_stop_hook,
     record_pre_tool_workflow_snapshot,
 )
-from commands.harness.shell_segments import find_command_segment
 from commands.harness.terminal_title import TerminalTitleUpdater
 from commands.harness.upload_guardrails import (
     evaluate_upload_command,
     first_regex_group,
     resolve_command_cwd,
 )
+from core.shell_segments import find_command_segment
 from lib import wiki_doc_lint
 
 
