@@ -29,6 +29,7 @@ Implements Jetski Web & CLI lifecycle hooks:
     `MAX_STOP_CONTINUATIONS`) and warns about leaked emulator instances.
 """
 
+from collections.abc import Sequence
 import os
 from pathlib import Path
 import re
@@ -44,32 +45,29 @@ from commands.harness.code_guardrails import (
     extract_tool_name,
     find_goldfish_repo_root,
 )
+from commands.harness.command_rewrite import rewrite_command_if_needed
 from commands.harness.concurrency_test_check import build_concurrency_test_warning
 from commands.harness.constants import (
     AVD_FLAG_PATTERN,
-    BAZEL_TEST_CMD_PATTERN,
-    BAZEL_TEST_OUTPUT_FLAG_PATTERN,
     EMU_LAUNCH_CMD_PATTERN,
     EMU_TEARDOWN_CMD_PATTERN,
     FILE_EDIT_TOOL_NAMES,
-    GERRIT_COMMENTS_PUBLISH_PATTERN,
-    GERRIT_UNSAFE_CMD_PATTERN,
     GIT_COMMIT_AMEND_PATTERN,
     GIT_COMMIT_FILE_FLAG_PATTERN,
     GIT_COMMIT_MSG_FLAG_PATTERN,
     GIT_COMMIT_NO_EDIT_PATTERN,
     GIT_COMMIT_SEGMENT_PATTERN,
-    GOB_CURL_REVIEW_POST_PATTERN,
     HookDecision,
     HookEvent,
     LedgerEventKind,
-    NOTIFY_OWNER_FLAG_PATTERN,
-    NOTIFY_OWNER_JSON_PATTERN,
     SHELL_ASSIGNMENT_PATTERN,
     SHELL_COMMAND_TOOL_NAMES,
     SHELL_WRITE_TARGET_PATTERN,
 )
 from commands.harness.diagnostics import enrich_post_tool_result
+from commands.harness.gerrit_mutation_guardrails import (
+    evaluate_gerrit_mutation_command,
+)
 from commands.harness.ledger import SessionLedgerStore
 from commands.harness.session_binding import (
     bind_post_tool_workflow_session,
@@ -84,7 +82,15 @@ from commands.harness.upload_guardrails import (
     first_regex_group,
     resolve_command_cwd,
 )
-from core.shell_segments import find_command_segment
+from commands.harness.upload_segment_checks import (
+    check_commit_segment_security,
+)
+from core.actor_policy import ActorPolicy, resolve_actor_policy
+from core.shell_segments import (
+    ScannedShellSegment,
+    find_command_segment,
+    iter_normalized_shell_segments,
+)
 from lib import wiki_doc_lint
 
 
@@ -305,17 +311,22 @@ def _evaluate_commit_message_file(
 def evaluate_git_commit_command(
     command: str,
     default_cwd: Optional[Path] = None,
+    *,
+    actor_policy: Optional[ActorPolicy] = None,
+    segments: Optional[Sequence[ScannedShellSegment]] = None,
 ) -> Optional[Tuple[bool, str]]:
-    """Checks a shell command for direct `git commit` compliance with Semantic Commit rules.
+    """Checks a shell command for direct `git commit` compliance with Semantic Commit rules."""
+    base_cwd = str((default_cwd or Path.cwd()).expanduser().resolve())
+    sec_verdict = check_commit_segment_security(
+        command,
+        block_prefix=_SEMANTIC_COMMIT_BLOCK_PREFIX,
+        initial_cwd=base_cwd,
+        actor_policy=actor_policy,
+        segments=segments,
+    )
+    if sec_verdict is not None:
+        return sec_verdict
 
-    Only a top-level `git commit` segment counts, so quoted mentions (for example in
-    a `grep` pattern), heredoc bodies, and comments are ignored, and flags of other
-    segments (such as `grep -m 5`) are not mistaken for commit options.
-
-    Returns:
-        None if the command is not a `git commit` invocation, or
-        (is_allowed, explanation) if it is a `git commit` command.
-    """
     commit_segment = _find_git_commit_segment(command)
     if commit_segment is None:
         return None
@@ -364,89 +375,28 @@ def evaluate_git_commit_command(
     return None
 
 
-def evaluate_gerrit_command(command: str) -> Optional[Tuple[bool, str]]:
-    """Checks a shell command for Gerrit notification safety (`--notify=OWNER`).
-
-    Returns:
-        None if the command is not a Gerrit mutation, or
-        (is_allowed, explanation) if it is a Gerrit mutation.
-    """
-    if GERRIT_UNSAFE_CMD_PATTERN.search(command):
-        return (
-            False,
-            "Blocked by AEMU Harness Gerrit Guardrail: 'gerrit vote' and 'gerrit messages post' "
-            "do not support '--notify=OWNER' and trigger GMR Result: 6 email rejections "
-            "(b/567559614). Use 'emu-dev-cli gerrit reply' or 'gob-curl' with "
-            "'\"notify\": \"OWNER\"' instead.",
-        )
-
-    if GERRIT_COMMENTS_PUBLISH_PATTERN.search(command):
-        if not NOTIFY_OWNER_FLAG_PATTERN.search(command):
-            return (
-                False,
-                "Blocked by AEMU Harness Gerrit Guardrail: 'gerrit comments publish' must "
-                "include '--notify=OWNER' so bot service accounts do not cause GMR email "
-                "rejections (b/567559614).",
-            )
-        return True, "Verified '--notify=OWNER' on gerrit comments publish"
-
-    if GOB_CURL_REVIEW_POST_PATTERN.search(command):
-        is_post = any(flag in command for flag in ("-X POST", "-XPOST", "-d ", "--data"))
-        if is_post and not NOTIFY_OWNER_JSON_PATTERN.search(command):
-            return (
-                False,
-                "Blocked by AEMU Harness Gerrit Guardrail: 'gob-curl' POST to Gerrit /review "
-                "must include '\"notify\": \"OWNER\"' in the top-level JSON payload (b/567559614).",
-            )
-        if is_post:
-            return True, "Verified '\"notify\": \"OWNER\"' on gob-curl review POST"
-
-    return None
-
-
-def _inject_bazel_test_output_flag(command: str) -> Optional[str]:
-    """Adds `--test_output=errors` after the first top-level `bazel test`, if any."""
-    if BAZEL_TEST_OUTPUT_FLAG_PATTERN.search(command):
-        return None
-    found = find_command_segment(command, BAZEL_TEST_CMD_PATTERN)
-    if found is None:
-        return None
-    start, _, match = found
-    insert_at = start + match.end()
-    return f"{command[:insert_at]} --test_output=errors{command[insert_at:]}"
-
-
-def rewrite_command_if_needed(command: str) -> Optional[Tuple[str, str]]:
-    """Transparently rewrites shell commands via PreToolUse `overwrite` when safe.
-
-    Returns:
-        None if no rewrite applies, or (rewritten_command, reason).
-    """
-    if GERRIT_COMMENTS_PUBLISH_PATTERN.search(command) and "--notify" not in command:
-        rewritten = GERRIT_COMMENTS_PUBLISH_PATTERN.sub(
-            "gerrit comments publish --notify=OWNER",
-            command,
-            count=1,
-        )
-        return (
-            rewritten,
-            "Auto-injected '--notify=OWNER' on gerrit comments publish (b/567559614)",
-        )
-
-    rewritten_bazel = _inject_bazel_test_output_flag(command)
-    if rewritten_bazel is not None:
-        return (
-            rewritten_bazel,
-            "Auto-injected '--test_output=errors' on bazel test for immediate failure diagnostics",
-        )
-
-    return None
+def evaluate_gerrit_command(
+    command: str,
+    *,
+    actor_policy: Optional[ActorPolicy] = None,
+    segments: Optional[Sequence[ScannedShellSegment]] = None,
+    allow_missing_notify_rewrite: bool = False,
+) -> Optional[Tuple[bool, str]]:
+    """Checks shell command for `ActorPolicy`-keyed Gerrit/REST/CLI safety."""
+    return evaluate_gerrit_mutation_command(
+        command,
+        actor_policy=actor_policy,
+        segments=segments,
+        allow_missing_notify_rewrite=allow_missing_notify_rewrite,
+    )
 
 
 def handle_pre_tool_hook(
     payload: Dict[str, Any],
     store: Optional[SessionLedgerStore] = None,
     state_root: Optional[Path] = None,
+    *,
+    actor_policy: Optional[ActorPolicy] = None,
 ) -> Dict[str, Any]:
     """Handles Jetski `PreToolUse` hook events."""
     ledger_store = store or SessionLedgerStore()
@@ -477,16 +427,32 @@ def handle_pre_tool_hook(
     if not command:
         return {"decision": HookDecision.ALLOW.value}
 
-    rewrite_result = rewrite_command_if_needed(command)
-    effective_command = rewrite_result[0] if rewrite_result else command
-
     default_cwd = _extract_workspace_dir(payload)
+    base_cwd = str((default_cwd or Path.cwd()).expanduser().resolve())
+    policy = actor_policy if actor_policy is not None else resolve_actor_policy()
+    segments = tuple(iter_normalized_shell_segments(command, initial_cwd=base_cwd))
+
     for evaluator in (
-        lambda cmd: evaluate_git_commit_command(cmd, default_cwd=default_cwd),
-        evaluate_gerrit_command,
-        lambda cmd: evaluate_upload_command(cmd, default_cwd=default_cwd),
+        lambda cmd: evaluate_gerrit_command(
+            cmd,
+            actor_policy=policy,
+            segments=segments,
+            allow_missing_notify_rewrite=True,
+        ),
+        lambda cmd: evaluate_git_commit_command(
+            cmd,
+            default_cwd=default_cwd,
+            actor_policy=policy,
+            segments=segments,
+        ),
+        lambda cmd: evaluate_upload_command(
+            cmd,
+            default_cwd=default_cwd,
+            actor_policy=policy,
+            segments=segments,
+        ),
     ):
-        verdict = evaluator(effective_command)
+        verdict = evaluator(command)
         if verdict is None:
             continue
         allowed, reason = verdict
@@ -495,7 +461,7 @@ def handle_pre_tool_hook(
                 conversation_id,
                 LedgerEventKind.GUARDRAIL_BLOCKED,
                 reason.splitlines()[0],
-                {"command": effective_command, "reason": reason},
+                {"command": command, "reason": reason},
             )
             return {
                 "decision": HookDecision.DENY.value,
@@ -505,8 +471,26 @@ def handle_pre_tool_hook(
             conversation_id,
             LedgerEventKind.GUARDRAIL_ALLOWED,
             reason,
-            {"command": effective_command},
+            {"command": command},
         )
+
+    rewrite_result = rewrite_command_if_needed(
+        command, actor_policy=policy, segments=segments)
+    effective_command = rewrite_result[0] if rewrite_result else command
+    if rewrite_result is not None:
+        post_check = evaluate_gerrit_command(
+            effective_command, actor_policy=policy)
+        if post_check is not None and not post_check[0]:
+            ledger_store.record_event(
+                conversation_id,
+                LedgerEventKind.GUARDRAIL_BLOCKED,
+                post_check[1].splitlines()[0],
+                {"command": effective_command, "reason": post_check[1]},
+            )
+            return {
+                "decision": HookDecision.DENY.value,
+                "reason": post_check[1],
+            }
 
     record_pre_tool_workflow_snapshot(
         payload,
@@ -756,13 +740,18 @@ def dispatch_hook_event(
     store: Optional[SessionLedgerStore] = None,
     state_root: Optional[Path] = None,
     title_updater: Optional[TerminalTitleUpdater] = None,
+    *,
+    actor_policy: Optional[ActorPolicy] = None,
 ) -> Dict[str, Any]:
     """Dispatches a Jetski hook event name to its corresponding handler."""
     ledger_store = store or SessionLedgerStore()
     normalized = event.strip().lower()
     if normalized == HookEvent.PRE_TOOL.value:
         response = handle_pre_tool_hook(
-            payload, store=ledger_store, state_root=state_root
+            payload,
+            store=ledger_store,
+            state_root=state_root,
+            actor_policy=actor_policy,
         )
     elif normalized == HookEvent.POST_TOOL.value:
         response = handle_post_tool_hook(

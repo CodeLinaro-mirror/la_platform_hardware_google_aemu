@@ -827,6 +827,130 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertIn(MAX_VERIFIER_CANDIDATES + 1, remaining_lines)
         self.assertIn(MAX_VERIFIER_CANDIDATES + 2, remaining_lines)
 
+    def test_sibling_policy_hoisted_func_and_push_options_blocked(self) -> None:
+        from core.actor_policy import ActorKind, ActorPolicy, StateGateMode
+
+        _, repo_dir = self._create_multi_project_repo_fixture()
+        cache_root = self.base_path / "sibling_policy_cache"
+        self._seed_clean_head_review_cache(repo_dir, cache_root)
+        human = ActorPolicy.for_testing(
+            actor_kind=ActorKind.HUMAN,
+            can_mutate_remote=False,
+            state_gate_mode=StateGateMode.ADVISORY,
+        )
+        hoisted = (
+            f'f() {{ git -C "{repo_dir}" push goog HEAD:refs/for/studio-main; }}; '
+            f'git -C "{repo_dir}" commit --amend --no-edit && f'
+        )
+        v_hoist = evaluate_upload_command(
+            hoisted, review_swarm_cache_root=cache_root, actor_policy=human
+        )
+        self.assertIsNotNone(v_hoist)
+        self.assertFalse(v_hoist[0])  # type: ignore[index]
+        self.assertIn("Cannot chain a HEAD-mutating command", v_hoist[1])  # type: ignore[index]
+
+        bad_opt = f'git -C "{repo_dir}" push goog HEAD:refs/for/studio-main%ready'
+        v_opt = evaluate_upload_command(
+            bad_opt, review_swarm_cache_root=cache_root, actor_policy=human
+        )
+        self.assertIsNotNone(v_opt)
+        self.assertFalse(v_opt[0])  # type: ignore[index]
+
+    def test_upload_gate_blocks_git_dir_multiproject_shortcircuit_and_printf_v(
+        self,
+    ) -> None:
+        from core.actor_policy import ActorKind, ActorPolicy, StateGateMode
+
+        ws_root, audited_proj = self._create_multi_project_repo_fixture()
+        unaudited_proj = ws_root / "prebuilts" / "clean_proj"
+        (unaudited_proj / "Unaudited.kt").write_text("class Unaudited\n", encoding="utf-8")
+        subprocess.run(["git", "add", "Unaudited.kt"], cwd=str(unaudited_proj), check=True, capture_output=True)
+        subprocess.run(
+            [
+                "git",
+                "commit",
+                "-m",
+                "feat(proj): Add unaudited code\n\nBody.\n\nBug: 1\nTest: unit\nChange-Id: I7777777777abcdef1234567890abcdef12345678",
+            ],
+            cwd=str(unaudited_proj),
+            env=GIT_TEST_ENV,
+            check=True,
+            capture_output=True,
+        )
+        cache_root = self.base_path / "bypass_regressions_cache"
+        self._seed_clean_head_review_cache(audited_proj, cache_root)
+        human = ActorPolicy.for_testing(
+            actor_kind=ActorKind.HUMAN,
+            can_mutate_remote=False,
+            state_gate_mode=StateGateMode.ADVISORY,
+        )
+        auto_enf = ActorPolicy.for_testing(
+            actor_kind=ActorKind.AUTONOMOUS_AGENT,
+            can_mutate_remote=True,
+            state_gate_mode=StateGateMode.ENFORCE,
+        )
+
+        # #16: `--git-dir` / `GIT_DIR` targeting unaudited project fails closed.
+        for cmd in (
+            f'git --git-dir="{unaudited_proj / ".git"}" push goog HEAD:refs/for/studio-main',
+            f'GIT_DIR="{unaudited_proj / ".git"}" git push goog HEAD:refs/for/studio-main',
+        ):
+            v = evaluate_upload_command(
+                cmd, review_swarm_cache_root=cache_root,
+                default_cwd=audited_proj, actor_policy=human,
+            )
+            self.assertIsNotNone(v, msg=cmd)
+            self.assertFalse(v[0], msg=cmd)  # type: ignore[index]
+
+        # #17: Multi-project & unresolvable project args fail closed.
+        for cmd in (
+            f'repo upload --cbr -y "{audited_proj}" "{unaudited_proj}"',
+            "repo upload --cbr -y platform/hardware/generic/goldfish",
+        ):
+            v = evaluate_upload_command(
+                cmd, review_swarm_cache_root=cache_root,
+                default_cwd=audited_proj, actor_policy=human,
+            )
+            self.assertIsNotNone(v, msg=cmd)
+            self.assertFalse(v[0], msg=cmd)  # type: ignore[index]
+
+        # #18: Short-circuited `||` / `&&` `cd /d` taints cwd.
+        v_sc = evaluate_upload_command(
+            f'true || cd /d "{audited_proj}"; git push goog HEAD:refs/for/studio-main',
+            review_swarm_cache_root=cache_root,
+            default_cwd=unaudited_proj,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_sc)
+        self.assertFalse(v_sc[0])  # type: ignore[index]
+
+        # #19: Dynamic args on `emu-dev-cli gerrit upload` fail closed under ENFORCE.
+        v_dyn = evaluate_upload_command(
+            f'emu-dev-cli gerrit upload --repo "{audited_proj}" -o "$OPT"',
+            review_swarm_cache_root=cache_root,
+            default_cwd=audited_proj,
+            actor_policy=auto_enf,
+        )
+        self.assertIsNotNone(v_dyn)
+        self.assertFalse(v_dyn[0])  # type: ignore[index]
+
+        # #20: `printf -v` sibling rejected; safe `printf -- "-v"` allowed.
+        v_pf = evaluate_upload_command(
+            f'printf -v GIT_SSH_COMMAND %s evil && git -C "{audited_proj}" push goog HEAD:refs/for/studio-main',
+            review_swarm_cache_root=cache_root,
+            default_cwd=audited_proj,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_pf)
+        self.assertFalse(v_pf[0])  # type: ignore[index]
+        ok_pf = evaluate_upload_command(
+            f'printf -- "-v" && git -C "{audited_proj}" push goog HEAD:refs/for/studio-main',
+            review_swarm_cache_root=cache_root,
+            default_cwd=audited_proj,
+            actor_policy=human,
+        )
+        self.assertTrue(ok_pf and ok_pf[0], msg=str(ok_pf))
+
 
 if __name__ == "__main__":
     unittest.main()

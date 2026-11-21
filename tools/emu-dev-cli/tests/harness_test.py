@@ -48,6 +48,7 @@ from commands.harness.plugin_installer import (
     uninstall_harness_plugin,
 )
 from commands.harness.presets import list_harness_presets
+from core.actor_policy import ActorKind, ActorPolicy, StateGateMode
 
 
 class HarnessGuardrailTest(unittest.TestCase):
@@ -111,28 +112,58 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertIn("explanatory body", reason)
 
     def test_gerrit_guardrail_blocks_unsafe_commands_and_missing_notify_owner(self) -> None:
-        v1 = evaluate_gerrit_command("gerrit vote 43134925 Code-Review=1")
+        human_policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
+        auto_policy = ActorPolicy.for_testing(
+            actor_kind=ActorKind.AUTONOMOUS_AGENT,
+            state_gate_mode=StateGateMode.ENFORCE,
+        )
+
+        # Under HUMAN (can_mutate_remote=False), ALL mutating Gerrit CLIs and
+        # non-GET/HEAD REST calls are blocked even with --notify=OWNER.
+        for cmd in (
+            "gerrit vote 43134925 Code-Review=1",
+            "gerrit comments publish 43134925",
+            "gerrit comments publish --notify=OWNER 43134925",
+            'gob-curl -X POST -d \'{"message":"LGTM","notify":"OWNER"}\' '
+            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
+        ):
+            verdict = evaluate_gerrit_command(cmd, actor_policy=human_policy)
+            self.assertIsNotNone(verdict, msg=cmd)
+            self.assertFalse(verdict[0], msg=cmd)  # type: ignore[index]
+
+        # Under AUTONOMOUS_AGENT (can_mutate_remote=True), unsafe commands and
+        # missing notify=OWNER remain blocked while compliant calls are allowed.
+        v1 = evaluate_gerrit_command(
+            "gerrit vote 43134925 Code-Review=1", actor_policy=auto_policy
+        )
         self.assertIsNotNone(v1)
         self.assertFalse(v1[0])  # type: ignore[index]
 
-        v2 = evaluate_gerrit_command("gerrit comments publish 43134925")
+        v2 = evaluate_gerrit_command(
+            "gerrit comments publish 43134925", actor_policy=auto_policy
+        )
         self.assertIsNotNone(v2)
         self.assertFalse(v2[0])  # type: ignore[index]
 
-        v3 = evaluate_gerrit_command("gerrit comments publish --notify=OWNER 43134925")
+        v3 = evaluate_gerrit_command(
+            "gerrit comments publish --notify=OWNER 43134925",
+            actor_policy=auto_policy,
+        )
         self.assertIsNotNone(v3)
         self.assertTrue(v3[0])  # type: ignore[index]
 
         v4 = evaluate_gerrit_command(
             'gob-curl -X POST -d \'{"message":"LGTM"}\' '
-            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review"
+            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
+            actor_policy=auto_policy,
         )
         self.assertIsNotNone(v4)
         self.assertFalse(v4[0])  # type: ignore[index]
 
         v5 = evaluate_gerrit_command(
             'gob-curl -X POST -d \'{"message":"LGTM","notify":"OWNER"}\' '
-            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review"
+            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
+            actor_policy=auto_policy,
         )
         self.assertIsNotNone(v5)
         self.assertTrue(v5[0])  # type: ignore[index]
@@ -565,6 +596,30 @@ class HarnessGuardrailTest(unittest.TestCase):
 
     def test_pre_tool_command_auto_rewrite_overwrite(self) -> None:
         conv_id = "conv-rewrite-1"
+        human_policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
+        auto_policy = ActorPolicy.for_testing(
+            actor_kind=ActorKind.AUTONOMOUS_AGENT,
+            state_gate_mode=StateGateMode.ENFORCE,
+        )
+
+        # Under HUMAN (can_mutate_remote=False), gerrit comments publish is
+        # denied before rewriting and never auto-injected with --notify=OWNER.
+        denied_out = dispatch_hook_event(
+            HookEvent.PRE_TOOL.value,
+            {
+                "conversationId": conv_id,
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "gerrit comments publish 43134925"},
+                },
+            },
+            store=self.ledger_store,
+            actor_policy=human_policy,
+        )
+        self.assertEqual(denied_out["decision"], HookDecision.DENY.value)
+        self.assertNotIn("overwrite", denied_out)
+
+        # Under AUTONOMOUS_AGENT, post-guardrail rewrite injects --notify=OWNER.
         gerrit_out = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -575,6 +630,7 @@ class HarnessGuardrailTest(unittest.TestCase):
                 },
             },
             store=self.ledger_store,
+            actor_policy=auto_policy,
         )
         self.assertEqual(gerrit_out["decision"], HookDecision.ALLOW.value)
         self.assertEqual(
@@ -592,6 +648,7 @@ class HarnessGuardrailTest(unittest.TestCase):
                 },
             },
             store=self.ledger_store,
+            actor_policy=human_policy,
         )
         self.assertEqual(bazel_out["decision"], HookDecision.ALLOW.value)
         self.assertEqual(
@@ -1743,6 +1800,95 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             )["decision"],
             HookDecision.STOP.value,
         )
+
+    def test_gerrit_hook_global_flags_redaction_and_mutating_clis(self) -> None:
+        human_policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
+        auto_policy = ActorPolicy.for_testing(
+            actor_kind=ActorKind.AUTONOMOUS_AGENT,
+            state_gate_mode=StateGateMode.ENFORCE,
+        )
+        rw_out = dispatch_hook_event(
+            HookEvent.PRE_TOOL.value,
+            {
+                "conversationId": "conv-gerrit-global",
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": (
+                            "gerrit --host=https://android-review.googlesource.com "
+                            "comments publish --change=123 --message \"--notify=OWNER\""
+                        )
+                    },
+                },
+            },
+            store=self.ledger_store,
+            actor_policy=auto_policy,
+        )
+        self.assertEqual(rw_out["decision"], HookDecision.ALLOW.value)
+        self.assertIn(
+            "comments publish --notify=OWNER --change=123",
+            rw_out["overwrite"]["CommandLine"],
+        )
+
+        # Secret redaction in PreToolUse denial + ledger event.
+        secret_out = dispatch_hook_event(
+            HookEvent.PRE_TOOL.value,
+            {
+                "conversationId": "conv-redact",
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": (
+                            "gob-curl -X POST -d @/tmp/secret_body_tok "
+                            "https://user:supersecret@android-review.googlesource.com/a/changes/1?tok=supersecret"
+                        )
+                    },
+                },
+            },
+            store=self.ledger_store,
+            actor_policy=human_policy,
+        )
+        self.assertEqual(secret_out["decision"], HookDecision.DENY.value)
+        self.assertNotIn("secret_body_tok", secret_out["reason"])
+        self.assertNotIn("supersecret", secret_out["reason"])
+
+        # Mutating gerrit/critique subcommands blocked under HUMAN.
+        for cmd in (
+            "gerrit commit-message set --change=123 --message=hi",
+            "critique mail --cl=123",
+        ):
+            out = dispatch_hook_event(
+                HookEvent.PRE_TOOL.value,
+                {
+                    "conversationId": "conv-mut-cli",
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                },
+                store=self.ledger_store,
+                actor_policy=human_policy,
+            )
+            self.assertEqual(out["decision"], HookDecision.DENY.value, msg=cmd)
+
+        # Quoted/dynamic bypass vectors denied end-to-end via PreToolUse hook.
+        for pol, bypass_cmd in (
+            (human_policy, 'curl -X POST "https://$HOST/a/changes/1/submit"'),
+            (human_policy, 'curl -b "@$COOKIE" https://android-review.googlesource.com/a/changes/1'),
+            (human_policy, "curl --$FLAG /tmp/curl_cfg.txt http://127.0.0.1:8080"),
+            (human_policy, 'curl -X POST -H "Host: $TARGET" http://127.0.0.1:8080/a/changes/1'),
+            (auto_policy, 'gerrit "$SUB" 123'),
+            (auto_policy, 'gerrit comments "$ACT" --change=123'),
+            (human_policy, 'git "--git-dir=$D" push goog HEAD:refs/for/main'),
+            (human_policy, 'git "-cuser.email=$E" commit -m "wip"'),
+        ):
+            out = dispatch_hook_event(
+                HookEvent.PRE_TOOL.value,
+                {
+                    "conversationId": "conv-dyn-bypass",
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": bypass_cmd}},
+                },
+                store=self.ledger_store,
+                actor_policy=pol,
+            )
+            self.assertEqual(out["decision"], HookDecision.DENY.value, msg=bypass_cmd)
 
 
 if __name__ == "__main__":
