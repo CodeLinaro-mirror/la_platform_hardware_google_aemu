@@ -181,6 +181,27 @@ def invalidate_installed_stamp(
     return None
 
 
+def _mark_script_executable(
+    dst_file: Path,
+    spec: PluginBundleSpec,
+    fs: PluginBundleFs,
+) -> None:
+    """Marks `dst_file` executable, falling back to owner-only on x20."""
+    modes = (
+        (spec.executable_mode,)
+        if spec.owner_only_executable_mode == spec.executable_mode
+        else (spec.executable_mode, spec.owner_only_executable_mode)
+    )
+    for mode in modes:
+        try:
+            fs.chmod(dst_file, mode)
+            return
+        except OSError:
+            # x20 rejects group/other bits (EINVAL); Windows and non-POSIX
+            # filesystems may reject POSIX execute bits altogether.
+            continue
+
+
 def render_plugin_file(
     src_file: Path,
     dst_file: Path,
@@ -235,11 +256,7 @@ def render_plugin_file(
     else:
         fs.copy2(src_file, dst_file)
     if dst_file.suffix == ".py":
-        try:
-            fs.chmod(dst_file, spec.executable_mode)
-        except OSError:
-            # Windows and non-POSIX filesystems may reject POSIX execute bits.
-            pass
+        _mark_script_executable(dst_file, spec, fs)
 
 
 def copy_plugin_tree(

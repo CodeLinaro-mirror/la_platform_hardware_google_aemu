@@ -100,6 +100,9 @@ STAMP_DIGEST_HEX_LEN: int = 16
 REFRESH_DUE: RefreshState = "due"
 REFRESH_NOT_DUE: RefreshState = "not_due"
 REFRESH_UNKNOWN: RefreshState = "unknown"
+# Fallback where group/other mode bits are rejected, e.g. the x20-backed
+# `~/.gemini/config` of Otto capsules, which only accepts 0600 and 0700.
+PLUGIN_OWNER_ONLY_EXECUTABLE_MODE: int = 0o700
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,7 @@ class PluginBundleSpec:
     sidecar_web_security_relpath: str
     reusable_libs_catalog: Sequence[Any]
     executable_mode: int = 0o755
+    owner_only_executable_mode: int = PLUGIN_OWNER_ONLY_EXECUTABLE_MODE
 
 
 class BundleProblem(NamedTuple):
