@@ -412,7 +412,7 @@ class FakeServiceFactory(ServiceFactory):
         buganizer_service: FakeBuganizerService | None = None,
         agent_runtime_service: FakeAgentRuntimeService | None = None,
         chat_service: FakeChatNotificationService | None = None,
-        git_service: FakeGitService | None = None,
+        git_service: GitService | None = None,
         actor_policy: ActorPolicy | None = None,
         services: Mapping[str, Any] | None = None,
         factories: Mapping[str, ServiceBuilder] | None = None,
@@ -500,8 +500,8 @@ class FakeServiceFactory(ServiceFactory):
         return self._chat_service
 
     @property
-    def git_service(self) -> FakeGitService:
-        """Returns the hermetic FakeGitService instance."""
+    def git_service(self) -> GitService:
+        """Returns the injected or hermetic FakeGitService instance."""
         return self._git_service
 
     def create_container(self, config: AppConfig) -> ServiceContainer:

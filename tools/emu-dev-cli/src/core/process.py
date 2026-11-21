@@ -331,6 +331,34 @@ class FakeProcessRunner(ProcessRunner):
             timed_out=timed_out,
         )
 
+    @staticmethod
+    def _matches_prefix(
+        call_args: tuple[str, ...], prefix: tuple[str, ...]
+    ) -> bool:
+        """Returns True if `call_args` matches `prefix` (exact or exe-stem)."""
+        if call_args[: len(prefix)] == prefix:
+            return True
+        if (
+            prefix
+            and len(call_args) >= len(prefix)
+            and "/" not in prefix[0]
+            and "\\" not in prefix[0]
+        ):
+            exe_stem = os.path.splitext(os.path.basename(call_args[0]))[0].lower()
+            pref_stem = os.path.splitext(prefix[0])[0].lower()
+            return exe_stem == pref_stem and call_args[1 : len(prefix)] == prefix[1:]
+        return False
+
+    def has_override_for(self, args: Sequence[str | os.PathLike[str]]) -> bool:
+        """Returns True if a queued response or matching prefix rule applies."""
+        if self._queued_results:
+            return True
+        normalized = _normalize_command_args(args)
+        return any(
+            self._matches_prefix(normalized, prefix)
+            for prefix, _ in self._prefix_rules
+        )
+
     def _resolve_result(self, call: FakeProcessCall) -> ProcessResult:
         if self._queued_results:
             template = self._queued_results.popleft()
@@ -344,21 +372,7 @@ class FakeProcessRunner(ProcessRunner):
             )
 
         for prefix, rule in self._prefix_rules:
-            matched = call.args[: len(prefix)] == prefix
-            if (
-                not matched
-                and prefix
-                and len(call.args) >= len(prefix)
-                and "/" not in prefix[0]
-                and "\\" not in prefix[0]
-            ):
-                exe_stem = os.path.splitext(os.path.basename(call.args[0]))[0].lower()
-                pref_stem = os.path.splitext(prefix[0])[0].lower()
-                matched = (
-                    exe_stem == pref_stem
-                    and call.args[1 : len(prefix)] == prefix[1:]
-                )
-            if matched:
+            if self._matches_prefix(call.args, prefix):
                 if callable(rule):
                     built = rule(call)
                     return ProcessResult(

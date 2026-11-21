@@ -66,7 +66,7 @@ __PURE_ZERO_IO__: Final[bool] = True
 AUTHORIZED_ADAPTER_CEILING_CAPS: Final[Mapping[str, int]] = MappingProxyType({
     "ALL_EXIT_CEILINGS": 24,
     "LIBRARY_EXIT_CEILINGS": 0,
-    "RAW_SUBPROCESS_CEILINGS": 44,
+    "RAW_SUBPROCESS_CEILINGS": 43,
     "SYS_PATH_MUTATION_CEILINGS": 10,
 })
 
@@ -137,7 +137,6 @@ RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "src/lib/bazel.py": 5,
     "src/lib/corp_sso.py": 3,
     "src/lib/emulator.py": 2,
-    "src/lib/gerrit_api.py": 1,
     "src/lib/mesh.py": 3,
     "src/lib/perf_telemetry.py": 2,
     "src/lib/screencast.py": 1,
@@ -290,7 +289,7 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/update_prebuilt.py": 564,
     "src/commands/workflow.py": 619,
     "src/core/context.py": 836,
-    "src/core/git.py": 945,
+    "src/core/git.py": 912,
     "src/core/process.py": 489,
     "src/install/installer.py": 1151,
     "src/install/pstack_bundle_sync.py": 482,
