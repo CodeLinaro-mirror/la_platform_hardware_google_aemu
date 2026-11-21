@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Pure zero-I/O fail-closed unified diff parser producing `FileDiffLineSpans`."""
+"""Pure zero-I/O fail-closed unified diff parser for `FileDiffLineSpans`."""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ from lib.formal.diff_hunk_parser import (
     GIT_BINARY_STANZA_RE,
     HUNK_HEADER_RE,
     HunkBuilder,
+    HunkRawLines,
+    RawHunkLinesMap,
     apply_extended_header,
     apply_no_newline_marker,
     consume_hunk_body_line,
@@ -37,8 +39,13 @@ from lib.formal.diff_span_types import FileDiffLineSpans
 __PURE_ZERO_IO__: Final[bool] = True
 
 
-def _open_git_file_builder(line: str, line_no: int) -> FileBuilder:
-    """Starts a `FileBuilder` for a `diff --git` header (deferring ambiguity)."""
+def _open_git_file_builder(
+    line: str,
+    line_no: int,
+    *,
+    capture_raw_lines: bool = False,
+) -> FileBuilder:
+    """Starts a `FileBuilder` for a `diff --git` header."""
     try:
         old_p, new_p, no_prefix = parse_diff_git_header_info(line)
         return FileBuilder(
@@ -48,6 +55,7 @@ def _open_git_file_builder(line: str, line_no: int) -> FileBuilder:
             git_header_raw=line,
             is_no_prefix=no_prefix,
             header_line_no=line_no,
+            capture_raw_lines=capture_raw_lines,
         )
     except FormalGateError as exc:
         if exc.error_code != "AMBIGUOUS_DIFF_HEADER":
@@ -59,6 +67,7 @@ def _open_git_file_builder(line: str, line_no: int) -> FileBuilder:
             git_header_raw=line,
             ambiguous_git_header=True,
             header_line_no=line_no,
+            capture_raw_lines=capture_raw_lines,
         )
 
 
@@ -145,6 +154,7 @@ def _start_hunk(cur: FileBuilder, line: str, line_no: int) -> None:
         new_line=new_start,
         old_rem=old_count,
         new_rem=new_count,
+        capture_raw_lines=cur.capture_raw_lines,
     )
 
 
@@ -171,23 +181,13 @@ def _consume_git_binary_line(cur: FileBuilder, line: str, line_no: int) -> bool:
     )
 
 
-def parse_unified_diff_list(
+def _parse_unified_diff_internal(
     diff_text: str,
     *,
     strict: bool = True,
-) -> tuple[FileDiffLineSpans, ...]:
-    """Parses a unified diff into ordered immutable `FileDiffLineSpans`.
-
-    Supports `diff --git` and bare `---`/`+++` diffs, renames/copies,
-    `/dev/null` additions and deletions, `Binary files` / `GIT binary patch`,
-    zero-context (`-U0`) hunks, `\\ No newline at end of file`, and C-quoted
-    UTF-8 octal filenames.
-
-    Raises:
-        FormalGateError: On non-string input, combined/merge diffs, malformed
-            or contradictory headers, invalid `GIT binary patch` stanzas,
-            truncated hunks, overlapping hunks, or line-count mismatches.
-    """
+    capture_raw_lines: bool = False,
+) -> tuple[tuple[FileDiffLineSpans, ...], tuple[RawHunkLinesMap, ...]]:
+    """Parses a unified diff and optionally captures per-hunk raw lines."""
     if not isinstance(diff_text, str):
         raise make_diff_error(
             "MALFORMED_DIFF_HEADER",
@@ -195,10 +195,18 @@ def parse_unified_diff_list(
             "Decode the unified diff patch as UTF-8 text first.",
         )
     if not diff_text.strip():
-        return ()
+        return ((), ())
     results: list[FileDiffLineSpans] = []
+    raw_lines: list[RawHunkLinesMap] = []
     cur: FileBuilder | None = None
     lines = split_blob_lines(diff_text)
+
+    def _flush_cur(at_line: int) -> None:
+        assert cur is not None
+        results.append(cur.finalize(at_line=at_line))
+        if capture_raw_lines:
+            raw_lines.append(MappingProxyType(dict(cur.hunk_raw_lines)))
+
     for line_no, line in enumerate(lines, start=1):
         if cur is not None and cur.last_hunk is not None:
             if cur.last_hunk.active:
@@ -220,20 +228,23 @@ def parse_unified_diff_list(
             )
         if line.startswith("diff --git "):
             if cur is not None:
-                results.append(cur.finalize(at_line=line_no))
-            cur = _open_git_file_builder(line, line_no)
+                _flush_cur(line_no)
+            cur = _open_git_file_builder(line,
+                                         line_no,
+                                         capture_raw_lines=capture_raw_lines)
             continue
         if cur is not None and cur.in_git_binary_patch:
             if _consume_git_binary_line(cur, line, line_no):
                 continue
-            results.append(cur.finalize(at_line=line_no))
+            _flush_cur(line_no)
             cur = None
         if line.startswith("--- "):
             if cur is not None and cur.saw_plus_header:
-                results.append(cur.finalize(at_line=line_no))
+                _flush_cur(line_no)
                 cur = None
             if cur is None:
-                cur = FileBuilder(header_line_no=line_no)
+                cur = FileBuilder(header_line_no=line_no,
+                                  capture_raw_lines=capture_raw_lines)
             elif cur.saw_minus_header:
                 raise make_diff_error(
                     "MALFORMED_DIFF_HEADER",
@@ -287,8 +298,61 @@ def parse_unified_diff_list(
                 "Pass standard 2-way 'git diff' output.",
             )
     if cur is not None:
-        results.append(cur.finalize(at_line=len(lines) + 1))
-    return tuple(results)
+        _flush_cur(len(lines) + 1)
+    return (tuple(results), tuple(raw_lines))
+
+
+def parse_unified_diff_list(
+    diff_text: str,
+    *,
+    strict: bool = True,
+) -> tuple[FileDiffLineSpans, ...]:
+    """Parses a unified diff into ordered immutable `FileDiffLineSpans`.
+
+    Supports `diff --git` and bare `---`/`+++` diffs, renames/copies,
+    `/dev/null` additions and deletions, `Binary files` / `GIT binary patch`,
+    zero-context (`-U0`) hunks, `\\ No newline at end of file`, and C-quoted
+    UTF-8 octal filenames.
+
+    Raises:
+        FormalGateError: On non-string input, combined/merge diffs, malformed
+            or contradictory headers, invalid `GIT binary patch` stanzas,
+            truncated hunks, overlapping hunks, or line-count mismatches.
+    """
+    return _parse_unified_diff_internal(diff_text,
+                                        strict=strict,
+                                        capture_raw_lines=False)[0]
+
+
+def parse_unified_diff_with_lines(
+    diff_text: str,
+    *,
+    strict: bool = True,
+) -> tuple[tuple[FileDiffLineSpans, ...], tuple[RawHunkLinesMap, ...]]:
+    """Parses a unified diff into `(spans, raw_lines_per_file)`.
+
+    Args:
+        diff_text: UTF-8 unified diff patch text.
+        strict: When `True`, reject unexpected non-diff preamble lines outside
+            recognized file sections.
+
+    Returns:
+        A 2-tuple `(spans, raw_lines_per_file)` where `spans` is an ordered
+        tuple of `FileDiffLineSpans` and `raw_lines_per_file` is a parallel
+        tuple of immutable `RawHunkLinesMap` (`Mapping[int, HunkRawLines]`)
+        keyed by 0-based `hunk_index`. Each `HunkRawLines` stores 1-based
+        `pre_lines` and `post_lines` keyed by old/new line number with the
+        leading `-`/`+` marker stripped (binary or zero-hunk entries map to
+        `{}`).
+
+    Raises:
+        FormalGateError: On non-string input, combined/merge diffs, malformed
+            or contradictory headers, invalid `GIT binary patch` stanzas,
+            truncated hunks, overlapping hunks, or line-count mismatches.
+    """
+    return _parse_unified_diff_internal(diff_text,
+                                        strict=strict,
+                                        capture_raw_lines=True)
 
 
 def parse_unified_diff(
@@ -296,7 +360,7 @@ def parse_unified_diff(
     *,
     strict: bool = True,
 ) -> Mapping[str, FileDiffLineSpans]:
-    """Parses a unified diff into an immutable mapping keyed by `canonical_path`.
+    """Parses a unified diff into an immutable map keyed by `canonical_path`.
 
     Raises:
         FormalGateError: On malformed diff input or duplicate canonical paths.
@@ -316,6 +380,9 @@ def parse_unified_diff(
 
 
 __all__ = [
+    "HunkRawLines",
+    "RawHunkLinesMap",
     "parse_unified_diff",
     "parse_unified_diff_list",
+    "parse_unified_diff_with_lines",
 ]

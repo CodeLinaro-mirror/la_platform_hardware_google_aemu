@@ -15,8 +15,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import re
+from types import MappingProxyType
 from typing import Final
 
 from lib.formal.anchor_primitives import DiffFileKind
@@ -28,6 +30,39 @@ from lib.formal.diff_header_validator import (
 from lib.formal.diff_span_types import DiffHunkSpan, FileDiffLineSpans
 
 __PURE_ZERO_IO__: Final[bool] = True
+
+
+@dataclass(frozen=True)
+class HunkRawLines:
+    """Immutable raw `-` and `+` line text maps for one unified diff hunk.
+
+    `RawHunkLinesMap` maps each 0-based `hunk_index` of a file entry to its
+    `HunkRawLines` record.
+
+    Attributes:
+        pre_lines: Immutable mapping `{old_line_no: text}` keyed by 1-based
+            pre-image line number, holding removed (`-`) line content without
+            the leading `-` marker.
+        post_lines: Immutable mapping `{new_line_no: text}` keyed by 1-based
+            post-image line number, holding added (`+`) line content without
+            the leading `+` marker.
+    """
+
+    pre_lines: Mapping[int, str] = field(
+        default_factory=lambda: MappingProxyType({}))
+    post_lines: Mapping[int, str] = field(
+        default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.pre_lines, MappingProxyType):
+            object.__setattr__(self, "pre_lines",
+                               MappingProxyType(dict(self.pre_lines)))
+        if not isinstance(self.post_lines, MappingProxyType):
+            object.__setattr__(self, "post_lines",
+                               MappingProxyType(dict(self.post_lines)))
+
+
+RawHunkLinesMap = Mapping[int, HunkRawLines]
 
 HUNK_HEADER_RE: Final[re.Pattern[str]] = re.compile(
     r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:[ \t]?(.*))?$",
@@ -62,6 +97,9 @@ class HunkBuilder:
     old_no_newline: bool = False
     new_no_newline: bool = False
     last_tag: str | None = None
+    capture_raw_lines: bool = False
+    pre_raw_lines: dict[int, str] = field(default_factory=dict)
+    post_raw_lines: dict[int, str] = field(default_factory=dict)
 
     @property
     def active(self) -> bool:
@@ -112,6 +150,8 @@ class FileBuilder:
     hunks: list[DiffHunkSpan] = field(default_factory=list)
     last_hunk: HunkBuilder | None = None
     header_line_no: int = 1
+    capture_raw_lines: bool = False
+    hunk_raw_lines: dict[int, HunkRawLines] = field(default_factory=dict)
 
     def label(self) -> str:
         return self.new_path or self.old_path or f"<line {self.header_line_no}>"
@@ -136,6 +176,11 @@ class FileBuilder:
                 old_rem=hb.old_rem,
                 new_rem=hb.new_rem,
                 line_no=at_line,
+            )
+        if self.capture_raw_lines:
+            self.hunk_raw_lines[hb.hunk_index] = HunkRawLines(
+                pre_lines=hb.pre_raw_lines,
+                post_lines=hb.post_raw_lines,
             )
         self.hunks.append(hb.to_span())
         self.last_hunk = None
@@ -314,6 +359,8 @@ def consume_hunk_body_line(
                 f"line {line_no} (old_count={hb.old_count}).",
                 "Regenerate patch so '@@' old_count matches '-'/' ' lines.",
             )
+        if hb.capture_raw_lines:
+            hb.pre_raw_lines[hb.old_line] = line[1:]
         hb.pre_removed.append(hb.old_line)
         hb.old_line += 1
         hb.old_rem -= 1
@@ -325,6 +372,8 @@ def consume_hunk_body_line(
                 f"line {line_no} (new_count={hb.new_count}).",
                 "Regenerate patch so '@@' new_count matches '+'/' ' lines.",
             )
+        if hb.capture_raw_lines:
+            hb.post_raw_lines[hb.new_line] = line[1:]
         hb.post_added.append(hb.new_line)
         hb.new_line += 1
         hb.new_rem -= 1
@@ -357,6 +406,8 @@ __all__ = [
     "GIT_BINARY_STANZA_RE",
     "HUNK_HEADER_RE",
     "HunkBuilder",
+    "HunkRawLines",
+    "RawHunkLinesMap",
     "apply_extended_header",
     "apply_no_newline_marker",
     "consume_hunk_body_line",
