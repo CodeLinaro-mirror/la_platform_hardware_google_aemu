@@ -28,7 +28,10 @@ from commands.harness.guardrails import (
 )
 from commands.harness.ledger import SessionLedgerStore, get_harness_base_dir
 from commands.harness.mcp_server import run_stdio_mcp_server
-from commands.harness.payloads import build_harness_uninstall_payload
+from commands.harness.payloads import (
+    build_harness_install_payload,
+    build_harness_uninstall_payload,
+)
 from commands.harness.plugin_installer import (
     get_harness_plugin_status,
     install_harness_plugin,
@@ -93,6 +96,8 @@ class HarnessInstallCommand(Command[argparse.Namespace, Dict[str, Any]]):
         parser.add_argument(
             "--target-dir", type=str, default=None, help="Override target plugin installation directory",
         )
+        from install.pstack_skills_preference import add_pstack_skills_argument
+        add_pstack_skills_argument(parser)
 
     def validate(
         self, args: argparse.Namespace, ctx: ExecutionContext
@@ -407,40 +412,20 @@ def run_harness_install(
     args: argparse.Namespace, *, render_output: bool = True
 ) -> Dict[str, Any]:
     """CLI handler for `emu-dev-cli harness install`."""
+    from install.pstack_skills_preference import persist_pstack_skills_if_explicit
+
     json_mode = getattr(args, "json", False)
     scope = getattr(args, "scope", "global") or "global"
     target_dir = Path(args.target_dir) if getattr(args, "target_dir", None) else None
-    report = install_harness_plugin(target_dir=target_dir, scope=scope)
-    if not report.get("installed"):
-        err_payload = {
-            "status": "error",
-            "action": "harness install",
-            "summary": report.get("error", "Failed to install aemu-harness plugin"),
-            "details": report,
-            "exit_code": 1,
-        }
-        if render_output:
-            print_result(
-                err_payload,
-                json_mode=json_mode,
-                is_error=True,
-            )
-        return err_payload
-
-    res_payload = {
-        "status": "success",
-        "action": "harness install",
-        "summary": f"Installed aemu-harness plugin to {report['plugin_dir']}",
-        "plugin_dir": report["plugin_dir"],
-        "cli_command": report["cli_command"],
-        "installed_files": report["installed_files"],
-    }
+    pstack_skills = getattr(args, "pstack_skills", None)
+    report = install_harness_plugin(
+        target_dir=target_dir, scope=scope, pstack_skills=pstack_skills
+    )
+    persist_pstack_skills_if_explicit(report, pstack_skills)
+    payload = build_harness_install_payload(report)
     if render_output:
-        print_result(
-            res_payload,
-            json_mode=json_mode,
-        )
-    return res_payload
+        print_result(payload, json_mode=json_mode, is_error=not report.get("installed"))
+    return payload
 
 
 def run_harness_uninstall(

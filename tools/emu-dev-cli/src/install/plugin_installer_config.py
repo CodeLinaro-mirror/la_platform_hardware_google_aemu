@@ -20,7 +20,9 @@ import inspect
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
+import sys
 from typing import Any, Protocol
 
 _SIDECAR_IDS: tuple[str, ...] = ("aemu_harness_ui", "aemu_gerrit_ui")
@@ -188,3 +190,26 @@ def uninstall_plugin_entry(dest_dir: Path, fs: Any) -> dict[str, Any]:
         fs.rmtree(dest_dir)
         return {"removed": True, "plugin_dir": str(dest_dir)}
     return {"removed": False, "plugin_dir": str(dest_dir)}
+
+
+def resolve_emu_dev_cli_command_for_home(
+    home_dir: Path,
+    *,
+    module_file: Path,
+) -> str:
+    """Resolves the best executable command for invoking `emu-dev-cli`."""
+    which_bin = shutil.which("emu-dev-cli")
+    if which_bin:
+        return which_bin
+    for rel in (
+            ".android/bin/emu-dev-cli",
+            ".local/bin/emu-dev-cli",
+            ".android/emu-dev-cli/emu-dev-cli",
+    ):
+        candidate = home_dir / rel
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    main_py = module_file.parents[1] / "__main__.py"
+    if main_py.is_file():
+        return f"{sys.executable} {main_py}"
+    return "emu-dev-cli"

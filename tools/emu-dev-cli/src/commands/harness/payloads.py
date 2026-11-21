@@ -19,6 +19,26 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def build_harness_install_payload(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Builds the CLI payload for `emu-dev-cli harness install`."""
+    if not report.get("installed"):
+        return {
+            "status": "error",
+            "action": "harness install",
+            "summary": report.get("error", "Failed to install aemu-harness plugin"),
+            "details": dict(report),
+            "exit_code": 1,
+        }
+    return {
+        "status": "success",
+        "action": "harness install",
+        "summary": f"Installed aemu-harness plugin to {report['plugin_dir']}",
+        "plugin_dir": report["plugin_dir"],
+        "cli_command": report["cli_command"],
+        "installed_files": report["installed_files"],
+    }
+
+
 def build_harness_uninstall_payload(
         report: Mapping[str, Any]) -> dict[str, Any]:
     """Builds the CLI payload for `emu-dev-cli harness uninstall`."""

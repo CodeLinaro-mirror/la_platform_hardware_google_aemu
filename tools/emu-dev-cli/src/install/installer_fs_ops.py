@@ -305,6 +305,8 @@ def reconcile_plugin_asset(
     home_dir: Path,
     fs_adapter: object,
     restart_fn: object,
+    *,
+    pstack_skills: str | None = None,
 ) -> dict:
     """Executes fresh `aemu-harness` install and optional sidecar restart."""
     installed_lib = os.path.join(rel_dir, "lib")
@@ -313,12 +315,15 @@ def reconcile_plugin_asset(
         plugin_dest = (Path(target_plugin_dir) if target_plugin_dir is not None
                        else plugin_mod.get_default_plugin_dest_dir(
                            home_dir=home_dir))
+        extra = ({"pstack_skills": pstack_skills}
+                 if pstack_skills is not None else {})
         report = plugin_mod.install_harness_plugin(
             target_dir=plugin_dest,
             source_plugin_dir=source_dir,
             cli_command=dest_str or None,
             cli_src_dir=installed_lib if os.path.isdir(installed_lib) else None,
             fs=fs_adapter,
+            **extra,
         )
         if report.get("installed") and report.get("plugin_dir"):
             report[

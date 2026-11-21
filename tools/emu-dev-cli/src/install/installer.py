@@ -179,6 +179,7 @@ def install_launcher_wrapper(
     target_identity: TargetUserIdentity | None = None,
     user_fs: UserHomeFs | None = None,
     refresh_plugin: bool = True,
+    pstack_skills: str | None = None,
 ):
     ident, ufs = resolve_session_user_fs(target_identity, user_fs)
     release_dir = get_release_package_directory(dest_path,
@@ -269,12 +270,15 @@ def install_launcher_wrapper(
 
     if (refresh_plugin and Path(release_dir).resolve()
             == _default_user_release_dir(target_identity=ident).resolve()):
+        extra = ({"pstack_skills": pstack_skills}
+                 if pstack_skills is not None else {})
         return refresh_installed_harness_plugin(
             str(dest_path),
             source_dir=source_dir,
             release_dir=release_dir,
             target_identity=ident,
             user_fs=ufs,
+            **extra,
         )
     return None
 
@@ -485,6 +489,7 @@ def refresh_installed_harness_plugin(
     *,
     target_identity: TargetUserIdentity | None = None,
     user_fs: UserHomeFs | None = None,
+    pstack_skills: str | None = None,
 ) -> dict:
     """Re-installs `aemu-harness` if already present and restarts sidecars."""
     try:
@@ -502,12 +507,15 @@ def refresh_installed_harness_plugin(
 
     cli_src_dir = os.path.join(release_dir, "lib") if release_dir else None
     fs_adapter = build_plugin_bundle_fs_adapter(ufs)
+    extra = ({"pstack_skills": pstack_skills}
+             if pstack_skills is not None else {})
     report = mod.install_harness_plugin(
         target_dir=plugin_dir,
         source_plugin_dir=source_dir,
         cli_command=str(dest_path) if dest_path else None,
         cli_src_dir=cli_src_dir,
         fs=fs_adapter,
+        **extra,
     )
     report["restarted_sidecar_pids"] = restart_running_harness_sidecars(
         plugin_dir, target_identity=ident)
@@ -606,6 +614,7 @@ def reconcile_agent_assets(
     refresh_plugin_only: bool = False,
     target_identity: TargetUserIdentity | None = None,
     user_fs: UserHomeFs | None = None,
+    pstack_skills: str | None = None,
 ) -> dict:
     """Reconciles skills, `aemu-harness` plugin, sidecars, and user config."""
     ident, ufs = resolve_session_user_fs(target_identity, user_fs)
@@ -613,12 +622,15 @@ def reconcile_agent_assets(
     rel_dir = (str(release_dir) if release_dir is not None else
                get_release_package_directory(dest_str, target_identity=ident))
     skill_files = install_skill(target_identity=ident, user_fs=ufs)
+    extra = ({"pstack_skills": pstack_skills}
+             if pstack_skills is not None else {})
     if refresh_plugin_only:
         harness_report = refresh_installed_harness_plugin(
             dest_str,
             release_dir=rel_dir,
             target_identity=ident,
             user_fs=ufs,
+            **extra,
         )
     else:
         harness_report = reconcile_plugin_asset(
@@ -631,6 +643,7 @@ def reconcile_agent_assets(
             build_plugin_bundle_fs_adapter(ufs),
             lambda pdir: restart_running_harness_sidecars(
                 pdir, target_identity=ident),
+            **extra,
         )
     ensure_codesearch_urls_config(home_dir=ident.home_dir,
                                   text_writer=ufs.atomic_write_text)
@@ -932,6 +945,8 @@ class InstallCommand(Command):
             help=
             "Destination executable path (defaults to ~/.android/bin/emu-dev-cli)",
         )
+        from install.pstack_skills_preference import add_pstack_skills_argument
+        add_pstack_skills_argument(parser)
 
     def execute(self, args, ctx: ExecutionContext) -> CommandResult:
         del ctx
@@ -986,16 +1001,23 @@ def run_install_cmd(args) -> CommandResult:
             )
             final_installed = fallback
 
+    from install.pstack_skills_preference import persist_pstack_skills_if_explicit
+
+    pstack_skills = getattr(args, "pstack_skills", None)
     reconciled = reconcile_agent_assets(
         str(final_installed or dest_path),
         release_dir=get_release_package_directory(final_installed or dest_path,
                                                   target_identity=ident),
         target_identity=ident,
         user_fs=ufs,
+        **({"pstack_skills": pstack_skills} if pstack_skills is not None else {}),
     )
     skill_files = reconciled["skill_files"]
     harness_report = reconciled["harness_plugin"]
     plugin_installed = bool(harness_report.get("installed"))
+    persist_pstack_skills_if_explicit(
+        harness_report, pstack_skills, user_fs=ufs, home_dir=ident.home_dir
+    )
 
     cleanup_reports = {}
     all_sources = get_all_source_directories(home_dir=ident.home_dir)

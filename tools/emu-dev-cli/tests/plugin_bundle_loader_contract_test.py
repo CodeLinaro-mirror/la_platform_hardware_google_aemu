@@ -68,6 +68,7 @@ EXPECTED_FUNCTION_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({
         ("install", "plugin_bundle"),
         ("install", "plugin_installer_config"),
+        ("install", "pstack_skills_preference"),
         ("install", "user_home_fs"),
     })
 EXPECTED_FACADE_MODULE_LEVEL_IMPORTS: frozenset[tuple[str, str]] = frozenset()
@@ -82,7 +83,8 @@ _CHILD_IS_LAZY_MOD_DEF: str = (
     "    if m == 'install.plugin_bundle_installer':\n"
     "        return False\n"
     "    return m in ('install.plugin_bundle', "
-    "'install.plugin_installer_config') "
+    "'install.plugin_installer_config', "
+    "'install.pstack_skills_preference') "
     "or m.startswith('install.plugin_bundle_')\n")
 
 
@@ -93,6 +95,7 @@ def _is_lazy_bundle_mod(module_name: str) -> bool:
     return (module_name in (
         "install.plugin_bundle",
         "install.plugin_installer_config",
+        "install.pstack_skills_preference",
     ) or module_name.startswith("install.plugin_bundle_"))
 
 
@@ -891,7 +894,9 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
             base = Path(tmp)
             tree_a = _copy_minimal_tree(base / "tree_a")
             for missing_name in ("plugin_installer_config.py",
-                                 "plugin_bundle.py", "plugin_bundle_stamp.py"):
+                                 "plugin_bundle.py",
+                                 "plugin_bundle_stamp.py",
+                                 "pstack_skills_preference.py"):
                 with self.subTest(missing=missing_name):
                     tree_b = _copy_minimal_tree(
                         base / f"tree_b_{missing_name.replace('.', '_')}")

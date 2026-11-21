@@ -28,6 +28,10 @@ class InitCommand(Command[argparse.Namespace, dict[str, Any]]):
         "setup if ~/.android/emu-dev-cli.json is missing"
     )
 
+    def configure_parser(self, parser: argparse.ArgumentParser) -> None:
+        from install.pstack_skills_preference import add_pstack_skills_argument
+        add_pstack_skills_argument(parser)
+
     def execute(
         self, args: argparse.Namespace, ctx: ExecutionContext
     ) -> CommandResult[dict[str, Any]]:
@@ -76,12 +80,16 @@ def run_init(args) -> CommandResult[dict[str, Any]]:
             is_error=True,
         )
 
+    from install.pstack_skills_preference import persist_pstack_skills_if_explicit
+
+    pstack_skills = getattr(args, "pstack_skills", None)
     home_dir = identity.home_dir
     target_plugin_dir = (home_dir / ".gemini" / "config" / "plugins" /
                          "aemu-harness" if home_dir.is_dir() else None)
     harness_report = install_harness_plugin(
         target_dir=target_plugin_dir,
         fs=build_plugin_bundle_fs_adapter(user_fs),
+        **({"pstack_skills": pstack_skills} if pstack_skills is not None else {}),
     )
     config_file = str(resolve_config_file_path(home_dir=identity.home_dir))
     if not harness_report.get("installed"):
@@ -103,6 +111,13 @@ def run_init(args) -> CommandResult[dict[str, Any]]:
             is_error=True,
         )
 
+    persist_pstack_skills_if_explicit(
+        harness_report,
+        pstack_skills,
+        user_fs=user_fs,
+        home_dir=identity.home_dir,
+        fallback_dest_dir=target_plugin_dir,
+    )
     return print_result(
         {
             "status":
