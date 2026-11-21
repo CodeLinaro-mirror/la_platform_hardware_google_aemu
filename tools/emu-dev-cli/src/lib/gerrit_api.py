@@ -43,10 +43,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+from clients.oauth import OAuthTokenManager, get_ssl_context
 from core.git import GitService, ProdGitService
 from core.poller import poll_until
 from core.process import ProcessRunner, SubprocessRunner
-from lib.oauth import OAuthTokenManager, get_ssl_context
 from lib.workspace import WorkspacePathResolver
 
 logger = logging.getLogger(__name__)
