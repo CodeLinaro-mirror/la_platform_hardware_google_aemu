@@ -30,11 +30,11 @@ from typing import Any
 # `tests/plugin_bundle_loader_contract_test.py`. Never import
 # `install.plugin_bundle` at module top or use `@dataclass` here.
 from commands.harness.constants import PLUGIN_DIR_NAME
-from commands.harness.goldfish_libs import REUSABLE_LIBS_CATALOG
 from commands.source_directory import (
     get_all_source_directories,
     get_source_directory,
 )
+from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 LOGGER = logging.getLogger(__name__)
 PLUGIN_EXECUTABLE_MODE: int = 0o755

@@ -26,7 +26,6 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from commands.harness.diagnostics import diagnose_command_failure
-from commands.harness.goldfish_libs import REUSABLE_LIBS_CATALOG
 from commands.harness.guardrails import (
     _load_commit_verifier,
     discover_active_workflows,
@@ -37,6 +36,7 @@ from commands.harness.review_swarm import (
     REVIEW_SWARM_SUBDIR,
     prepare_review_swarm_bundle,
 )
+from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from lib.output import ensure_utf8_stdio
 
 MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [

@@ -53,9 +53,9 @@ PLUGIN_INSTALLER_PY: Path = (SRC_ROOT / "commands" / "harness" /
 EXPECTED_MODULE_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({
         ("commands.harness.constants", "PLUGIN_DIR_NAME"),
-        ("commands.harness.goldfish_libs", "REUSABLE_LIBS_CATALOG"),
         ("commands.source_directory", "get_all_source_directories"),
         ("commands.source_directory", "get_source_directory"),
+        ("lib.goldfish_libs_catalog", "REUSABLE_LIBS_CATALOG"),
     })
 EXPECTED_FUNCTION_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({

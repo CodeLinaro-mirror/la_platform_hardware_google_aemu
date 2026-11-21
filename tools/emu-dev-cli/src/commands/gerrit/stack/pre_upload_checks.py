@@ -36,7 +36,7 @@ from commands.harness.constants import (
     RAW_CC_BINARY_BLOCK_PATTERN,
     RAW_FSTREAM_PATTERN,
 )
-from commands.harness.goldfish_libs import REUSABLE_LIBS_CATALOG
+from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from workflows.common.git_commit.commit_verifier import (
     SEMANTIC_SUBJECT_PATTERN,
     extract_all_change_ids,
