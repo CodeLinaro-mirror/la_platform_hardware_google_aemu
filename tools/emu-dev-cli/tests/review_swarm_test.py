@@ -744,6 +744,89 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertFalse(blocked_verdict[0])  # type: ignore[index]
         self.assertIn("has 1 unresolved review-swarm finding(s)", blocked_verdict[1])  # type: ignore[index]
 
+    def test_gate_v2_commit_file_provider_reads_pinned_commit_snapshot(self) -> None:
+        from commands.harness.review_gate_v2 import (
+            build_enclosing_file_context,
+            run_deterministic_stage0,
+        )
+        from lib.commit_file_provider import GitBlobCommitFileProvider
+        from testlib.git_repo import TempGitRepo
+
+        with TempGitRepo(self.base_path / "gate_v2_sha_repo") as repo:
+            repo.write_file(
+                "BUILD.bazel",
+                'cc_library(name = "w", srcs = ["w.cc", "added_in_c2.cc"])\n',
+            )
+            repo.write_file("w.h", "struct W { int c1_测试_🚀_é = 1; };\n")
+            repo.write_file("w.cc", '#include "w.h"\n')
+            repo.git.add(["."], cwd=repo.path, check=True)
+            repo.git.commit("feat: c1\n\nBug: 1\nTest: unit\n", cwd=repo.path, check=True)
+            sha_c1 = repo.head_sha()
+
+            repo.write_file("added_in_c2.cc", "int ok = 1;\n")
+            repo.write_file("w.h", "struct W { int c2_only = 2; };\n")
+            repo.git.add(["."], cwd=repo.path, check=True)
+            repo.git.commit("feat: c2\n\nBug: 1\nTest: unit\n", cwd=repo.path, check=True)
+
+            provider = GitBlobCommitFileProvider(repo.path)
+            manifest_c1 = {
+                "repo_dir": str(repo.path),
+                "current_revision": sha_c1,
+                "commit_message": "feat: c1\n\nBug: 1\nTest: unit\n",
+                "diff_text": (
+                    "--- a/BUILD.bazel\n+++ b/BUILD.bazel\n@@ -1 +1 @@\n"
+                    '+cc_library(name = "w", srcs = ["w.cc", "added_in_c2.cc"])\n'
+                    "--- a/w.cc\n+++ b/w.cc\n@@ -1 +1 @@\n+#include \"w.h\"\n"
+                ),
+            }
+            stage0_c1 = run_deterministic_stage0(manifest_c1, commit_file_provider=provider)
+            self.assertTrue(
+                any("added_in_c2.cc" in f["message"] for f in stage0_c1[0]["findings"])
+            )
+            ctx_c1 = build_enclosing_file_context(manifest_c1, commit_file_provider=provider)
+            self.assertIn("c1_测试_🚀_é", ctx_c1)
+            self.assertNotIn("c2_only", ctx_c1)
+
+    def test_gate_v2_overflow_candidates_retained_as_blocking(self) -> None:
+        from commands.harness.review_gate_v2 import (
+            MAX_VERIFIER_CANDIDATES,
+            apply_verifier_to_specialist_outputs,
+            index_specialist_output_candidates,
+        )
+
+        findings = [
+            {
+                "file": "w.cc",
+                "line": i + 1,
+                "category": "concurrency",
+                "severity": "blocking",
+                "message": f"f{i}",
+                "suggested_fix": "fix",
+            }
+            for i in range(MAX_VERIFIER_CANDIDATES + 2)
+        ]
+        outputs = [{"specialist": "concurrency-and-safety-auditor", "findings": findings}]
+        indexed = index_specialist_output_candidates(outputs)
+        self.assertEqual(len(indexed), MAX_VERIFIER_CANDIDATES)
+        verified = apply_verifier_to_specialist_outputs(
+            outputs,
+            {
+                "decisions": [
+                    {"candidate_index": 0, "action": "drop", "reason": "fp"},
+                    {
+                        "candidate_index": MAX_VERIFIER_CANDIDATES,
+                        "action": "drop",
+                        "reason": "overflow",
+                    },
+                ]
+            },
+            indexed_candidates=indexed,
+        )
+        remaining_lines = [f["line"] for f in verified[0]["findings"]]
+        self.assertNotIn(1, remaining_lines)
+        self.assertIn(MAX_VERIFIER_CANDIDATES + 1, remaining_lines)
+        self.assertIn(MAX_VERIFIER_CANDIDATES + 2, remaining_lines)
+
 
 if __name__ == "__main__":
     unittest.main()
