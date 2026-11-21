@@ -80,6 +80,17 @@ __all__: tuple[str, ...] = (
 )
 
 
+def _resolve_target_home_dir(home_dir: Path | str | None = None) -> Path:
+    """Resolves the target home directory, guarding `sudo` via `SUDO_UID`."""
+    if home_dir is not None:
+        return Path(home_dir)
+    if (sys.platform != "win32" and hasattr(os, "geteuid") and
+            os.geteuid() == 0 and
+            ("SUDO_UID" in os.environ or "SUDO_USER" in os.environ)):
+        return _load_user_home_fs().resolve_target_user_identity().home_dir
+    return Path.home()
+
+
 def get_default_plugin_dest_dir(
     home_dir: Path | str | None = None,
     scope: str = "global",
@@ -89,38 +100,32 @@ def get_default_plugin_dest_dir(
     if (scope or "global").strip().lower() == "workspace":
         ws_root = Path(workspace_dir) if workspace_dir else Path.cwd()
         return ws_root / ".agent" / "plugins" / PLUGIN_DIR_NAME
-    base_home = Path(home_dir) if home_dir else Path.home()
+    base_home = _resolve_target_home_dir(home_dir)
     return base_home / ".gemini" / "config" / "plugins" / PLUGIN_DIR_NAME
 
 
 def resolve_bundled_plugin_source_dir(
-    explicit_source_dir: Path | str | None = None,) -> Path | None:
-    """Locates the bundled `harness/plugin` directory.
-
-    Args:
-        explicit_source_dir: Explicit plugin or workspace root, or `None` to
-            auto-discover from this tree, cwd, and configured source dirs.
-
-    Returns:
-        Matching `harness/plugin` directory `Path`, or `None` if not found.
-    """
+    explicit_source_dir: Path | str | None = None,
+    home_dir: Path | str | None = None,
+) -> Path | None:
+    """Locates the bundled `harness/plugin` directory."""
     return _load_installer_config().find_bundled_plugin_source_dir(
         explicit_source_dir,
         module_file=Path(__file__).resolve(),
-        home_dir=Path.home(),
+        home_dir=_resolve_target_home_dir(home_dir),
         cwd_fn=Path.cwd,
         get_source_dir_fn=get_source_directory,
         get_all_source_dirs_fn=get_all_source_directories,
     )
 
 
-def resolve_emu_dev_cli_command() -> str:
+def resolve_emu_dev_cli_command(home_dir: Path | str | None = None) -> str:
     """Resolves the best executable command for invoking `emu-dev-cli`."""
     which_bin = shutil.which("emu-dev-cli")
     if which_bin:
         return which_bin
 
-    home = Path.home()
+    home = _resolve_target_home_dir(home_dir)
     for rel in (
             ".android/bin/emu-dev-cli",
             ".local/bin/emu-dev-cli",
@@ -143,7 +148,8 @@ def _is_plugin_bundle_module(module_name: str) -> bool:
     return (module_name in (
         "install.plugin_bundle",
         "install.plugin_installer_config",
-    ) or module_name.startswith("install.plugin_bundle_"))
+    ) or module_name.startswith(
+        ("install.plugin_bundle_", "install.user_home_")))
 
 
 def _clear_bundle_modules(
@@ -272,63 +278,55 @@ def _load_plugin_bundle() -> types.ModuleType:
 
 def _load_installer_config() -> types.ModuleType:
     """Lazily imports `install.plugin_installer_config` from this tree."""
-
-    def _do_import() -> types.ModuleType:
+    def _do() -> types.ModuleType:
         from install import plugin_installer_config
         return plugin_installer_config
+    return _load_sibling_module("plugin_installer_config", _do)
 
-    return _load_sibling_module("plugin_installer_config", _do_import)
+
+def _load_user_home_fs() -> types.ModuleType:
+    """Lazily imports `install.user_home_fs` from this tree."""
+    def _do() -> types.ModuleType:
+        from install import user_home_fs
+        return user_home_fs
+    return _load_sibling_module("user_home_fs", _do)
+
+
+def _default_fs_for_bundle(bundle: Any = None) -> Any:
+    """Returns a `UserHomeFs`-backed `PluginBundleFs` adapter."""
+    return _load_user_home_fs().default_plugin_bundle_fs(bundle)
 
 
 def _make_fallback_install_report(
-    dest_dir_str: str,
-    resolved_cli: str,
-    pstack_skills: str | None,
-    error: str,
-    extra_problem: dict[str, str] | None = None,
+    dest_dir_str: str, resolved_cli: str, pstack_skills: str | None,
+    error: str, extra_problem: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Builds a fallback install report matching the `plugin_bundle` schema."""
-    req_mode = "auto" if pstack_skills is None else str(pstack_skills)
-    meta = dict.fromkeys(
-        ("effective_mode", "decision_origin", "sibling_target"))
+    req = "auto" if pstack_skills is None else str(pstack_skills)
+    meta = dict.fromkeys(("effective_mode", "decision_origin", "sibling_target"))
+    probs = [extra_problem] if extra_problem is not None else []
     return {
-        "installed": False,
-        "plugin_dir": dest_dir_str,
-        "cli_command": resolved_cli,
-        "installed_files": [],
-        "error": error,
-        "pstack_skills": {
-            **meta,
-            "requested_mode": req_mode,
-            "sibling_kind": "unknown",
-            "pruned": [],
-            "problems": [extra_problem] if extra_problem is not None else [],
-        },
+        "installed": False, "plugin_dir": dest_dir_str,
+        "cli_command": resolved_cli, "installed_files": [], "error": error,
+        "pstack_skills": {**meta, "requested_mode": req,
+                          "sibling_kind": "unknown", "pruned": [],
+                          "problems": probs},
     }
 
 
 def _make_fallback_status(
-    dest_dir_str: str,
-    cli_cmd: str,
-    refresh_reason: str,
-    error: str,
+    dest_dir_str: str, cli_cmd: str, refresh_reason: str, error: str,
 ) -> dict[str, Any]:
     """Builds a fallback status dict matching the `plugin_bundle` schema."""
     nulls = dict.fromkeys(("installed_version", "stamped_mode",
                            "sibling_target", "probed_mode", "expected_version"))
     prob = {"code": "status_exception", "path": dest_dir_str, "detail": error}
     return {
-        **nulls,
-        "installed": False,
-        "plugin_dir": dest_dir_str,
-        "present_files": [],
-        "missing_files": list(REQUIRED_PLUGIN_FILES),
-        "cli_command": cli_cmd,
-        "stamp_kind": "unknown",
-        "sibling_kind": "unknown",
-        "refresh_due": "unknown",
-        "refresh_reason": refresh_reason,
-        "problems": [prob],
+        **nulls, "installed": False, "plugin_dir": dest_dir_str,
+        "present_files": [], "missing_files": list(REQUIRED_PLUGIN_FILES),
+        "cli_command": cli_cmd, "stamp_kind": "unknown",
+        "sibling_kind": "unknown", "refresh_due": "unknown",
+        "refresh_reason": refresh_reason, "problems": [prob],
     }
 
 
@@ -385,7 +383,7 @@ def install_harness_plugin(
             return _make_fallback_install_report(dest_dir_str, resolved_cli,
                                                  pstack_skills, err)
         bundle = _load_plugin_bundle()
-        use_fs = fs if fs is not None else bundle.DEFAULT_FS
+        use_fs = fs if fs is not None else _default_fs_for_bundle(bundle)
         res = bundle.execute_reconciled_install(
             src_dir=src_dir,
             dest_dir=dest_dir,
@@ -426,16 +424,13 @@ def install_harness_plugin(
 
 
 def uninstall_harness_plugin(
-    target_dir: Path | str | None = None,) -> dict[str, Any]:
+    target_dir: Path | str | None = None,
+    fs: Any = None,
+) -> dict[str, Any]:
     """Removes the installed `aemu-harness` plugin directory or symlink."""
     dest_dir = Path(target_dir) if target_dir else get_default_plugin_dest_dir()
-    if dest_dir.is_symlink():
-        dest_dir.unlink()
-        return {"removed": True, "plugin_dir": str(dest_dir)}
-    if dest_dir.is_dir():
-        shutil.rmtree(dest_dir)
-        return {"removed": True, "plugin_dir": str(dest_dir)}
-    return {"removed": False, "plugin_dir": str(dest_dir)}
+    use_fs = fs if fs is not None else _default_fs_for_bundle()
+    return _load_installer_config().uninstall_plugin_entry(dest_dir, use_fs)
 
 
 def get_harness_plugin_status(
@@ -456,7 +451,7 @@ def get_harness_plugin_status(
         loading_bundle = True
         bundle = _load_plugin_bundle()
         loading_bundle = False
-        use_fs = fs if fs is not None else bundle.DEFAULT_FS
+        use_fs = fs if fs is not None else _default_fs_for_bundle(bundle)
         src_dir = resolve_bundled_plugin_source_dir(source_plugin_dir)
         valid_src = src_dir if src_dir and src_dir.is_dir() else None
         res = bundle.inspect_installed_plugin_status(

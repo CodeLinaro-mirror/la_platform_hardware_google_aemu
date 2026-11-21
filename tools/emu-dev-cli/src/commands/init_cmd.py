@@ -4,14 +4,19 @@ from typing import Any
 
 from commands.harness.plugin_installer import install_harness_plugin
 from commands.source_directory import (
-    CONFIG_FILE_PATH,
     load_config,
     run_first_time_setup,
 )
 from core.command import Command, CommandResult, bind_command
 from core.context import ExecutionContext
 from install.installer import install_skill
+from install.user_home_fs import (
+    build_plugin_bundle_fs_adapter,
+    create_installer_user_home_fs,
+    resolve_target_user_identity,
+)
 from lib.output import print_result
+from lib.source_config import resolve_config_file_path
 
 
 class InitCommand(Command[argparse.Namespace, dict[str, Any]]):
@@ -41,12 +46,18 @@ def register_parser(subparsers):
 
 def run_init(args) -> CommandResult[dict[str, Any]]:
     json_mode = getattr(args, "json", False)
+    identity = resolve_target_user_identity()
+    user_fs = create_installer_user_home_fs(identity)
 
-    cfg = load_config()
+    cfg = load_config(home_dir=identity.home_dir)
     if not cfg.get("source_directories"):
-        run_first_time_setup(interactive=not json_mode)
+        run_first_time_setup(
+            interactive=not json_mode,
+            home_dir=identity.home_dir,
+            text_writer=user_fs.atomic_write_text,
+        )
 
-    installed_files = install_skill()
+    installed_files = install_skill(target_identity=identity, user_fs=user_fs)
 
     if not installed_files:
         return print_result(
@@ -65,23 +76,47 @@ def run_init(args) -> CommandResult[dict[str, Any]]:
             is_error=True,
         )
 
-    home_dir = Path.home()
+    home_dir = identity.home_dir
+    target_plugin_dir = (home_dir / ".gemini" / "config" / "plugins" /
+                         "aemu-harness" if home_dir.is_dir() else None)
     harness_report = install_harness_plugin(
-        target_dir=(
-            home_dir / ".gemini" / "config" / "plugins" / "aemu-harness"
-            if home_dir.is_dir()
-            else None
-        )
+        target_dir=target_plugin_dir,
+        fs=build_plugin_bundle_fs_adapter(user_fs),
     )
+    config_file = str(resolve_config_file_path(home_dir=identity.home_dir))
+    if not harness_report.get("installed"):
+        plugin_err = harness_report.get(
+            "error", "Failed to install aemu-harness plugin.")
+        return print_result(
+            {
+                "status": "error",
+                "action": "init",
+                "summary": ("Installed agent SKILL.md, but failed to install "
+                            f"aemu-harness plugin: {plugin_err}"),
+                "error_message": plugin_err,
+                "exit_code": 1,
+                "config_file": config_file,
+                "installed_locations": installed_files,
+                "harness_plugin": harness_report,
+            },
+            json_mode=json_mode,
+            is_error=True,
+        )
 
     return print_result(
         {
-            "status": "success",
-            "action": "init",
-            "summary": "Successfully initialized emu-dev-cli environment, agent skills, and aemu-harness plugin",
-            "config_file": CONFIG_FILE_PATH,
-            "installed_locations": installed_files,
-            "harness_plugin": harness_report,
+            "status":
+                "success",
+            "action":
+                "init",
+            "summary":
+                "Successfully initialized emu-dev-cli environment, agent skills, and aemu-harness plugin",
+            "config_file":
+                config_file,
+            "installed_locations":
+                installed_files,
+            "harness_plugin":
+                harness_report,
         },
         json_mode=json_mode,
     )
