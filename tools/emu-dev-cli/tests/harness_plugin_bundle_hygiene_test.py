@@ -310,6 +310,8 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
 
             # New prod modules are packaged in the release copy.
             for mod_rel in (
+                    "install/plugin_bundle_installer.py",
+                    "install/plugin_installer_config.py",
                     "install/pstack_bundle_sync.py",
                     "install/pstack_bundle_hygiene.py",
                     "install/pstack_bundle_transform.py",

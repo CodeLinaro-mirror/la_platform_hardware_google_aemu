@@ -54,7 +54,6 @@ class LedgerEventKind(str, Enum):
     STOP_CONTINUED = "stop_continued"
 
 
-PLUGIN_DIR_NAME: str = "aemu-harness"
 SIDE_CAR_DIR_NAME: str = "aemu_harness_ui"
 DEFAULT_LS_ADDRESS: str = "localhost:5387"
 

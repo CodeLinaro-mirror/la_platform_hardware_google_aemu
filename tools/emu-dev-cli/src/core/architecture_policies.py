@@ -109,7 +109,6 @@ LEGACY_SOURCE_DIRECTORY_IMPORTERS: Final[frozenset[str]] = frozenset({
     "src/commands/cts.py",
     "src/commands/docs.py",
     "src/commands/gerrit/sidecar_updater.py",
-    "src/commands/harness/plugin_installer.py",
     "src/commands/init_cmd.py",
     "src/commands/sbom.py",
     "src/commands/tidy/add_cmd.py",
@@ -281,7 +280,6 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/harness/__init__.py": 710,
     "src/commands/harness/code_guardrails.py": 587,
     "src/commands/harness/guardrails.py": 790,
-    "src/commands/harness/plugin_installer.py": 495,
     "src/commands/harness/review_gate_v2.py": 780,
     "src/commands/harness/review_swarm.py": 635,
     "src/commands/harness/terminal_title.py": 833,
@@ -417,7 +415,6 @@ LAYER_IMPORT_POLICIES: Final[tuple[LayerImportPolicy, ...]] = (
                 }),
         }),
         scoped_optional_top_level=MappingProxyType({
-            "src/install/installer.py": frozenset({"commands"}),
             "src/install/pstack_bundle_transform.py": frozenset({"yaml"}),
         }),
         min_matched_files=2,

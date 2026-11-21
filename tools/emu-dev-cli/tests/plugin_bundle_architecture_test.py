@@ -444,29 +444,35 @@ class ModuleContractAndAstBoundaryTest(unittest.TestCase):
                 self.assertTrue(found, msg=f"Bypass not caught: {label}")
 
     def test_single_shared_expected_stamp_helper(self) -> None:
-        pi_path = (REPO_TOOL_ROOT / "src" / "commands" / "harness" /
-                   "plugin_installer.py")
-        pi_tree = ast.parse(
-            pi_path.read_text(encoding="utf-8"),
-            filename=str(pi_path),
+        installer_paths = (
+            REPO_TOOL_ROOT / "src" / "install" / "plugin_bundle_installer.py",
+            REPO_TOOL_ROOT / "src" / "install" / "plugin_installer_config.py",
+            REPO_TOOL_ROOT / "src" / "commands" / "harness" /
+            "plugin_installer.py",
         )
         pi_direct_stamp_calls: set[str] = set()
-        for stmt in pi_tree.body:
-            if isinstance(stmt, ast.FunctionDef):
-                for node in ast.walk(stmt):
-                    if isinstance(node, ast.Call):
-                        fn = node.func
-                        if isinstance(fn, ast.Attribute):
-                            name = fn.attr
-                        elif isinstance(fn, ast.Name):
-                            name = fn.id
-                        else:
-                            name = ""
-                        if name in (
-                                "compute_plugin_install_stamp",
-                                "compute_expected_plugin_stamp",
-                        ):
-                            pi_direct_stamp_calls.add(stmt.name)
+        for pi_path in installer_paths:
+            pi_tree = ast.parse(
+                pi_path.read_text(encoding="utf-8"),
+                filename=str(pi_path),
+            )
+            for stmt in pi_tree.body:
+                if isinstance(stmt, ast.FunctionDef):
+                    for node in ast.walk(stmt):
+                        if isinstance(node, ast.Call):
+                            fn = node.func
+                            if isinstance(fn, ast.Attribute):
+                                name = fn.attr
+                            elif isinstance(fn, ast.Name):
+                                name = fn.id
+                            else:
+                                name = ""
+                            if name in (
+                                    "compute_plugin_install_stamp",
+                                    "compute_expected_plugin_stamp",
+                            ):
+                                pi_direct_stamp_calls.add(
+                                    f"{pi_path.name}:{stmt.name}")
         self.assertEqual(pi_direct_stamp_calls, set())
 
         callers_of_expected_stamp: set[str] = set()
@@ -501,6 +507,7 @@ class ModuleContractAndAstBoundaryTest(unittest.TestCase):
             tests_dir / "plugin_bundle_architecture_test.py",
             tests_dir / "plugin_bundle_core_test.py",
             tests_dir / "plugin_bundle_fs_test.py",
+            tests_dir / "plugin_bundle_installer_test.py",
             tests_dir / "plugin_bundle_containment_test.py",
             tests_dir / "plugin_bundle_faults_test.py",
             tests_dir / "plugin_bundle_status_stamp_test.py",

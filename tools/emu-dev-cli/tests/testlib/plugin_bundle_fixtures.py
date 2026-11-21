@@ -104,22 +104,29 @@ class _ListLogHandler(logging.Handler):
 @contextlib.contextmanager
 def capture_warnings_and_stdout(
 ) -> Iterator[tuple[list[logging.LogRecord], io.StringIO]]:
-    """Captures plugin_installer WARNING records alongside redirected stdout."""
+    """Captures plugin installer WARNING records alongside redirected stdout."""
     handler = _ListLogHandler()
-    logger = logging.getLogger("commands.harness.plugin_installer")
-    old_level = logger.level
-    old_propagate = logger.propagate
-    logger.addHandler(handler)
-    logger.setLevel(logging.WARNING)
-    logger.propagate = False
+    logger_names = (
+        "install.plugin_bundle_installer",
+        "commands.harness.plugin_installer",
+        "_emu_dev_cli_fresh_plugin_installer",
+    )
+    saved: list[tuple[logging.Logger, int, bool]] = []
+    for name in logger_names:
+        logger = logging.getLogger(name)
+        saved.append((logger, logger.level, logger.propagate))
+        logger.addHandler(handler)
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
     stdout_buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(stdout_buf):
             yield handler.records, stdout_buf
     finally:
-        logger.removeHandler(handler)
-        logger.setLevel(old_level)
-        logger.propagate = old_propagate
+        for logger, old_level, old_propagate in saved:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+            logger.propagate = old_propagate
 
 
 @dataclass(frozen=True)
