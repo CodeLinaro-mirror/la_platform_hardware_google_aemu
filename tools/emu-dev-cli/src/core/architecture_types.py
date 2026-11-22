@@ -16,9 +16,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence, Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 
 __PURE_ZERO_IO__: Final[bool] = True
 
@@ -307,3 +307,111 @@ def find_oversized_file_violations(
             violations.append(
                 f"{rel_path}: {actual_loc} LOC exceeds {origin} {limit} LOC.")
     return violations
+
+
+_POLICY_FIELDS: Final[tuple[str, ...]] = tuple(
+    f.name for f in fields(LayerImportPolicy))
+_POLICY_STR_FIELDS: Final[frozenset[str]] = frozenset(
+    {"policy_id", "derive_self_dotted_package"})
+_POLICY_BOOL_FIELDS: Final[frozenset[str]] = frozenset(
+    {"allow_stdlib", "allow_empty_until_present"})
+_POLICY_STR_MAP_FIELDS: Final[frozenset[str]] = frozenset(
+    {"scoped_optional_top_level", "scoped_dotted_allowlists"})
+_POLICY_STR_SEQ_FIELDS: Final[frozenset[str]] = frozenset({
+    "path_prefixes",
+    "exact_paths",
+    "excluded_prefixes",
+    "excluded_exact_paths",
+    "allowed_top_level",
+    "forbidden_top_level",
+    "inherits_scoped_dotted_from",
+    "forbidden_dotted_prefixes",
+})
+
+
+class PolicyAstNodeError(ValueError):
+    """`ValueError` subclass attaching the failing AST node's 1-based line."""
+
+    def __init__(self, message: str, lineno: int = 0) -> None:
+        super().__init__(message)
+        self.message = message
+        self.lineno = lineno
+
+
+def _check_str_coll(value: Any, field_name: str, ln: int) -> None:
+    if not isinstance(value, (tuple, list, set, frozenset)):
+        raise PolicyAstNodeError(
+            f"LayerImportPolicy.{field_name} expects sequence/set of str, "
+            f"got {type(value).__name__}", ln)
+    for item in value:
+        if not isinstance(item, str):
+            raise PolicyAstNodeError(
+                f"LayerImportPolicy.{field_name} items must be str, "
+                f"got {type(item).__name__}", ln)
+
+
+def _check_str_map(value: Any, field_name: str, ln: int) -> None:
+    if not isinstance(value, Mapping):
+        raise PolicyAstNodeError(
+            f"LayerImportPolicy.{field_name} must be mapping, got "
+            f"{type(value).__name__}", ln)
+    for mk, mv in value.items():
+        if not isinstance(mk, str):
+            raise PolicyAstNodeError(
+                f"LayerImportPolicy.{field_name} key must be str, got "
+                f"{type(mk).__name__}", ln)
+        _check_str_coll(mv, f"{field_name}[{mk!r}]", ln)
+
+
+def _validate_policy_field(name: str, val: Any, ln: int) -> None:
+    if name in _POLICY_STR_FIELDS:
+        if not isinstance(val, str):
+            raise PolicyAstNodeError(
+                f"LayerImportPolicy.{name} must be str, got "
+                f"{type(val).__name__}", ln)
+    elif name in _POLICY_STR_SEQ_FIELDS:
+        _check_str_coll(val, name, ln)
+    elif name in _POLICY_STR_MAP_FIELDS:
+        _check_str_map(val, name, ln)
+    elif name in _POLICY_BOOL_FIELDS:
+        if not isinstance(val, bool):
+            raise PolicyAstNodeError(
+                f"LayerImportPolicy.{name} must be bool, got "
+                f"{type(val).__name__}", ln)
+    elif name == "min_matched_files" and (isinstance(val, bool)
+                                          or not isinstance(val, int)):
+        raise PolicyAstNodeError(
+            f"LayerImportPolicy.min_matched_files must be int, got "
+            f"{type(val).__name__}", ln)
+
+
+def validate_and_build_layer_import_policy(
+    args: Sequence[Any],
+    kwargs: Mapping[str, Any],
+    *,
+    lineno: int = 0,
+) -> LayerImportPolicy:
+    """Validates all literal `LayerImportPolicy` fields before construction."""
+    if len(args) > len(_POLICY_FIELDS):
+        raise PolicyAstNodeError(
+            f"LayerImportPolicy takes <= {len(_POLICY_FIELDS)} positional "
+            f"args, got {len(args)}", lineno)
+    bound: dict[str, Any] = dict(zip(_POLICY_FIELDS, args))
+    for k, val in kwargs.items():
+        if k not in _POLICY_FIELDS:
+            raise PolicyAstNodeError(
+                f"invalid LayerImportPolicy keyword {k!r}", lineno)
+        if k in bound:
+            raise PolicyAstNodeError(
+                f"LayerImportPolicy got multiple values for {k!r}", lineno)
+        bound[k] = val
+    if "policy_id" not in bound:
+        raise PolicyAstNodeError(
+            "LayerImportPolicy missing required 'policy_id'", lineno)
+    for name, val in bound.items():
+        _validate_policy_field(name, val, lineno)
+    try:
+        return LayerImportPolicy(*args, **kwargs)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise PolicyAstNodeError(f"invalid LayerImportPolicy: {exc}",
+                                 lineno) from exc
