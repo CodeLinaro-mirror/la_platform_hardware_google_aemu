@@ -28,9 +28,37 @@ from core.git_argv import (
     GIT_EARLY_EXIT_QUERY_FLAGS,
     GIT_GLOBAL_VALUE_FLAGS,
 )
-from core.shell_lexer import ShellToken
+from core.shell_lexer import QuoteKind, ShellToken
 
 __PURE_ZERO_IO__: Final[bool] = True
+
+
+def _char_is_unquoted_in_token(tok: ShellToken, target_idx: int) -> bool:
+    """True when character `target_idx` of `tok`'s literal came from unquoted text."""
+    if not tok.parts:
+        return not tok.is_quoted
+    offset = 0
+    for part in tok.parts:
+        text = part.literal_value or ""
+        end = offset + len(text)
+        if offset <= target_idx < end:
+            return part.kind == QuoteKind.UNQUOTED
+        offset = end
+    return False
+
+
+def token_has_unquoted_attached_tilde(
+    tok: ShellToken,
+    prefixes: Sequence[str],
+) -> bool:
+    """True if `tok` has an unquoted `~` immediately after any `prefix`."""
+    lit = tok.unquoted_literal_value or ""
+    for prefix in prefixes:
+        if len(lit) > len(prefix) and lit.startswith(prefix):
+            if lit[len(prefix)] == "~" and _char_is_unquoted_in_token(
+                    tok, len(prefix)):
+                return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +76,7 @@ class GitGlobalTokenScan:
     cli_work_tree: str | None = None
     cli_work_tree_token: ShellToken | None = None
     dir_value_tokens: tuple[tuple[str, int, ShellToken], ...] = ()
+    dash_c_values: tuple[str, ...] = ()
 
 
 def scan_git_global_tokens(
@@ -65,6 +94,7 @@ def scan_git_global_tokens(
     cli_work_tree: str | None = None
     cli_work_tree_tok: ShellToken | None = None
     dir_vals: list[tuple[str, int, ShellToken]] = []
+    dash_c_vals: list[str] = []
 
     def _snapshot(
         *,
@@ -89,6 +119,7 @@ def scan_git_global_tokens(
             cli_work_tree_token=(None if reset_flag == "--work-tree" else
                                  cli_work_tree_tok),
             dir_value_tokens=tuple(dir_vals),
+            dash_c_values=tuple(dash_c_vals),
         )
 
     idx = 0
@@ -131,6 +162,7 @@ def scan_git_global_tokens(
                 dir_vals.append((lit, idx + 1, nxt))
             nxt_lit = nxt.unquoted_literal_value or ""
             if lit == "-C":
+                dash_c_vals.append(nxt_lit)
                 if nxt.has_tilde_prefix:
                     has_abs_dash_c = False
                 elif is_absolute_path_literal(nxt_lit):
@@ -144,7 +176,11 @@ def scan_git_global_tokens(
             idx += 2
             continue
         if lit.startswith("-C") and len(lit) > 2:
-            if is_absolute_path_literal(lit[2:]):
+            c_val = lit[2:]
+            dash_c_vals.append(c_val)
+            if c_val.startswith("~"):
+                has_abs_dash_c = False
+            elif is_absolute_path_literal(c_val):
                 has_abs_dash_c = True
         elif sep and head == "--git-dir":
             cli_git_dir = eq_val
@@ -159,4 +195,5 @@ def scan_git_global_tokens(
 __all__: Final[tuple[str, ...]] = (
     "GitGlobalTokenScan",
     "scan_git_global_tokens",
+    "token_has_unquoted_attached_tilde",
 )
