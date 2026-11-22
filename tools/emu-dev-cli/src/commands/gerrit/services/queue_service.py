@@ -2799,19 +2799,22 @@ class GerritQueueService(GerritServiceBase):
                 self._presubmit_targets_cache[cache_key] = (time.monotonic(), payload)
         return payload
 
-    def get_swarm_statuses(self, cl_numbers: list[str | int]) -> dict[str, dict[str, Any]]:
+    def get_swarm_statuses(
+        self, cl_numbers: list[str | int], revisions: dict[str, str] | None = None
+    ) -> dict[str, dict[str, Any]]:
         """Reads live or completed Review Swarm status objects from disk for `cl_numbers`."""
         now_dt = datetime.now(timezone.utc)
         statuses: dict[str, dict[str, Any]] = {}
+        rev_map = revisions or {}
         for raw_cl in cl_numbers:
             cleaned = str(raw_cl).strip()
             if not cleaned:
                 continue
-            status_obj = read_cl_swarm_status(cleaned, now_dt=now_dt)
+            cur_rev = str(rev_map.get(cleaned) or self._get_known_revision(cleaned)[0] or "").strip()
+            status_obj = read_cl_swarm_status(cleaned, current_revision=cur_rev, now_dt=now_dt)
             if status_obj is not None:
                 statuses[cleaned] = status_obj
         return statuses
-
 
     def run_harness_action(self, cl_number: str | int, action: str) -> dict[str, Any]:
         """Executes a 1-click Harness capability (`review-swarm` or `address-review`) on a CL."""
@@ -2843,10 +2846,9 @@ class GerritQueueService(GerritServiceBase):
             "cl": cl_id,
             "exit_code": res.returncode,
             "result": parsed,
-            "swarm_status": read_cl_swarm_status(cl_id),
+            "swarm_status": read_cl_swarm_status(cl_id, current_revision=self._get_known_revision(cl_id)[0]),
             "stderr": (res.stderr or "").strip(),
         }
-
 
     def get_sidecar_update_status(self, *, force_fetch: bool = False) -> dict[str, Any]:
         """Returns whether newer Gerrit changes exist in `hardware/google/aemu` vs installed sidecar."""
