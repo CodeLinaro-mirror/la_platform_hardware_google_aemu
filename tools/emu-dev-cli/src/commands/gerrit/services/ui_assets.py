@@ -21,7 +21,9 @@ import hashlib
 from pathlib import Path
 import re
 
+from core.web import preview_sandbox_spec
 from core.web.assets import ASSET_VERSION_HEX_LENGTH
+from core.web.preview_sandbox import render_preview_sandbox_js
 
 STYLESHEET_PLACEHOLDER = "<!-- __GERRIT_UI_STYLESHEET__ -->"
 REACT_SCRIPT_PLACEHOLDER = "<!-- __GERRIT_UI_REACT_SCRIPT__ -->"
@@ -31,6 +33,7 @@ PARTIAL_PLACEHOLDER_RE = re.compile(r"<!--\s*__GERRIT_UI_PARTIAL:([a-zA-Z0-9_-]+
 SCRIPT_CLOSE_RE = re.compile(r"</script", re.IGNORECASE)
 
 ASSET_ROUTE_CSS = "/assets/gerrit_ui.css"
+ASSET_ROUTE_PREVIEW_SANDBOX_JS = "/preview_sandbox.js"
 ASSET_ROUTE_REACT_JS = "/assets/gerrit_ui_react.js"
 ASSET_ROUTE_APP_JS = "/assets/gerrit_ui_app.js"
 REACT_BUNDLE_FILENAME = "gerrit_ui_react.bundle.js"
@@ -99,6 +102,12 @@ def list_gerrit_ui_watched_paths(template_path: Path) -> tuple[Path, ...]:
     paths.extend(list_gerrit_ui_css_paths(template_path))
     paths.extend(list_gerrit_ui_partial_paths(template_path))
     paths.extend(list_gerrit_ui_js_paths(template_path))
+    for sandbox_path in (
+        preview_sandbox_spec.get_spec_path(),
+        preview_sandbox_spec.get_client_js_path(),
+    ):
+        if sandbox_path.is_file():
+            paths.append(sandbox_path)
     return tuple(paths)
 
 
@@ -147,6 +156,11 @@ def load_gerrit_ui_react_bundle(template_path: Path) -> str:
     if not bundle_path.is_file():
         return ""
     return bundle_path.read_text(encoding="utf-8").strip()
+
+
+def load_gerrit_ui_preview_sandbox_js() -> str:
+    """Loads the shared `window.aemuPreview` WHATWG CSP preview sandbox bundle."""
+    return render_preview_sandbox_js()
 
 
 def load_gerrit_ui_app_js(template_path: Path) -> str:
@@ -210,14 +224,20 @@ def _render_combined_scripts_block(
     bootstrap_block = "\n".join(_BOOTSTRAP_INLINE_LINES)
 
     if not inline_assets:
-        tags = [f"<script>\n{bootstrap_block}\n</script>"]
+        tags = [
+            f"<script>\n{bootstrap_block}\n</script>",
+            f'<script src="{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={version}"></script>',
+        ]
         if has_react:
             tags.append(f'<script src="{ASSET_ROUTE_REACT_JS}?v={version}"></script>')
         if has_app:
             tags.append(f'<script src="{ASSET_ROUTE_APP_JS}?v={version}"></script>')
         return "\n".join(tags)
 
-    parts: list[str] = [bootstrap_block]
+    parts: list[str] = [
+        bootstrap_block,
+        sanitize_inline_script(load_gerrit_ui_preview_sandbox_js()),
+    ]
     if has_react:
         parts.append(sanitize_inline_script(load_gerrit_ui_react_bundle(template_path)))
     if has_app:
@@ -281,6 +301,7 @@ __all__ = [
     "APP_SCRIPT_PLACEHOLDER",
     "ASSET_ROUTE_APP_JS",
     "ASSET_ROUTE_CSS",
+    "ASSET_ROUTE_PREVIEW_SANDBOX_JS",
     "ASSET_ROUTE_REACT_JS",
     "IMMUTABLE_ASSET_CACHE_CONTROL",
     "PARTIAL_PLACEHOLDER_RE",
@@ -298,6 +319,7 @@ __all__ = [
     "list_gerrit_ui_watched_paths",
     "load_gerrit_ui_app_js",
     "load_gerrit_ui_css",
+    "load_gerrit_ui_preview_sandbox_js",
     "load_gerrit_ui_react_bundle",
     "resolve_gerrit_ui_asset_dirs",
     "sanitize_inline_script",

@@ -219,6 +219,7 @@ _EMU_CORE_TESTLIB_SRCS = [
     "tests/testlib/__init__.py",
     "tests/testlib/gerrit_fakes.py",
     "tests/testlib/git_repo.py",
+    "tests/testlib/node_runner.py",
     "tests/testlib/repo_tree.py",
 ]
 
