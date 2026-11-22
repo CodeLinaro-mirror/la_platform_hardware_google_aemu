@@ -58,7 +58,7 @@ from lib.formal.coverage_map_types import (
     FileCoverageDisposition,
     ReceiptCoverageMap,
 )
-from lib.formal.diff_hunk_parser import HUNK_HEADER_RE
+from lib.formal.diff_hunk_parser import HUNK_HEADER_RE, classify_hunk_line
 from lib.formal.diff_path_codec import (
     DEV_NULL_PATH,
     PrefixMode,
@@ -113,6 +113,7 @@ __all__ = [
     "all_anchors_remapped_valid",
     "build_line_diff_opcodes",
     "build_stateful_hunk_spans",
+    "classify_hunk_line",
     "contains_symbol_token",
     "decode_quoted_git_token",
     "normalize_line_tuple",

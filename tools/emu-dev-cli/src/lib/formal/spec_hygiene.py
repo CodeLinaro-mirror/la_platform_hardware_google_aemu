@@ -17,32 +17,32 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
-from typing import Any, Final, NamedTuple, TypeVar
+from typing import Any, Final, NamedTuple, Protocol, TypeVar
 
 from lib.commit_file_provider import (
-    CommitFileProvider,
     CommitFileProviderError,
     TreeDiffEntry,
 )
 from lib.formal.anchor_primitives import require_nonempty_str
 from lib.formal.anchors import FormalGateError, normalize_relative_path
 from lib.formal.manifest_monotonic import (
-    FORMAL_SPEC_EXTENSIONS,
-    FORMAL_SPEC_FILENAMES,
     VERIFICATION_MANIFEST_PATH,
     manifest_registered_paths,
     merge_monotonic_manifests,
-    normalize_manifest_path,
     parse_manifest_json,
+)
+from lib.formal.spec_diff_scanner import (
+    ALLOWED_REGULAR_MODES,
+    BlobTextReader,
+    ManifestModeIssue,
+    ScannedFormalEntry,
+    scan_formal_diffs,
 )
 
 __PURE_ZERO_IO__: Final[bool] = True
 
 _T = TypeVar("_T")
 
-_ALLOWED_REGULAR_MODES: Final[frozenset[str]] = frozenset(
-    {"", "100644", "100755"})
 _MANIFEST_FALLBACK_PATHS: Final[tuple[str, ...]] = (
     VERIFICATION_MANIFEST_PATH,
     f"tools/emu-dev-cli/{VERIFICATION_MANIFEST_PATH}",
@@ -51,24 +51,67 @@ _MANIFEST_FALLBACK_PATHS: Final[tuple[str, ...]] = (
 )
 
 
+class FormalHygieneProvider(BlobTextReader, Protocol):
+    """Minimal tree-diff and blob-read contract for `check_formal_spec_hygiene`."""
+
+    def diff_trees(
+        self,
+        tree_a: str,
+        tree_b: str,
+        *,
+        detect_renames: bool = True,
+        detect_copies: bool = False,
+    ) -> tuple[TreeDiffEntry, ...]:
+        ...
+
+
+class FormalHygieneViolation(NamedTuple):
+    """Structured hygiene violation with path, message, and remediation."""
+
+    path: str
+    message: str
+    remediation: str = ""
+
+
 @dataclass(frozen=True)
 class FormalSpecHygieneResult:
-    """Structured outcome from `check_formal_spec_hygiene`."""
+    """Structured outcome from `check_formal_spec_hygiene`.
+
+    `violation_details` stores `FormalHygieneViolation(path, message, remediation)`
+    entries; `violations` projects the message strings for text-only callers.
+    """
 
     ok: bool
-    violations: tuple[str, ...] = ()
     stray_spec_paths: tuple[str, ...] = ()
     merged_manifest: Mapping[str, Any] | None = None
+    violation_details: tuple[FormalHygieneViolation, ...] = ()
+    resolved_manifest_path: str = VERIFICATION_MANIFEST_PATH
+
+    @property
+    def violations(self) -> tuple[str, ...]:
+        """Returns violation message strings derived from `violation_details`."""
+        return tuple(v.message for v in self.violation_details)
 
 
-def _is_formal_spec_path(norm_path: str) -> bool:
-    posix = PurePosixPath(norm_path)
-    return (posix.name.lower() in FORMAL_SPEC_FILENAMES
-            or posix.suffix.lower() in FORMAL_SPEC_EXTENSIONS)
+def _capture_gate_call(
+    fn: Callable[[], _T],
+    violations: list[FormalHygieneViolation],
+    *,
+    path: str,
+    remediation: str = "",
+) -> tuple[_T | None, bool]:
+    """Executes `fn`, recording `CommitFileProviderError`/`FormalGateError`/`ValueError`."""
+    try:
+        return fn(), True
+    except (CommitFileProviderError, FormalGateError, ValueError) as exc:
+        msg = getattr(exc, "message", str(exc))
+        fix = getattr(exc, "remediation", None) or remediation
+        violations.append(FormalHygieneViolation(path, msg, fix))
+        return None, False
 
 
 def _read_manifest_blob(
-    provider: CommitFileProvider,
+    provider: FormalHygieneProvider,
     sha: str,
     candidates: Sequence[str],
 ) -> tuple[str | None, str, str | None]:
@@ -80,7 +123,12 @@ def _read_manifest_blob(
     if len(found) > 1:
         paths = [cand for cand, _ in found]
         raise FormalGateError(
-            f"Multiple verification manifests coexist in {sha!r}: {paths}.")
+            f"Multiple verification manifests coexist in {sha!r}: {paths}.",
+            error_code="MULTIPLE_VERIFICATION_MANIFESTS",
+            remediation=(
+                "Keep a single verification_manifest.json in the repository "
+                "and remove duplicate manifest files."),
+        )
     if not found:
         return None, "", None
     cand, text = found[0]
@@ -89,156 +137,183 @@ def _read_manifest_blob(
     return text, prefix, cand
 
 
-class _ScannedFormalDiffs(NamedTuple):
-    formal_entries: list[tuple[TreeDiffEntry, str, str, bool]]
-    manifest_cands: list[str]
-    manifest_mode_violations: list[str]
-
-
-def _scan_formal_diffs(diffs: Sequence[TreeDiffEntry]) -> _ScannedFormalDiffs:
-    """Extracts `(entry, raw_rel, norm_spec, is_removed)` and manifests."""
-    formal_entries: list[tuple[TreeDiffEntry, str, str, bool]] = []
-    manifest_cands: list[str] = []
-    manifest_mode_violations: list[str] = []
-    for entry in diffs:
-        raw_new = (normalize_relative_path(entry.new_path, label="new_path") if
-                   entry.new_path and entry.new_path != "/dev/null" else None)
-        raw_old = (normalize_relative_path(entry.old_path, label="old_path") if
-                   entry.old_path and entry.old_path != "/dev/null" else None)
-        norm_new = normalize_manifest_path(
-            raw_new) if raw_new is not None else None
-        norm_old = normalize_manifest_path(
-            raw_old) if raw_old is not None else None
-        for raw_p, norm_p in ((raw_new, norm_new), (raw_old, norm_old)):
-            if (raw_p is not None and norm_p == VERIFICATION_MANIFEST_PATH
-                    and raw_p not in manifest_cands):
-                manifest_cands.append(raw_p)
-        if (raw_new is not None and norm_new == VERIFICATION_MANIFEST_PATH
-                and entry.new_mode not in _ALLOWED_REGULAR_MODES):
-            manifest_mode_violations.append(
-                f"Non-regular file mode {entry.new_mode!r} forbidden for "
-                f"verification manifest {raw_new!r}.")
-        if (raw_new is not None and norm_new is not None
-                and _is_formal_spec_path(raw_new)):
-            formal_entries.append((entry, raw_new, norm_new, False))
-        if (raw_old is not None and norm_old is not None
-                and _is_formal_spec_path(raw_old) and raw_old != raw_new):
-            formal_entries.append((entry, raw_old, norm_old, True))
-    return _ScannedFormalDiffs(
-        formal_entries=formal_entries,
-        manifest_cands=manifest_cands,
-        manifest_mode_violations=manifest_mode_violations,
-    )
-
-
-def _capture_gate_call(
-    fn: Callable[[], _T],
-    violations: list[str],
-) -> tuple[_T | None, bool]:
-    try:
-        return fn(), True
-    except (CommitFileProviderError, FormalGateError, ValueError) as exc:
-        violations.append(getattr(exc, "message", str(exc)))
-        return None, False
+class _ManifestSide(NamedTuple):
+    obj: Mapping[str, Any] | None
+    path: str | None
+    prefix: str
+    ok: bool
 
 
 class _MergedManifestResult(NamedTuple):
     commit_obj: Mapping[str, Any] | None
-    tip_prefix: str
-    registered_paths: set[str]
+    expected_reg_paths: Mapping[str, str]
+    expected_full_paths: frozenset[str]
     merged_manifest: Mapping[str, Any] | None
-    violations: list[str]
+    resolved_manifest_path: str
+    violations: list[FormalHygieneViolation]
+
+
+def _load_manifest_side(
+    provider: FormalHygieneProvider,
+    sha: str,
+    label: str,
+    manifest_cands: Sequence[str],
+    violations: list[FormalHygieneViolation],
+    *,
+    skip_read: bool = False,
+) -> _ManifestSide:
+    if skip_read:
+        return _ManifestSide(None, None, "", False)
+    default_mf = manifest_cands[0]
+    read_res, read_ok = _capture_gate_call(
+        lambda: _read_manifest_blob(provider, sha, manifest_cands),
+        violations,
+        path=default_mf,
+        remediation=(
+            f"Ensure {default_mf!r} is valid UTF-8 JSON within size limits."),
+    )
+    if not read_ok or read_res is None:
+        return _ManifestSide(None, None, "", False)
+    raw_text, prefix, path = read_res
+    mf_path = path or default_mf
+    obj, parse_ok = _capture_gate_call(
+        lambda: parse_manifest_json(raw_text, label),
+        violations,
+        path=mf_path,
+        remediation=(
+            f"Fix JSON syntax in {mf_path!r} so it is a non-empty JSON object."
+        ),
+    )
+    return _ManifestSide(obj, path, prefix, parse_ok)
 
 
 def _load_and_merge_manifests(
-    provider: CommitFileProvider,
+    provider: FormalHygieneProvider,
     base: str,
     tip: str,
     manifest_cands: Sequence[str],
-    manifest_mode_violations: Sequence[str],
+    manifest_mode_issues: Sequence[ManifestModeIssue],
 ) -> _MergedManifestResult:
-    violations: list[str] = list(manifest_mode_violations)
-    base_res, base_read_ok = _capture_gate_call(
-        lambda: _read_manifest_blob(provider, base, manifest_cands),
+    violations: list[FormalHygieneViolation] = [
+        FormalHygieneViolation(
+            issue.raw_path,
+            f"Non-regular file mode {issue.new_mode!r} forbidden for "
+            f"verification manifest {issue.raw_path!r}.",
+            f"Replace {issue.raw_path!r} with a regular JSON file (mode "
+            "100644) instead of a symlink or special file.",
+        ) for issue in manifest_mode_issues
+    ]
+    base_side = _load_manifest_side(
+        provider, base, "base", manifest_cands, violations)
+    tip_side = _load_manifest_side(
+        provider,
+        tip,
+        "commit",
+        manifest_cands,
         violations,
+        skip_read=bool(manifest_mode_issues),
     )
-    base_txt, _, base_path = base_res if base_res is not None else (None, "",
-                                                                    None)
-    tip_res, tip_read_ok = ((
-        None, False) if manifest_mode_violations else _capture_gate_call(
-            lambda: _read_manifest_blob(provider, tip, manifest_cands),
-            violations,
-        ))
-    tip_txt, tip_pref, tip_path = (tip_res if tip_res is not None else
-                                   (None, "", None))
-    moved = (base_path is not None and tip_path is not None
-             and base_path != tip_path)
-    if moved:
+    resolved_mf = tip_side.path or base_side.path or manifest_cands[0]
+    moved = False
+    if (base_side.path is not None and tip_side.path is not None
+            and base_side.path != tip_side.path):
+        moved = True
         violations.append(
-            f"Verification manifest cannot move from {base_path!r} to "
-            f"{tip_path!r}.")
-    base_obj, base_parse_ok = _capture_gate_call(
-        lambda: parse_manifest_json(base_txt, "base"),
-        violations,
-    )
-    commit_obj, tip_parse_ok = _capture_gate_call(
-        lambda: parse_manifest_json(tip_txt, "commit"),
-        violations,
-    )
-    base_ok = base_read_ok and base_parse_ok
-    tip_ok = (not manifest_mode_violations and not moved and tip_read_ok
-              and tip_parse_ok)
+            FormalHygieneViolation(
+                tip_side.path,
+                f"Verification manifest cannot move from {base_side.path!r} to "
+                f"{tip_side.path!r}.",
+                f"Restore the verification manifest at {base_side.path!r} "
+                f"instead of moving it to {tip_side.path!r}.",
+            ))
     reg_paths: set[str] = set()
-    schema_ok = tip_ok
-    if commit_obj is not None:
+    schema_ok = tip_side.ok and not moved
+    if tip_side.obj is not None:
+        tip_mf = tip_side.path or manifest_cands[0]
         parsed_paths, schema_ok = _capture_gate_call(
-            lambda: manifest_registered_paths(commit_obj),
+            lambda: manifest_registered_paths(tip_side.obj),
             violations,
+            path=tip_mf,
+            remediation=f"Fix invalid obligation fields or paths in {tip_mf!r}.",
         )
         if parsed_paths is not None:
             reg_paths = parsed_paths
     merged: Mapping[str, Any] | None = None
-    if base_ok and tip_ok and schema_ok and (base_obj is not None
-                                             or commit_obj is not None):
+    if (base_side.ok and tip_side.ok and not moved and schema_ok
+            and (base_side.obj is not None or tip_side.obj is not None)):
         merged, _ = _capture_gate_call(
-            lambda: merge_monotonic_manifests(base_obj, commit_obj),
+            lambda: merge_monotonic_manifests(
+                base_side.obj, tip_side.obj, manifest_path=resolved_mf),
             violations,
+            path=resolved_mf,
+            remediation=(
+                f"Keep existing obligations in {resolved_mf!r} at equal or "
+                "stronger severity, mode, and checks."),
         )
+    expected_reg_paths = {
+        reg: normalize_relative_path(f"{tip_side.prefix}{reg}")
+        for reg in sorted(reg_paths)
+    }
     return _MergedManifestResult(
-        commit_obj=commit_obj,
-        tip_prefix=tip_pref,
-        registered_paths=reg_paths,
+        commit_obj=tip_side.obj,
+        expected_reg_paths=expected_reg_paths,
+        expected_full_paths=frozenset(expected_reg_paths.values()),
         merged_manifest=merged,
+        resolved_manifest_path=resolved_mf,
         violations=violations,
     )
 
 
+def _promote_registered_cfg_entries(
+    formal_entries: Sequence[ScannedFormalEntry],
+    cfg_candidates: Sequence[ScannedFormalEntry],
+    expected_full_paths: frozenset[str],
+) -> list[ScannedFormalEntry]:
+    """Promotes `.cfg` diff entries outside `docs/verification/` when registered."""
+    if not cfg_candidates or not expected_full_paths:
+        return list(formal_entries)
+    promoted = list(formal_entries)
+    for cand in cfg_candidates:
+        if cand.raw_path in expected_full_paths:
+            promoted.append(cand)
+    return promoted
+
+
 def _screen_formal_entries(
-    provider: CommitFileProvider,
+    provider: FormalHygieneProvider,
     tip: str,
-    tip_pref: str,
-    formal_entries: Sequence[tuple[TreeDiffEntry, str, str, bool]],
+    resolved_mf: str,
+    formal_entries: Sequence[ScannedFormalEntry],
     commit_obj: Mapping[str, Any] | None,
-    reg_paths: set[str],
-    violations: list[str],
+    expected_reg_paths: Mapping[str, str],
+    expected_full_paths: frozenset[str],
+    violations: list[FormalHygieneViolation],
 ) -> list[str]:
     stray: list[str] = []
-    expected_reg_paths = {
-        normalize_relative_path(f"{tip_pref}{reg}")
-        for reg in reg_paths
-    }
-    for entry, raw_path, norm_spec, is_removed in formal_entries:
-        if is_removed or entry.new_path is None:
-            if raw_path in expected_reg_paths:
+    for item in formal_entries:
+        entry = item.entry
+        raw_path = item.raw_path
+        if item.is_removed or entry.new_path is None:
+            if raw_path in expected_full_paths:
                 violations.append(
-                    f"Registered formal spec {raw_path!r} cannot be deleted.")
+                    FormalHygieneViolation(
+                        raw_path,
+                        f"Registered formal spec {raw_path!r} cannot be deleted.",
+                        f"Restore deleted spec {raw_path!r} registered in {resolved_mf}.",
+                    ))
             continue
-        is_registered = (commit_obj is not None and norm_spec in reg_paths
-                         and raw_path in expected_reg_paths)
-        if entry.new_mode not in _ALLOWED_REGULAR_MODES:
+        is_registered = (
+            commit_obj is not None
+            and raw_path in expected_full_paths)
+        if entry.new_mode not in ALLOWED_REGULAR_MODES:
             violations.append(
-                f"Non-regular file mode {entry.new_mode!r} forbidden for "
-                f"formal spec {raw_path!r}.")
+                FormalHygieneViolation(
+                    raw_path,
+                    f"Non-regular file mode {entry.new_mode!r} forbidden for "
+                    f"formal spec {raw_path!r}.",
+                    f"Replace {raw_path!r} with a regular file (mode 100644) "
+                    "instead of a symlink or special file.",
+                ))
             if not is_registered:
                 stray.append(raw_path)
             continue
@@ -247,38 +322,58 @@ def _screen_formal_entries(
             lambda p=new_path: provider.read_blob_text(
                 tip, p, encoding_errors="strict"),
             violations,
+            path=raw_path,
+            remediation=f"Ensure formal spec {raw_path!r} is readable UTF-8 text within size limits.",
         )
         if not blob_ok:
             if not is_registered:
                 stray.append(raw_path)
             continue
         if blob is None or not blob.strip():
-            violations.append(f"Empty or 0-byte formal spec {raw_path!r}.")
+            fix = (f"Populate registered spec {raw_path!r} with non-empty content."
+                   if is_registered else
+                   f"Populate {raw_path!r} with non-empty content and register "
+                   f"it in {resolved_mf}, or remove it.")
+            violations.append(
+                FormalHygieneViolation(
+                    raw_path, f"Empty or 0-byte formal spec {raw_path!r}.", fix))
             stray.append(raw_path)
         elif commit_obj is None:
-            violations.append(f"Stray formal spec {raw_path!r} committed "
-                              f"without {VERIFICATION_MANIFEST_PATH}.")
+            violations.append(
+                FormalHygieneViolation(
+                    raw_path,
+                    f"Stray formal spec {raw_path!r} committed without {resolved_mf}.",
+                    f"Create {resolved_mf} and register {raw_path!r}, or remove the stray spec.",
+                ))
             stray.append(raw_path)
         elif not is_registered:
             violations.append(
-                f"Unregistered formal spec {raw_path!r} absent from "
-                f"{VERIFICATION_MANIFEST_PATH}.")
+                FormalHygieneViolation(
+                    raw_path,
+                    f"Unregistered formal spec {raw_path!r} absent from {resolved_mf}.",
+                    f"Register {raw_path!r} in an obligation in {resolved_mf}, or remove it.",
+                ))
             stray.append(raw_path)
-    for reg in sorted(reg_paths):
-        reg_full = normalize_relative_path(f"{tip_pref}{reg}")
+    for reg, reg_full in expected_reg_paths.items():
         blob, blob_ok = _capture_gate_call(
             lambda p=reg_full: provider.read_blob_text(
                 tip, p, encoding_errors="strict"),
             violations,
+            path=reg_full,
+            remediation=f"Ensure registered spec {reg_full!r} is readable UTF-8 text.",
         )
         if blob_ok and (blob is None or not blob.strip()):
             violations.append(
-                f"Registered formal spec {reg!r} missing or empty in {tip!r}.")
+                FormalHygieneViolation(
+                    reg_full,
+                    f"Registered formal spec {reg!r} missing or empty in {tip!r}.",
+                    f"Restore non-empty content for {reg_full!r} referenced by {resolved_mf}.",
+                ))
     return stray
 
 
 def check_formal_spec_hygiene(
-    commit_file_provider: CommitFileProvider,
+    commit_file_provider: FormalHygieneProvider,
     base_sha: str,
     commit_sha: str,
     *,
@@ -287,8 +382,14 @@ def check_formal_spec_hygiene(
     """Screens stray/0-byte formal specs and enforces monotonic manifests."""
     base = require_nonempty_str(base_sha, label="base_sha")
     tip = require_nonempty_str(commit_sha, label="commit_sha")
-    scanned = _scan_formal_diffs(commit_file_provider.diff_trees(base, tip))
-    if not scanned.formal_entries and not scanned.manifest_cands:
+    scanned = scan_formal_diffs(
+        commit_file_provider.diff_trees(base, tip),
+        commit_file_provider,
+        base,
+        tip,
+    )
+    if (not scanned.formal_entries and not scanned.manifest_cands
+            and not scanned.cfg_candidates):
         return FormalSpecHygieneResult(ok=True)
     manifest_cands = list(scanned.manifest_cands)
     for fallback in _MANIFEST_FALLBACK_PATHS:
@@ -299,36 +400,40 @@ def check_formal_spec_hygiene(
         base,
         tip,
         manifest_cands,
-        scanned.manifest_mode_violations,
+        scanned.manifest_mode_issues,
+    )
+    formal_entries = _promote_registered_cfg_entries(
+        scanned.formal_entries,
+        scanned.cfg_candidates,
+        manifest_state.expected_full_paths,
     )
     stray = _screen_formal_entries(
         commit_file_provider,
         tip,
-        manifest_state.tip_prefix,
-        scanned.formal_entries,
+        manifest_state.resolved_manifest_path,
+        formal_entries,
         manifest_state.commit_obj,
-        manifest_state.registered_paths,
+        manifest_state.expected_reg_paths,
+        manifest_state.expected_full_paths,
         manifest_state.violations,
     )
     if raise_on_error and manifest_state.violations:
         raise FormalGateError(
-            "; ".join(manifest_state.violations),
+            "; ".join(v.message for v in manifest_state.violations),
             error_code="FORMAL_SPEC_HYGIENE_ERROR",
         )
     return FormalSpecHygieneResult(
         ok=not manifest_state.violations,
-        violations=tuple(manifest_state.violations),
         stray_spec_paths=tuple(sorted(set(stray))),
         merged_manifest=manifest_state.merged_manifest,
+        violation_details=tuple(manifest_state.violations),
+        resolved_manifest_path=manifest_state.resolved_manifest_path,
     )
 
 
 __all__ = [
-    "FORMAL_SPEC_EXTENSIONS",
-    "FORMAL_SPEC_FILENAMES",
+    "FormalHygieneProvider",
+    "FormalHygieneViolation",
     "FormalSpecHygieneResult",
-    "VERIFICATION_MANIFEST_PATH",
     "check_formal_spec_hygiene",
-    "merge_monotonic_manifests",
-    "normalize_manifest_path",
 ]

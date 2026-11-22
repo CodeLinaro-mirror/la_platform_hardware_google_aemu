@@ -34,13 +34,18 @@ from core.architecture_eval import (
 )
 from core.architecture_validators import validate_pure_zero_io_module
 from lib.commit_file_provider import (
+    BlobTooLargeError,
     CommitFileProvider,
+    CommitFileProviderError,
+    EncodingErrorMode,
     GitBlobCommitFileProvider,
+    PathContainmentError,
     TreeDiffEntry,
 )
 from lib.dependency_graph import TreeSnapshotView
 from lib.formal import manifest as mf
 from lib.formal import manifest_monotonic as mm
+from lib.formal import spec_diff_scanner as sds
 from lib.formal import spec_hygiene as sh
 from lib.formal.anchors import FormalGateError
 from lib.formal.manifest import (
@@ -208,6 +213,31 @@ class _FastPathStubProvider(CommitFileProvider):
         return None
 
 
+class _StemStubProvider:
+    """Minimal `BlobTextReader` recording `(commit_sha, rel_path)` probes."""
+
+    def __init__(
+        self,
+        blobs: dict[tuple[str, str], str | Exception] | None = None,
+    ) -> None:
+        self._blobs = dict(blobs or {})
+        self.calls: list[tuple[str, str]] = []
+
+    def read_blob_text(
+        self,
+        commit_sha: str,
+        rel_path: str,
+        *,
+        encoding_errors: EncodingErrorMode = "replace",
+    ) -> str | None:
+        del encoding_errors
+        self.calls.append((commit_sha, rel_path))
+        val = self._blobs.get((commit_sha, rel_path))
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+
 class ManifestPolicyAndBoundaryTest(unittest.TestCase):
     """Verifies pure zero-I/O, literal AST parsing, paths, and boundary."""
 
@@ -217,6 +247,8 @@ class ManifestPolicyAndBoundaryTest(unittest.TestCase):
             (mm, "src/lib/formal/manifest_monotonic.py",
              ap.DEFAULT_MAX_FILE_LOC),
             (sh, "src/lib/formal/spec_hygiene.py", ap.DEFAULT_MAX_FILE_LOC),
+            (sds, "src/lib/formal/spec_diff_scanner.py",
+             ap.DEFAULT_MAX_FILE_LOC),
         ):
             src = Path(mod.__file__).read_text(encoding="utf-8")
             self.assertLessEqual(len(src.splitlines()), cap, rel)
@@ -225,6 +257,23 @@ class ManifestPolicyAndBoundaryTest(unittest.TestCase):
             self.assertEqual(validate_pure_zero_io_module(src, rel), [], rel)
         for name in mf.__all__:
             self.assertTrue(hasattr(mf, name), name)
+        for name in sds.__all__:
+            self.assertTrue(hasattr(sds, name), name)
+        for name in sh.__all__:
+            self.assertTrue(hasattr(sh, name), name)
+        self.assertIn("BlobTextReader", sds.__all__)
+        self.assertNotIn("BlobTextReader", sh.__all__)
+        self.assertNotIn("BlobTextReader", mf.__all__)
+        for leaked in (
+                "CFG_EXTENSION",
+                "MANIFEST_DIR_PREFIX",
+                "NON_CFG_FORMAL_EXTENSIONS",
+        ):
+            self.assertNotIn(leaked, mf.__all__)
+        self.assertIn("stanza_mentions_formal_path", sds.__all__)
+        self.assertIn("stanza_mentions_formal_path", mf.__all__)
+        self.assertIs(mf.stanza_mentions_formal_path,
+                      sds.stanza_mentions_formal_path)
         parsed = extract_literal_ratchet_spec(
             Path(mf.__file__).read_text(encoding="utf-8"),
             filename="src/lib/formal/manifest.py",
@@ -631,7 +680,7 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
     def test_stray_and_empty_specs_rejected(self) -> None:
         cases = (
             ("stray/Model.tla", "---- MODULE Model ----\n===="),
-            ("stray/Model.cfg", "INIT Init"),
+            ("docs/verification/Model.cfg", "INIT Init"),
             ("stray/Proof.lean", "theorem t : True := trivial"),
             ("stray/check.smt2", "(check-sat)"),
             ("stray/lakefile.toml", "name = 'x'"),
@@ -651,6 +700,9 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                                                     tip_sha)
                     self.assertFalse(out.ok, stray_rel)
                     self.assertIn(stray_rel, out.stray_spec_paths)
+                    self.assertEqual(
+                        [(v.path, v.message) for v in out.violation_details],
+                        [(stray_rel, v) for v in out.violations])
                     with self.assertRaises(FormalGateError):
                         check_formal_spec_hygiene(provider,
                                                   base_sha,
@@ -757,6 +809,10 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
             self.assertFalse(missing_res.ok)
             self.assertTrue(
                 any("missing or empty" in v for v in missing_res.violations))
+            self.assertEqual(
+                missing_res.violation_details[0].path,
+                "tools/emu-dev-cli/docs/verification/Missing.tla",
+            )
 
     def test_empty_manifest_rejected(self) -> None:
         with TempGitRepo() as repo:
@@ -982,7 +1038,7 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
     def test_case_insensitive_spec_names_and_extensions_rejected(self) -> None:
         cases = (
             ("stray/Model.TLA", "---- MODULE Model ----\n===="),
-            ("stray/Model.CFG", "INIT Init"),
+            ("docs/verification/Model.CFG", "INIT Init"),
             ("stray/Proof.Lean", "theorem t : True := trivial"),
             ("stray/check.Smt2", "(check-sat)"),
             ("stray/LAKEFILE.TOML", "name = 'x'"),
@@ -1001,6 +1057,9 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                                                     tip_sha)
                     self.assertFalse(out.ok, stray_rel)
                     self.assertIn(stray_rel, out.stray_spec_paths)
+                    self.assertEqual(
+                        [(v.path, v.message) for v in out.violation_details],
+                        [(stray_rel, v) for v in out.violations])
 
     def test_malformed_registered_path_fields_fail_closed(self) -> None:
         bad_payloads = (
@@ -1050,8 +1109,25 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                                                    shadow_sha)
             self.assertFalse(shadow_res.ok)
             self.assertTrue(
-                any("Multiple verification manifests" in v
-                    for v in shadow_res.violations))
+                any("Multiple verification manifests" in v.message
+                    and "single verification_manifest.json" in v.remediation
+                    and v.path == VERIFICATION_MANIFEST_PATH
+                    for v in shadow_res.violation_details),
+                shadow_res.violation_details,
+            )
+            with self.assertRaises(FormalGateError) as multi_err:
+                check_formal_spec_hygiene(
+                    provider,
+                    valid_sha,
+                    shadow_sha,
+                    raise_on_error=True,
+                )
+            self.assertEqual(
+                multi_err.exception.error_code,
+                "FORMAL_SPEC_HYGIENE_ERROR",
+            )
+            self.assertIn("Multiple verification manifests",
+                          str(multi_err.exception))
 
             repo.create_branch("move_manifest",
                                start_point=valid_sha,
@@ -1146,6 +1222,7 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                 any("120000" in v for v in sym_res.violations),
                 sym_res.violations,
             )
+            self.assertIn(spec_rel, [v.path for v in sym_res.violation_details])
 
             repo.create_branch("sym_manifest",
                                start_point=valid_sha,
@@ -1162,6 +1239,7 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                 any("120000" in v for v in sym_mf_res.violations),
                 sym_mf_res.violations,
             )
+            self.assertEqual(sym_mf_res.violation_details[0].path, manifest_rel)
 
     def test_prefix_collision_stray_spec_and_cross_prefix_rename_rejected(
             self) -> None:
@@ -1235,6 +1313,392 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
             ok_res = check_formal_spec_hygiene(provider, base_sha,
                                                repo.head_sha())
             self.assertTrue(ok_res.ok, ok_res.violations)
+
+    def test_copy_registered_formal_spec_keeps_old_path_non_deleted(
+            self) -> None:
+        self.assertIn("FormalHygieneProvider", sh.__all__)
+        base_mf = (
+            '{"obligations":[{"obligation_id":"ob1",'
+            '"spec_path":"docs/verification/Spec.tla"}]}')
+        tip_mf = (
+            '{"obligations":[{"obligation_id":"ob1",'
+            '"spec_path":"docs/verification/Spec.tla"},'
+            '{"obligation_id":"ob2",'
+            '"spec_path":"docs/verification/SpecCopy.tla"}]}')
+        spec_txt = "---- MODULE Spec ----\n====\n"
+
+        class _CopyStubProvider:
+
+            def diff_trees(self, a: str, b: str,
+                           **_k: object) -> tuple[TreeDiffEntry, ...]:
+                del a, b
+                return (
+                    TreeDiffEntry("C", "docs/verification/Spec.tla",
+                                  "docs/verification/SpecCopy.tla", None, None),
+                    TreeDiffEntry("M", VERIFICATION_MANIFEST_PATH,
+                                  VERIFICATION_MANIFEST_PATH, None, None),
+                )
+
+            def read_blob_text(self, commit_sha: str, rel_path: str,
+                               **_k: object) -> str | None:
+                if commit_sha == "base":
+                    return base_mf if rel_path == VERIFICATION_MANIFEST_PATH else None
+                if rel_path == VERIFICATION_MANIFEST_PATH:
+                    return tip_mf
+                if rel_path in (
+                        "docs/verification/Spec.tla",
+                        "docs/verification/SpecCopy.tla",
+                ):
+                    return spec_txt
+                return None
+
+        res = check_formal_spec_hygiene(_CopyStubProvider(), "base", "tip")
+        self.assertTrue(res.ok, res.violations)
+        self.assertEqual(res.violations, ())
+        self.assertEqual(res.violation_details, ())
+
+    def test_formal_spec_hygiene_result_derives_violations_from_violation_details(
+            self) -> None:
+        empty = sh.FormalSpecHygieneResult(ok=True)
+        self.assertEqual(empty.violation_details, ())
+        self.assertEqual(empty.violations, ())
+        self.assertEqual(empty.resolved_manifest_path, VERIFICATION_MANIFEST_PATH)
+
+        from_details = sh.FormalSpecHygieneResult(
+            ok=False,
+            violation_details=(
+                sh.FormalHygieneViolation("a.tla", "err a", "fix a"),
+                sh.FormalHygieneViolation("b.lean", "err b", "fix b"),
+                sh.FormalHygieneViolation("c.cfg", "err c"),
+            ),
+            resolved_manifest_path=f"tools/emu-dev-cli/{VERIFICATION_MANIFEST_PATH}",
+        )
+        self.assertEqual(from_details.violations, ("err a", "err b", "err c"))
+        self.assertEqual(from_details.violation_details[2].remediation, "")
+        self.assertEqual(
+            from_details.resolved_manifest_path,
+            f"tools/emu-dev-cli/{VERIFICATION_MANIFEST_PATH}",
+        )
+
+    def test_formal_spec_extensions_classification_via_public_apis(
+            self) -> None:
+        self.assertIn(".cfg", mm.FORMAL_SPEC_EXTENSIONS)
+        with TempGitRepo() as repo:
+            base_sha = repo.head_sha()
+            provider = GitBlobCommitFileProvider(repo.path)
+            for ext in mm.FORMAL_SPEC_EXTENSIONS:
+                rel = f"stray/Spec{ext}"
+                with self.subTest(ext=ext):
+                    repo.create_branch(f"ext_{ext.lstrip('.')}",
+                                       start_point=base_sha,
+                                       checkout=True)
+                    tip_sha = repo.commit_file(rel, "nonempty\n", f"add {rel}")
+                    res = check_formal_spec_hygiene(provider, base_sha, tip_sha)
+                    if ext == ".cfg":
+                        self.assertTrue(res.ok, res.violations)
+                        self.assertEqual(res.stray_spec_paths, ())
+                    else:
+                        self.assertFalse(res.ok)
+                        self.assertEqual(res.stray_spec_paths, (rel,))
+
+    def test_non_formal_cfg_without_manifest_ignored(self) -> None:
+        with TempGitRepo() as repo:
+            base_sha = repo.head_sha()
+            provider = GitBlobCommitFileProvider(repo.path)
+            for plain_cfg in ("setup.cfg", "PREUPLOAD.cfg",
+                              "protos/aemu-grpc/setup.cfg"):
+                with self.subTest(cfg=plain_cfg):
+                    repo.create_branch(f"plain_{plain_cfg.replace('/', '_')}",
+                                       start_point=base_sha,
+                                       checkout=True)
+                    tip = repo.commit_file(
+                        plain_cfg, "[metadata]\nname = pkg\n", f"bump {plain_cfg}")
+                    res = check_formal_spec_hygiene(provider, base_sha, tip)
+                    self.assertTrue(res.ok, (plain_cfg, res.violations))
+
+    def test_non_formal_cfg_with_manifest_present_ignored(self) -> None:
+        with TempGitRepo() as repo:
+            _, valid_sha, _, _ = self._init_valid_manifest_repo(repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            repo.write_file("PREUPLOAD.cfg", "[check]\nenabled = true\n")
+            repo.write_file("protos/aemu-grpc/setup.cfg",
+                            "[metadata]\nname = aemu-grpc\n")
+            repo.git.add(["PREUPLOAD.cfg", "protos"], cwd=repo.path, check=True)
+            repo.git.commit("edit non-formal cfg", cwd=repo.path, check=True)
+            res = check_formal_spec_hygiene(provider, valid_sha,
+                                            repo.head_sha())
+            self.assertTrue(res.ok, res.violations)
+
+    def test_cfg_with_sibling_tla_screened_with_resolved_manifest_remediation(
+            self) -> None:
+        with TempGitRepo() as repo:
+            _, valid_sha, manifest_rel, _ = self._init_valid_manifest_repo(
+                repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            repo.write_file("stray/Peer.tla", "---- MODULE Peer ----\n====\n")
+            repo.write_file("stray/Peer.cfg", "INIT Init\n")
+            repo.git.add(["stray"], cwd=repo.path, check=True)
+            repo.git.commit("add paired stray tla and cfg",
+                            cwd=repo.path,
+                            check=True)
+            res = check_formal_spec_hygiene(provider, valid_sha,
+                                            repo.head_sha())
+            self.assertFalse(res.ok)
+            self.assertEqual(
+                res.stray_spec_paths,
+                ("stray/Peer.cfg", "stray/Peer.tla"),
+            )
+            self.assertEqual(res.resolved_manifest_path, manifest_rel)
+            self.assertEqual(len(res.violation_details), 2)
+            self.assertIn(manifest_rel, res.violation_details[0].remediation)
+            self.assertIn(manifest_rel, res.violation_details[1].remediation)
+
+    def test_cfg_inside_verification_dir_screened(self) -> None:
+        with TempGitRepo() as repo:
+            _, valid_sha, manifest_rel, _ = self._init_valid_manifest_repo(
+                repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            dir_cfg = "tools/emu-dev-cli/docs/verification/Extra.cfg"
+            tip_dir_cfg = repo.commit_file(dir_cfg, "INIT Init\n",
+                                           "add unregistered dir cfg")
+            res = check_formal_spec_hygiene(provider, valid_sha, tip_dir_cfg)
+            self.assertFalse(res.ok)
+            self.assertEqual(res.stray_spec_paths, (dir_cfg, ))
+            self.assertIn(manifest_rel, res.violation_details[0].message)
+            self.assertIn(manifest_rel, res.violation_details[0].remediation)
+
+    def _init_external_cfg_manifest_repo(
+            self, repo: TempGitRepo) -> tuple[str, str, str]:
+        spec_rel = "formal/Model.tla"
+        cfg_rel = "formal/tlc_small.cfg"
+        repo.write_file(spec_rel, "---- MODULE Model ----\n====")
+        repo.write_file(cfg_rel, "INIT Init\n")
+        repo.write_file(
+            VERIFICATION_MANIFEST_PATH,
+            '{"obligations":[{"obligation_id":"ob1",'
+            f'"spec_path":"{spec_rel}",'
+            f'"cfg_path":"{cfg_rel}"'
+            "}]}",
+        )
+        repo.git.add(["formal", VERIFICATION_MANIFEST_PATH],
+                     cwd=repo.path,
+                     check=True)
+        repo.git.commit("seed external cfg manifest", cwd=repo.path, check=True)
+        return repo.head_sha(), cfg_rel, VERIFICATION_MANIFEST_PATH
+
+    def test_registered_cfg_outside_verification_dir_deleted_blocked(
+            self) -> None:
+        with TempGitRepo() as repo:
+            base_sha, cfg_rel, mf_rel = self._init_external_cfg_manifest_repo(
+                repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            repo.git.run_git(["rm", cfg_rel], cwd=repo.path, check=True)
+            repo.git.commit("delete registered external cfg",
+                            cwd=repo.path,
+                            check=True)
+            res = check_formal_spec_hygiene(provider, base_sha,
+                                            repo.head_sha())
+            self.assertFalse(res.ok)
+            self.assertIn(cfg_rel, [v.path for v in res.violation_details])
+            self.assertTrue(
+                any("cannot be deleted" in v.message
+                    for v in res.violation_details),
+                res.violation_details,
+            )
+            self.assertEqual(res.resolved_manifest_path, mf_rel)
+
+    def test_registered_cfg_outside_verification_dir_blanked_blocked(
+            self) -> None:
+        with TempGitRepo() as repo:
+            base_sha, cfg_rel, _ = self._init_external_cfg_manifest_repo(repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            tip_sha = repo.commit_file(cfg_rel, "",
+                                       "blank registered external cfg")
+            res = check_formal_spec_hygiene(provider, base_sha, tip_sha)
+            self.assertFalse(res.ok)
+            self.assertIn(cfg_rel, res.stray_spec_paths)
+            self.assertTrue(
+                any("Empty or 0-byte" in v.message
+                    for v in res.violation_details),
+                res.violation_details,
+            )
+
+    def test_registered_cfg_outside_verification_dir_symlinked_blocked(
+            self) -> None:
+        with TempGitRepo() as repo:
+            base_sha, cfg_rel, _ = self._init_external_cfg_manifest_repo(repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            cfg_full = repo.path / cfg_rel
+            cfg_full.unlink()
+            try:
+                os.symlink("/etc/passwd", cfg_full)
+            except OSError as exc:
+                self.skipTest(f"symlinks not supported: {exc}")
+            repo.git.add([cfg_rel], cwd=repo.path, check=True)
+            repo.git.commit("symlink registered external cfg",
+                            cwd=repo.path,
+                            check=True)
+            res = check_formal_spec_hygiene(provider, base_sha,
+                                            repo.head_sha())
+            self.assertFalse(res.ok)
+            self.assertTrue(
+                any(v.path == cfg_rel and "120000" in v.message
+                    for v in res.violation_details),
+                res.violation_details,
+            )
+
+    def test_registered_cfg_outside_verification_dir_moved_blocked(
+            self) -> None:
+        with TempGitRepo() as repo:
+            base_sha, cfg_rel, _ = self._init_external_cfg_manifest_repo(repo)
+            provider = GitBlobCommitFileProvider(repo.path)
+            repo.git.run_git(["mv", cfg_rel, "formal/tlc_renamed.cfg"],
+                             cwd=repo.path,
+                             check=True)
+            repo.git.commit("move registered external cfg",
+                            cwd=repo.path,
+                            check=True)
+            res = check_formal_spec_hygiene(provider, base_sha,
+                                            repo.head_sha())
+            self.assertFalse(res.ok)
+            self.assertTrue(
+                any(v.path == cfg_rel and "cannot be deleted" in v.message
+                    for v in res.violation_details),
+                res.violation_details,
+            )
+
+    def test_scan_formal_diffs_tip_cfg_does_not_consult_base_tla(
+            self) -> None:
+        stub = _StemStubProvider({
+            ("base", "stray/Peer.tla"): "---- MODULE Peer ----\n====",
+        })
+        res = sds.scan_formal_diffs(
+            (
+                TreeDiffEntry("D", "stray/Peer.tla", None, None, None),
+                TreeDiffEntry("A", None, "stray/Peer.cfg", None, None,
+                              new_mode="100644"),
+            ),
+            stub,
+            "base",
+            "tip",
+        )
+        self.assertEqual(
+            [(e.raw_path, e.is_removed) for e in res.formal_entries],
+            [("stray/Peer.tla", True)],
+        )
+        self.assertEqual(
+            [(e.raw_path, e.is_removed) for e in res.cfg_candidates],
+            [("stray/Peer.cfg", False)],
+        )
+        self.assertLessEqual({sha for sha, _ in stub.calls}, {"tip"})
+        self.assertTrue(stub.calls)
+
+    def test_scan_formal_diffs_base_cfg_does_not_consult_tip_tla(
+            self) -> None:
+        stub = _StemStubProvider({
+            ("tip", "stray/Other.tla"): "---- MODULE Other ----\n====",
+        })
+        res = sds.scan_formal_diffs(
+            (
+                TreeDiffEntry("D", "stray/Other.cfg", None, None, None),
+                TreeDiffEntry("A", None, "stray/Other.tla", None, None,
+                              new_mode="100644"),
+            ),
+            stub,
+            "base",
+            "tip",
+        )
+        self.assertEqual(
+            [(e.raw_path, e.is_removed) for e in res.formal_entries],
+            [("stray/Other.tla", False)],
+        )
+        self.assertEqual(
+            [(e.raw_path, e.is_removed) for e in res.cfg_candidates],
+            [("stray/Other.cfg", True)],
+        )
+        self.assertLessEqual({sha for sha, _ in stub.calls}, {"base"})
+        self.assertTrue(stub.calls)
+
+    def test_scan_formal_diffs_deleted_cfg_promotes_with_base_sibling_tla(
+            self) -> None:
+        stub = _StemStubProvider({
+            ("base", "stray/BaseOnly.tla"): "---- MODULE BaseOnly ----\n====",
+        })
+        res = sds.scan_formal_diffs(
+            (TreeDiffEntry("D", "stray/BaseOnly.cfg", None, None, None),),
+            stub,
+            "base",
+            "tip",
+        )
+        self.assertEqual(
+            [(e.raw_path, e.is_removed) for e in res.formal_entries],
+            [("stray/BaseOnly.cfg", True)],
+        )
+        self.assertEqual(res.cfg_candidates, ())
+        self.assertLessEqual({sha for sha, _ in stub.calls}, {"base"})
+        self.assertTrue(stub.calls)
+
+    def test_scan_formal_diffs_promotes_cfg_on_sibling_tla_or_fail_closed_probe(
+            self) -> None:
+        cfg_entry = (TreeDiffEntry("A", None, "stray/Model.cfg", None, None,
+                                   new_mode="100644"),)
+        for label, sibling_val in (
+                ("lower_tla", "---- MODULE Model ----\n===="),
+                ("upper_TLA", "---- MODULE Model ----\n===="),
+                ("too_large", BlobTooLargeError("too large",
+                                                rel_path="stray/Model.tla",
+                                                size_bytes=20,
+                                                max_bytes=10)),
+                ("uncontained", PathContainmentError("outside")),
+        ):
+            key = "stray/Model.TLA" if label == "upper_TLA" else "stray/Model.tla"
+            with self.subTest(sibling=label):
+                stub = _StemStubProvider({("tip", key): sibling_val})
+                res = sds.scan_formal_diffs(cfg_entry, stub, "base", "tip")
+                self.assertEqual(
+                    [(e.raw_path, e.is_removed) for e in res.formal_entries],
+                    [("stray/Model.cfg", False)],
+                )
+                self.assertEqual(res.cfg_candidates, ())
+                self.assertLessEqual({sha for sha, _ in stub.calls}, {"tip"})
+
+    def test_scan_formal_diffs_missing_commit_ref_falls_back_to_cfg_candidate(
+            self) -> None:
+        cfg_entry = (TreeDiffEntry("A", None, "stray/Model.cfg", None, None,
+                                   new_mode="100644"),)
+        err = CommitFileProviderError("missing commit",
+                                      error_code="COMMIT_NOT_FOUND")
+        stub = _StemStubProvider({
+            ("tip", "stray/Model.tla"): err,
+            ("tip", "stray/Model.TLA"): err,
+        })
+        res = sds.scan_formal_diffs(cfg_entry, stub, "base", "tip")
+        self.assertEqual(res.formal_entries, ())
+        self.assertEqual(
+            [(e.raw_path, e.is_removed) for e in res.cfg_candidates],
+            [("stray/Model.cfg", False)],
+        )
+        self.assertEqual({sha for sha, _ in stub.calls}, {"tip"})
+        self.assertEqual(len(stub.calls), 1)
+
+    def test_scan_formal_diffs_propagates_non_missing_tla_probe_errors(
+            self) -> None:
+        cfg_entry = (TreeDiffEntry("A", None, "stray/Model.cfg", None, None,
+                                   new_mode="100644"),)
+        for err in (
+                CommitFileProviderError("cat-file failed",
+                                        error_code="CAT_FILE_FAILED"),
+                CommitFileProviderError("bad utf8",
+                                        error_code="BLOB_DECODE_ERROR"),
+                ValueError("bad max_bytes"),
+        ):
+            with self.subTest(propagated_err=err):
+                stub = _StemStubProvider({
+                    ("tip", "stray/Model.tla"): err,
+                    ("tip", "stray/Model.TLA"): err,
+                })
+                with self.assertRaises(type(err)):
+                    sds.scan_formal_diffs(cfg_entry, stub, "base", "tip")
 
 
 if __name__ == "__main__":

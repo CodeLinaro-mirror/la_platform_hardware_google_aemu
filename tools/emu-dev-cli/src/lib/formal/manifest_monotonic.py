@@ -394,12 +394,17 @@ def _assert_obligation_not_weakened(
 def merge_monotonic_manifests(
     base_manifest: Mapping[str, Any] | None,
     commit_manifest: Mapping[str, Any] | None,
+    *,
+    manifest_path: str = VERIFICATION_MANIFEST_PATH,
 ) -> dict[str, Any]:
     """Merges manifests keyed by `obligation_id`, rejecting drops/weakenings."""
     if base_manifest is not None and commit_manifest is None:
         raise FormalGateError(
             "Verification manifest cannot be deleted once introduced.",
             error_code="MANIFEST_DELETED",
+            remediation=(
+                f"Restore {manifest_path!r}; once introduced, the verification "
+                "manifest cannot be deleted."),
         )
     if commit_manifest is None:
         return {"schema_version": 1, "obligations": []}
@@ -413,6 +418,9 @@ def merge_monotonic_manifests(
                 raise FormalGateError(
                     f"Base manifest obligation {oid!r} was dropped.",
                     error_code="MANIFEST_OBLIGATION_DROPPED",
+                    remediation=(
+                        f"Restore the dropped obligation in {manifest_path!r}; "
+                        "manifest obligations cannot be removed."),
                 )
             _assert_obligation_not_weakened(oid, base_ob, commit_obs[oid])
     merged = {k: v for k, v in commit_manifest.items() if k != "obligations"}
