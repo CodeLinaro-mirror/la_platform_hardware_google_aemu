@@ -25,6 +25,20 @@ from pathlib import PurePath
 from types import MappingProxyType
 from typing import Final
 
+from core.git_argv_commit_tables import (
+    COMMIT_ALL_LONG_FLAGS,
+    COMMIT_HELP_LONG_FLAGS,
+    COMMIT_OPTIONAL_VALUE_LONG_FLAGS,
+    COMMIT_SHORT_BOOL_CHARS,
+    COMMIT_SHORT_OPTIONAL_CHARS,
+    COMMIT_SHORT_VALUE_CHARS,
+    COMMIT_VALUE_LONG_FLAGS,
+    GIT_BOOL_GLOBAL_FLAGS,
+    GIT_EARLY_EXIT_QUERY_FLAGS,
+    GIT_GLOBAL_VALUE_FLAGS,
+    GIT_LONG_EQ_VALUE_GLOBAL_FLAGS,
+    resolve_long_flag_prefix,
+)
 from core.git_argv_config import (
     GitEnvConfigResult,
     MAX_GIT_CONFIG_COUNT,
@@ -68,8 +82,12 @@ from core.git_argv_repo_tables import (
     BUILTIN_REPO_SUBCOMMANDS,
     ParsedRepoInvocation,
     READ_ONLY_REPO_SUBCOMMANDS,
+    REPO_EARLY_EXIT_GLOBALS,
+    REPO_VALUE_GLOBALS,
 )
 from core.git_argv_subcmds import (
+    CONFIG_QUERY_LONG_FLAGS,
+    CONFIG_VALUE_LONG_FLAGS,
     parse_branch_subcmd,
     parse_checkout_subcmd,
     parse_commit_subcmd,
@@ -80,54 +98,17 @@ from core.git_argv_subcmds import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-_EARLY_EXIT_QUERY_FLAGS: Final[frozenset[str]] = frozenset({
-    "--exec-path",
-    "--help",
-    "--html-path",
-    "--info-path",
-    "--list-cmds",
-    "--man-path",
-    "--version",
-    "-h",
-    "-v",
-})
-
-_BOOL_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
-    "--bare",
-    "--glob-pathspecs",
-    "--icase-pathspecs",
-    "--literal-pathspecs",
-    "--no-advice",
-    "--no-lazy-fetch",
-    "--no-optional-locks",
-    "--no-pager",
-    "--no-replace-objects",
-    "--no-super-prefix",
-    "--noglob-pathspecs",
-    "--paginate",
-    "-P",
-    "-p",
-})
-
-_VALUE_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
-    "--attr-source",
-    "--config-env",
-    "--git-dir",
-    "--namespace",
-    "--super-prefix",
-    "--work-tree",
-})
-
 _STAGE2_EXACT_DISPATCH: Final[Mapping[str, Callable[
-    [Sequence[str]], Stage2Result]]] = (MappingProxyType({
-        "branch": parse_branch_subcmd,
-        "checkout": parse_checkout_subcmd,
-        "commit": parse_commit_subcmd,
-        "config": parse_config_subcmd,
-        "push": parse_push_subcmd,
-        "remote": parse_remote_subcmd,
-        "restore": parse_restore_subcmd,
-    }))
+    [Sequence[str]], Stage2Result]]] = MappingProxyType(
+        dict(
+            branch=parse_branch_subcmd,
+            checkout=parse_checkout_subcmd,
+            commit=parse_commit_subcmd,
+            config=parse_config_subcmd,
+            push=parse_push_subcmd,
+            remote=parse_remote_subcmd,
+            restore=parse_restore_subcmd,
+        ))
 
 
 @dataclass(frozen=True)
@@ -154,6 +135,7 @@ class ParsedGitInvocation:
     config_entries: tuple[tuple[str, str | None], ...] = ()
     unsafe_config_reasons: tuple[str, ...] = ()
     prohibited_push_reasons: tuple[str, ...] = ()
+    subcommand_args_index: int | None = None
 
     def __post_init__(self) -> None:
         for attr in ("refspecs", "push_options", "positional_args",
@@ -216,18 +198,14 @@ class _Stage1State:
         self._extract_policy_fields(key, val)
 
     def apply_global_val(self, flag: str, val: str) -> None:
-        if flag == "--git-dir":
-            if val:
+        if flag in ("--git-dir", "--work-tree"):
+            if not val:
+                self.unsafe_reasons.append(
+                    f"Empty {flag!r} override is invalid.")
+            elif flag == "--git-dir":
                 self.cli_git_dir = val
             else:
-                self.unsafe_reasons.append(
-                    "Empty '--git-dir' override is invalid.")
-        elif flag == "--work-tree":
-            if val:
                 self.cli_work_tree = val
-            else:
-                self.unsafe_reasons.append(
-                    "Empty '--work-tree' override is invalid.")
         elif flag == "--config-env":
             self.unsafe_reasons.append(
                 f"Disallowed '--config-env={val}' option; indirect config env "
@@ -280,14 +258,14 @@ def _scan_stage1_globals(tokens: Sequence[str], st: _Stage1State) -> int:
         tok = tokens[idx]
         if not tok.startswith("-") or tok == "-":
             break
-        if tok in _EARLY_EXIT_QUERY_FLAGS or tok.startswith("--list-cmds="):
+        if tok in GIT_EARLY_EXIT_QUERY_FLAGS or tok.startswith("--list-cmds="):
             st.early_query = True
             idx += 1
             break
         consumed = _consume_stage1_config_override(tokens, idx, st)
         if consumed is not None:
             idx += consumed
-        elif tok in _BOOL_GLOBAL_FLAGS:
+        elif tok in GIT_BOOL_GLOBAL_FLAGS:
             idx += 1
         elif tok == "-C":
             if idx + 1 >= len(tokens):
@@ -305,11 +283,12 @@ def _scan_stage1_globals(tokens: Sequence[str], st: _Stage1State) -> int:
                 st.unsafe_reasons.append("Missing path after '--shallow-file'.")
                 return idx + 1
             idx += 2
-        elif "=" in tok and tok.split("=", 1)[0] in _VALUE_GLOBAL_FLAGS:
+        elif ("=" in tok and
+              tok.split("=", 1)[0] in GIT_LONG_EQ_VALUE_GLOBAL_FLAGS):
             name, val = tok.split("=", 1)
             st.apply_global_val(name, val)
             idx += 1
-        elif tok in _VALUE_GLOBAL_FLAGS:
+        elif tok in GIT_LONG_EQ_VALUE_GLOBAL_FLAGS:
             if idx + 1 >= len(tokens):
                 st.unsafe_reasons.append(f"Missing value after {tok!r}.")
                 return idx + 1
@@ -365,15 +344,18 @@ def parse_git_argv(
         st.record_env_entry(env_key, env_val)
 
     dashed = _extract_dashed_subcommand(argv0)
+    sub_args_idx: int | None = None
     if dashed is not None:
-        subcmd, sub_args = dashed, tokens
+        subcmd, sub_args, sub_args_idx = dashed, tokens, 0
     else:
         idx = _scan_stage1_globals(tokens, st)
         if st.early_query or idx >= len(tokens):
             subcmd, sub_args = "", []
             st.early_query = not st.unsafe_reasons
         else:
-            subcmd, sub_args = tokens[idx], tokens[idx + 1:]
+            subcmd = tokens[idx]
+            sub_args = tokens[idx + 1:]
+            sub_args_idx = idx + 1
 
     # `git.c` applies all `-C` directory changes before evaluating `--git-dir`
     # or `GIT_DIR`, so relative paths resolve against the final `effective_cwd`.
@@ -426,7 +408,9 @@ def parse_git_argv(
         effective_cwd=st.effective_cwd,
         config_entries=tuple(st.config_entries),
         unsafe_config_reasons=all_unsafe,
-        prohibited_push_reasons=tuple(s2.prohibited_reasons))
+        prohibited_push_reasons=tuple(s2.prohibited_reasons),
+        subcommand_args_index=sub_args_idx,
+    )
 
 
 __all__ = [
@@ -435,7 +419,18 @@ __all__ = [
     "ALLOWED_RESTRICTED_NOTIFY_VALUES",
     "ALLOWED_RESTRICTED_PARAM_PUSH_KEYS",
     "BUILTIN_REPO_SUBCOMMANDS",
+    "COMMIT_ALL_LONG_FLAGS",
+    "COMMIT_HELP_LONG_FLAGS",
+    "COMMIT_OPTIONAL_VALUE_LONG_FLAGS",
+    "COMMIT_SHORT_BOOL_CHARS",
+    "COMMIT_SHORT_OPTIONAL_CHARS",
+    "COMMIT_SHORT_VALUE_CHARS",
+    "COMMIT_VALUE_LONG_FLAGS",
+    "CONFIG_QUERY_LONG_FLAGS",
+    "CONFIG_VALUE_LONG_FLAGS",
     "DEFAULT_PUSH_OPTION_POLICY",
+    "GIT_EARLY_EXIT_QUERY_FLAGS",
+    "GIT_GLOBAL_VALUE_FLAGS",
     "GitEnvConfigResult",
     "HasPushOptions",
     "MAX_GIT_CONFIG_COUNT",
@@ -447,6 +442,8 @@ __all__ = [
     "PushOptionPolicy",
     "READ_ONLY_GIT_SUBCOMMANDS",
     "READ_ONLY_REPO_SUBCOMMANDS",
+    "REPO_EARLY_EXIT_GLOBALS",
+    "REPO_VALUE_GLOBALS",
     "SAFE_CORE_PAGER_VALUES",
     "SAFE_GIT_CONFIG_KEYS",
     "SAFE_GIT_CONFIG_PREFIXES",
@@ -462,6 +459,7 @@ __all__ = [
     "parse_git_config_env",
     "parse_push_refspec",
     "parse_repo_argv",
+    "resolve_long_flag_prefix",
     "resolve_pure_path",
     "validate_push_options_for_actor",
 ]

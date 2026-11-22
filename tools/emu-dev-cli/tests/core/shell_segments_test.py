@@ -39,11 +39,14 @@ from core.shell_segments import (
     MAX_SUBSTITUTION_DEPTH,
     ScannedShellSegment,
     SegmentOrigin,
+    ShellSegmentScan,
     find_command_segment,
     is_git_env_var,
+    is_stdin_fd,
     is_tracked_env_var,
     iter_command_segments,
     iter_normalized_shell_segments,
+    scan_normalized_shell_segments,
 )
 
 _UTF8_DIR = "测试_🚀_é"
@@ -1513,6 +1516,46 @@ class QaReviewRegressionTest(unittest.TestCase):
             cwd="/ws",
         )
         self.assertTrue(sub_or_cwd[-1].cwd_is_tainted)
+
+    def test_is_stdin_fd_and_scan_normalized_shell_segments(self) -> None:
+        self.assertTrue(is_stdin_fd(None, False))
+        self.assertFalse(is_stdin_fd("", False))
+        self.assertTrue(is_stdin_fd("0", False))
+        self.assertTrue(is_stdin_fd("000", False))
+        # Exceeds CPython's default 4300-digit `int()` conversion cap.
+        self.assertTrue(is_stdin_fd("0" * 5000, False))
+        self.assertFalse(is_stdin_fd("0" * 5000 + "1", False))
+        self.assertFalse(is_stdin_fd("٠", False))
+        self.assertFalse(is_stdin_fd("0", True))
+        self.assertFalse(is_stdin_fd("1", False))
+
+        empty_scan = scan_normalized_shell_segments("", initial_cwd="/ws")
+        self.assertIsInstance(empty_scan, ShellSegmentScan)
+        self.assertEqual(empty_scan.segments, ())
+        self.assertIsNone(empty_scan.lex_result)
+        self.assertIsNone(empty_scan.scope_map)
+        self.assertEqual(empty_scan.nested_compound_redirects, ())
+        self.assertFalse(empty_scan.nested_has_lex_errors)
+
+        for cmd in (
+                "bash -c -e 'if true; then echo x; fi > out.txt'",
+                "{ bash; } <<'EOF'\nif true; then echo x; fi > out.txt\nEOF",
+                "bash -c 'echo $(if true; then echo x; fi > out.txt)'",
+                "echo $(if true; then echo x; fi > out.txt)",
+        ):
+            with self.subTest(cmd=cmd):
+                sc = scan_normalized_shell_segments(cmd, initial_cwd="/ws")
+                self.assertIsNotNone(sc.lex_result)
+                self.assertIsNotNone(sc.scope_map)
+                self.assertTrue(sc.nested_compound_redirects)
+                self.assertEqual(
+                    sc.nested_compound_redirects[0].operator,
+                    ">",
+                )
+
+        bad_nested = scan_normalized_shell_segments(
+            'bash -c "echo \'unterminated"', initial_cwd="/ws")
+        self.assertTrue(bad_nested.nested_has_lex_errors)
 
 
 if __name__ == "__main__":

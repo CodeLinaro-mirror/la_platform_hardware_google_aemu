@@ -167,7 +167,10 @@ _INTERP_RULES: Final[Mapping[str, _InterpOptionRule]] = MappingProxyType({
 
 def is_stdin_fd(fd: str | None, fd_is_var: bool) -> bool:
     """Returns True when a redirection targets fd 0 (default stdin)."""
-    return (not fd_is_var) and (fd is None or fd == "0")
+    # Avoid `int(fd)` so unbounded zero strings cannot trigger CPython's
+    # `int_max_str_digits` (4300-digit) ValueError conversion limit.
+    return (not fd_is_var) and (fd is None or (bool(fd) and fd.isascii() and
+                                               set(fd) <= {"0"}))
 
 
 def select_last_stdin_redirect(

@@ -25,6 +25,7 @@ from typing import Final
 
 from core.shell_lexer import (
     ShellCommandSpan,
+    ShellLexResult,
     ShellRedirect,
     lex_shell_command,
 )
@@ -113,6 +114,10 @@ class SegmentWalker:
         self.max_depth = max_depth
         self.allow_crlf = allow_crlf
         self._next_index = 0
+        self.top_lex_result: ShellLexResult | None = None
+        self.top_scope_map: LexScopeMap | None = None
+        self.nested_compound_redirects: list[ShellRedirect] = []
+        self.nested_has_lex_errors: bool = False
 
     def _alloc_index(self) -> int:
         idx = self._next_index
@@ -278,6 +283,15 @@ class SegmentWalker:
             strict_posix=strict_posix,
         )
         scope = build_lex_scope_map(lex_res)
+        if depth == 0 and self.top_lex_result is None:
+            self.top_lex_result = lex_res
+            self.top_scope_map = scope
+        elif depth > 0:
+            if lex_res.compound_redirects:
+                self.nested_compound_redirects.extend(
+                    lex_res.compound_redirects)
+            if lex_res.has_errors:
+                self.nested_has_lex_errors = True
         lex_over = lex_res.exceeded_nesting_depth
         lex_errs = lex_res.has_errors
         stack: list[tuple[str, ShellFrameState, str | None,

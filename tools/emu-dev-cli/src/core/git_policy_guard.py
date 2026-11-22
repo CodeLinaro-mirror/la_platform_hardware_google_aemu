@@ -29,20 +29,19 @@ from core.actor_policy import (
 )
 from core.errors import AuthError, ExecutionError
 from core.git_argv import (
+    COMMIT_ALL_LONG_FLAGS,
+    COMMIT_SHORT_OPTIONAL_CHARS,
+    COMMIT_SHORT_VALUE_CHARS,
+    COMMIT_VALUE_LONG_FLAGS,
+    CONFIG_QUERY_LONG_FLAGS,
+    CONFIG_VALUE_LONG_FLAGS,
     DEFAULT_PUSH_OPTION_POLICY,
     ParsedGitInvocation,
     PushOptionPolicy,
     parse_git_argv,
+    resolve_long_flag_prefix,
 )
 from core.git_argv_config import consume_short_opt_value
-from core.git_argv_subcmds import (
-    _COMMIT_ALL_LONG_FLAGS,
-    _COMMIT_SHORT_VALUE_CHARS,
-    _COMMIT_VALUE_LONG_FLAGS,
-    _CONFIG_QUERY_LONG_FLAGS,
-    _CONFIG_VALUE_LONG_FLAGS,
-    _resolve_long_prefix,
-)
 from core.git_guard_shared import (
     EMAIL_ENV_KEYS as EMAIL_ENV_KEYS,
     collect_env_role_email_hits as collect_env_role_email_hits,
@@ -53,51 +52,29 @@ from core.git_guard_shared import (
     raise_if_role_agent_email_blocked as raise_if_role_agent_email_blocked,
 )
 
-_CONFIG_NON_WRITE_FLAGS: Final[frozenset[str]] = _CONFIG_QUERY_LONG_FLAGS | frozenset(
-    {"--unset", "--unset-all", "--rename-section", "--remove-section",
-     "--edit", "-e", "-l"})
+_CONFIG_NON_WRITE_FLAGS: Final[
+    frozenset[str]] = CONFIG_QUERY_LONG_FLAGS | frozenset({
+        "--unset", "--unset-all", "--rename-section", "--remove-section",
+        "--edit", "-e", "-l"
+    })
 _CONFIG_NON_WRITE_SUBCMDS: Final[frozenset[str]] = frozenset(
     {"edit", "get", "list", "remove-section", "rename-section", "unset"})
 _CONFIG_EXTRA_VALUE_LONG_FLAGS: Final[frozenset[str]] = (
-    _CONFIG_VALUE_LONG_FLAGS | frozenset({"--comment", "--value"}))
-_GLOBAL_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset(
-    {"--attr-source", "--config-env", "--git-dir", "--namespace",
-     "--super-prefix", "--work-tree"})
-_GLOBAL_VALUE_SHORT_FLAGS: Final[frozenset[str]] = frozenset({"-C", "-c"})
+    CONFIG_VALUE_LONG_FLAGS | frozenset({"--comment", "--value"}))
 
 
-def _post_subcommand_args(args: Sequence[str], subcmd: str) -> list[str]:
-    """Returns tokens strictly after the git subcommand name."""
-    tokens = [str(a) for a in args]
-    idx = 0
-    target = subcmd.lower()
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
-            return []
-        if tok.startswith("--"):
-            head = tok.split("=", 1)[0]
-            if head in _GLOBAL_VALUE_LONG_FLAGS and "=" not in tok:
-                idx += 2
-                continue
-            idx += 1
-            continue
-        if tok.startswith("-") and tok != "-":
-            if tok in _GLOBAL_VALUE_SHORT_FLAGS:
-                idx += 2
-                continue
-            idx += 1
-            continue
-        if tok.lower() == target:
-            return tokens[idx + 1:]
+def _subcommand_tokens(args: Sequence[str],
+                       parsed: ParsedGitInvocation) -> list[str]:
+    """Slices post-subcommand argv using the index resolved by `git_argv`."""
+    start = parsed.subcommand_args_index
+    if start is None or start < 0:
         return []
-    return []
+    return [str(a) for a in args[start:]]
 
 
-def _find_commit_author_values(args: Sequence[str]) -> list[str]:
+def _find_commit_author_values(tokens: Sequence[str]) -> list[str]:
     """Extracts `--author` values including abbreviated `parse-options` prefixes."""
     found: list[str] = []
-    tokens = _post_subcommand_args(args, "commit")
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
@@ -106,14 +83,14 @@ def _find_commit_author_values(args: Sequence[str]) -> list[str]:
         if tok.startswith("--"):
             head = tok.split("=", 1)[0]
             has_eq = "=" in tok
-            resolved = _resolve_long_prefix(head, _COMMIT_ALL_LONG_FLAGS)
+            resolved = resolve_long_flag_prefix(head, COMMIT_ALL_LONG_FLAGS)
             if resolved == "--author":
                 if has_eq:
                     found.append(tok.split("=", 1)[1])
                 elif idx + 1 < len(tokens):
                     found.append(tokens[idx + 1])
                     idx += 1
-            elif resolved in _COMMIT_VALUE_LONG_FLAGS and not has_eq:
+            elif resolved in COMMIT_VALUE_LONG_FLAGS and not has_eq:
                 if idx + 1 < len(tokens):
                     idx += 1
             idx += 1
@@ -121,8 +98,10 @@ def _find_commit_author_values(args: Sequence[str]) -> list[str]:
         if tok.startswith("-") and tok != "-":
             chars, step = tok[1:], 1
             for pos, ch in enumerate(chars):
-                if ch in _COMMIT_SHORT_VALUE_CHARS:
+                if ch in COMMIT_SHORT_VALUE_CHARS:
                     _, step = consume_short_opt_value(chars, pos, tokens, idx)
+                    break
+                if ch in COMMIT_SHORT_OPTIONAL_CHARS:
                     break
             idx += step
             continue
@@ -130,9 +109,8 @@ def _find_commit_author_values(args: Sequence[str]) -> list[str]:
     return found
 
 
-def _extract_config_write_kv(args: Sequence[str]) -> tuple[str, str] | None:
+def _extract_config_write_kv(tokens: Sequence[str]) -> tuple[str, str] | None:
     """Returns `(key, value)` for a mutating `git config` call, or `None`."""
-    tokens = _post_subcommand_args(args, "config")
     pos: list[str] = []
     after_dd = False
     idx = 0
@@ -190,14 +168,15 @@ def _collect_role_agent_email_overrides(
                     for src, val in hits)):
         hits.append(("user.email", parsed.user_email_override))
     subcmd = parsed.subcommand.lower()
+    sub_tokens = _subcommand_tokens(args, parsed)
     if subcmd == "config" and not parsed.is_help_or_query:
-        kv = _extract_config_write_kv(args)
+        kv = _extract_config_write_kv(sub_tokens)
         if kv is not None:
             canon = is_identity_email_key(kv[0])
             if canon is not None and is_role_agent_email_value(kv[1]):
                 hits.append((f"git config {canon}", kv[1]))
     elif subcmd == "commit" and not parsed.is_help_or_query:
-        for val in _find_commit_author_values(args):
+        for val in _find_commit_author_values(sub_tokens):
             if is_role_agent_email_value(val):
                 hits.append(("git commit --author", val))
     return hits

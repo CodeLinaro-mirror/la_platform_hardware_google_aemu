@@ -23,9 +23,22 @@ from clients import git_service
 from core import architecture_policies as ap
 from core import git as core_git
 from core import git_argv
+from core.actor_policy import ActorKind, ActorPolicy
+from core.errors import AuthError
 from core.git_argv import (
     BUILTIN_REPO_SUBCOMMANDS,
+    COMMIT_ALL_LONG_FLAGS,
+    COMMIT_HELP_LONG_FLAGS,
+    COMMIT_OPTIONAL_VALUE_LONG_FLAGS,
+    COMMIT_SHORT_BOOL_CHARS,
+    COMMIT_SHORT_OPTIONAL_CHARS,
+    COMMIT_SHORT_VALUE_CHARS,
+    COMMIT_VALUE_LONG_FLAGS,
+    CONFIG_QUERY_LONG_FLAGS,
+    CONFIG_VALUE_LONG_FLAGS,
     DEFAULT_PUSH_OPTION_POLICY,
+    GIT_EARLY_EXIT_QUERY_FLAGS,
+    GIT_GLOBAL_VALUE_FLAGS,
     HasPushOptions,
     MAX_GIT_CONFIG_COUNT,
     PROHIBITED_GIT_PLUMBING_SUBCOMMANDS,
@@ -36,6 +49,8 @@ from core.git_argv import (
     PushOptionPolicy,
     READ_ONLY_GIT_SUBCOMMANDS,
     READ_ONLY_REPO_SUBCOMMANDS,
+    REPO_EARLY_EXIT_GLOBALS,
+    REPO_VALUE_GLOBALS,
     SAFE_GIT_CONFIG_KEYS,
     SupportsRemoteMutationPolicy,
     UNSAFE_GIT_ENV_VARS,
@@ -46,14 +61,17 @@ from core.git_argv import (
     parse_git_config_env,
     parse_push_refspec,
     parse_repo_argv,
+    resolve_long_flag_prefix,
     resolve_pure_path,
     validate_push_options_for_actor,
 )
+from core.git_policy_guard import enforce_git_invocation_policy
 
 REPO_ROOT: Path = Path(__file__).absolute().parents[2]
 
 _EXPECTED_GIT_ARGV_MODULES: tuple[str, ...] = (
     "git_argv.py",
+    "git_argv_commit_tables.py",
     "git_argv_config.py",
     "git_argv_policy.py",
     "git_argv_push.py",
@@ -902,10 +920,119 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertTrue(pc.no_verify)
         self.assertEqual(pc.positional_args, ("file.py",))
 
-        pc_nodry = parse_git_argv(
+        # `--no-ver` is ambiguous in live Git (`--no-verbose` vs `--no-verify`).
+        pc_ambig = parse_git_argv(
             ["commit", "--dry-run", "--no-dry-run", "--no-ver", "-m", "ok"])
+        self.assertFalse(pc_ambig.no_verify)
+
+        pc_nodry = parse_git_argv(
+            ["commit", "--dry-run", "--no-dry-run", "--no-veri", "-m", "ok"])
         self.assertFalse(pc_nodry.is_dry_run)
         self.assertTrue(pc_nodry.no_verify)
+
+        # Canonical `git commit` long-option table checks (`git 2.56.1`).
+        self.assertEqual(len(COMMIT_ALL_LONG_FLAGS), 78)
+        self.assertNotIn("--detach", COMMIT_ALL_LONG_FLAGS)
+        self.assertNotIn("--no-detach", COMMIT_ALL_LONG_FLAGS)
+        self.assertIn("--inter-hunk-context", COMMIT_ALL_LONG_FLAGS)
+        self.assertIn("--unified", COMMIT_ALL_LONG_FLAGS)
+        self.assertNotIn("--no-inter-hunk-context", COMMIT_ALL_LONG_FLAGS)
+        self.assertNotIn("--no-unified", COMMIT_ALL_LONG_FLAGS)
+        self.assertEqual(COMMIT_HELP_LONG_FLAGS,
+                         frozenset({"--help", "--help-all"}))
+        self.assertEqual(COMMIT_OPTIONAL_VALUE_LONG_FLAGS,
+                         frozenset({"--gpg-sign", "--untracked-files"}))
+        self.assertIn("--trailer", COMMIT_VALUE_LONG_FLAGS)
+        self.assertIn("U", COMMIT_SHORT_VALUE_CHARS)
+        self.assertEqual(COMMIT_SHORT_OPTIONAL_CHARS, frozenset({"S", "u"}))
+        self.assertIn("h", COMMIT_SHORT_BOOL_CHARS)
+        # Short option buckets must be pairwise disjoint.
+        self.assertFalse(COMMIT_SHORT_BOOL_CHARS & COMMIT_SHORT_VALUE_CHARS)
+        self.assertFalse(COMMIT_SHORT_BOOL_CHARS & COMMIT_SHORT_OPTIONAL_CHARS)
+        self.assertFalse(COMMIT_SHORT_VALUE_CHARS & COMMIT_SHORT_OPTIONAL_CHARS)
+        self.assertIn("--version", GIT_EARLY_EXIT_QUERY_FLAGS)
+        self.assertIn("--help", GIT_EARLY_EXIT_QUERY_FLAGS)
+        # Verify long-option pairing invariants via public `core.git_argv` sets.
+        non_negatable = frozenset({"--inter-hunk-context", "--unified"})
+        self.assertTrue(non_negatable.issubset(COMMIT_VALUE_LONG_FLAGS))
+        for flag in non_negatable:
+            self.assertNotIn(f"--no-{flag[2:]}", COMMIT_ALL_LONG_FLAGS)
+        negated = {
+            f[len("--no-"):]
+            for f in COMMIT_ALL_LONG_FLAGS
+            if f.startswith("--no-")
+        }
+        positive = {
+            f[2:]
+            for f in COMMIT_ALL_LONG_FLAGS - non_negatable
+            if not f.startswith("--no-")
+        }
+        self.assertEqual(positive, negated)
+        self.assertEqual(len(positive), 38)
+        self.assertIn("--get", CONFIG_QUERY_LONG_FLAGS)
+        self.assertIn("--file", CONFIG_VALUE_LONG_FLAGS)
+        self.assertIn("--help", REPO_EARLY_EXIT_GLOBALS)
+        self.assertIn("--event-log", REPO_VALUE_GLOBALS)
+        self.assertTrue(COMMIT_VALUE_LONG_FLAGS.issubset(COMMIT_ALL_LONG_FLAGS))
+        self.assertTrue(
+            COMMIT_OPTIONAL_VALUE_LONG_FLAGS.issubset(COMMIT_ALL_LONG_FLAGS))
+        self.assertFalse(COMMIT_VALUE_LONG_FLAGS &
+                         COMMIT_OPTIONAL_VALUE_LONG_FLAGS)
+        self.assertFalse(COMMIT_HELP_LONG_FLAGS & COMMIT_ALL_LONG_FLAGS)
+        self.assertEqual(resolve_long_flag_prefix("--mes"), "--message")
+        self.assertEqual(resolve_long_flag_prefix("--no-veri"), "--no-verify")
+        self.assertIsNone(resolve_long_flag_prefix("--no-ver"))
+        self.assertIsNone(resolve_long_flag_prefix("--hel"))
+        for bad_help in ("--h", "--he", "--hel"):
+            with self.subTest(bad_help=bad_help):
+                p_bad = parse_git_argv(["commit", bad_help, "-m", "ok"])
+                self.assertFalse(p_bad.is_help_or_query)
+                self.assertTrue(p_bad.mutates_head_or_refs)
+        self.assertTrue(
+            parse_git_argv(["commit", "--help-all"]).is_help_or_query)
+        # Unrecognized short flags and boolean `=<val>` clear `is_help_or_query`.
+        for bad_opt_argv in (
+            ["commit", "-m", "wip", "-X", "-h"],
+            ["commit", "--amend=1", "-h"],
+            ["commit", "--dry-run=1", "-h"],
+        ):
+            with self.subTest(bad_opt_argv=bad_opt_argv):
+                p_err = parse_git_argv(bad_opt_argv)
+                self.assertFalse(p_err.is_help_or_query)
+                self.assertTrue(p_err.mutates_head_or_refs)
+        # `subcommand_args_index` identifies the slice start after subcommand.
+        self.assertEqual(
+            parse_git_argv(["-C", "/repo", "commit", "-m",
+                            "ok"]).subcommand_args_index, 3)
+        self.assertEqual(
+            parse_git_argv(["-m", "ok"],
+                           argv0="git-commit").subcommand_args_index, 0)
+        self.assertIsNone(parse_git_argv(["--version"]).subcommand_args_index)
+
+        # Optional attached short chars (`-S<keyid>`, `-u<mode>`) stop cluster scanning.
+        for opt_cluster in ("-Sh", "-Sn", "-uh", "-un"):
+            with self.subTest(cluster=opt_cluster):
+                p_opt = parse_git_argv(["commit", opt_cluster, "-m", "ok"])
+                self.assertFalse(p_opt.is_help_or_query)
+                self.assertFalse(p_opt.no_verify)
+
+        # Diff-context value flags consume their separated operand (`-h` is not help).
+        for ctx_flag in ("-U", "--unified", "--inter-hunk-context"):
+            with self.subTest(ctx_flag=ctx_flag):
+                p_ctx = parse_git_argv(["commit", ctx_flag, "-h"])
+                self.assertFalse(p_ctx.is_help_or_query)
+                self.assertTrue(p_ctx.mutates_head_or_refs)
+
+        # Global value flags include all separated pre-subcommand options, and
+        # the renamed long `=`-capable table stays disjoint from `-c`/`-C`.
+        from core.git_argv_commit_tables import GIT_LONG_EQ_VALUE_GLOBAL_FLAGS
+        self.assertTrue({
+            "--attr-source", "--namespace", "--shallow-file", "--super-prefix"
+        }.issubset(GIT_GLOBAL_VALUE_FLAGS))
+        self.assertEqual(
+            GIT_GLOBAL_VALUE_FLAGS - GIT_LONG_EQ_VALUE_GLOBAL_FLAGS,
+            frozenset({"-c", "-C", "--shallow-file"}),
+        )
 
         # Unambiguous abbreviated `--mes -h` consumes `-h` as operand (not help).
         pc_abbr = parse_git_argv(["commit", "--mes", "-h"])
@@ -1436,6 +1563,36 @@ class RepoArgvParserTest(unittest.TestCase):
         self.assertFalse(safe_log.has_unsafe_config_override)
         self.assertFalse(safe_log.mutates_head_or_refs)
 
+    def test_git_policy_guard_handles_extra_global_and_commit_short_opts(
+        self,) -> None:
+        human = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
+        bot_email = "groupagent-readability@google.com"
+        for prefix in (
+            ["--shallow-file", "/tmp/shallow"],
+            ["--namespace", "ns"],
+            ["--attr-source", "HEAD"],
+            ["-C", "/tmp/repo"],
+        ):
+            for opt_args in (
+                ["-Sm"],
+                ["-SF"],
+                ["-um"],
+                ["-U", "3"],
+            ):
+                with self.subTest(prefix=prefix, opt_args=opt_args):
+                    with self.assertRaises(AuthError):
+                        enforce_git_invocation_policy(
+                            [
+                                *prefix,
+                                "commit",
+                                *opt_args,
+                                f"--author={bot_email}",
+                                "-m",
+                                "hi",
+                            ],
+                            actor_policy=human,
+                            env={},
+                        )
 
 
 if __name__ == "__main__":

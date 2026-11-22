@@ -22,12 +22,20 @@ Replaces the retired `commands.harness.shell_segments` splitter with a single
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import PurePath
 import re
 from typing import Final
 
 from core.git_argv import resolve_pure_path
-from core.shell_lexer import default_posix, lex_shell_command
+from core.shell_lexer import (
+    ShellLexResult,
+    ShellRedirect,
+    default_posix,
+    lex_shell_command,
+)
+from core.shell_segments_interp import STDIN_PATH_ALIASES, is_stdin_fd
+from core.shell_segments_scope import LexScopeMap, build_lex_scope_map
 from core.shell_segments_state import ShellFrameState
 from core.shell_segments_subs import iter_sub_command_slices
 from core.shell_segments_types import (
@@ -46,19 +54,25 @@ from core.shell_wrappers import NormalizedCommandHead, WrapperStep
 __PURE_ZERO_IO__: Final[bool] = True
 
 __all__: Final[tuple[str, ...]] = (
+    "LexScopeMap",
     "MAX_SUBSTITUTION_DEPTH",
     "NormalizedCommandHead",
     "POSIX_SHELL_NAMES",
     "ScannedShellSegment",
     "SegmentOrigin",
+    "ShellSegmentScan",
+    "STDIN_PATH_ALIASES",
     "TRACKED_SECURITY_ENV_EXACT",
     "TRACKED_SECURITY_ENV_PREFIXES",
     "WrapperStep",
+    "build_lex_scope_map",
     "find_command_segment",
     "is_git_env_var",
+    "is_stdin_fd",
     "is_tracked_env_var",
     "iter_command_segments",
     "iter_normalized_shell_segments",
+    "scan_normalized_shell_segments",
 )
 
 
@@ -152,7 +166,18 @@ def find_command_segment(
     return None
 
 
-def iter_normalized_shell_segments(
+@dataclass(frozen=True, slots=True)
+class ShellSegmentScan:
+    """Immutable result of a single `scan_normalized_shell_segments` pass."""
+
+    segments: tuple[ScannedShellSegment, ...]
+    lex_result: ShellLexResult | None
+    scope_map: LexScopeMap | None
+    nested_compound_redirects: tuple[ShellRedirect, ...] = ()
+    nested_has_lex_errors: bool = False
+
+
+def scan_normalized_shell_segments(
     command: str,
     initial_cwd: str | PurePath = ".",
     *,
@@ -162,13 +187,13 @@ def iter_normalized_shell_segments(
     max_depth: int = MAX_SUBSTITUTION_DEPTH,
     allow_crlf: bool | None = None,
     strict_posix: bool = False,
-) -> Iterator[ScannedShellSegment]:
-    """Yields deep-frozen, frame-scoped `ScannedShellSegment`s in post-order.
+) -> ShellSegmentScan:
+    """Walks `command` once, returning a frozen `ShellSegmentScan`.
 
-  Raises:
-    TypeError: If `command` is not `str` or `max_depth` is not a non-bool `int`.
-    ValueError: If `max_depth < 0`.
-  """
+    Bundles `segments`, the top-level `lex_result` and paired `scope_map`, plus
+    any nested `depth > 0` compound redirects and lex-error flags so callers
+    never double-lex or mismatch `scope_map` identity keys.
+    """
     if not isinstance(command, str):
         raise TypeError(
             f"command must be a str, got {type(command).__name__!r}")
@@ -202,4 +227,40 @@ def iter_normalized_shell_segments(
         SegmentOrigin.TOP_LEVEL,
         bool(strict_posix),
     )
-    yield from segs
+    return ShellSegmentScan(
+        segments=tuple(segs),
+        lex_result=walker.top_lex_result,
+        scope_map=walker.top_scope_map,
+        nested_compound_redirects=tuple(walker.nested_compound_redirects),
+        nested_has_lex_errors=walker.nested_has_lex_errors,
+    )
+
+
+def iter_normalized_shell_segments(
+    command: str,
+    initial_cwd: str | PurePath = ".",
+    *,
+    initial_env: Mapping[str, str] | None = None,
+    initial_home: str | None = None,
+    posix: bool | None = None,
+    max_depth: int = MAX_SUBSTITUTION_DEPTH,
+    allow_crlf: bool | None = None,
+    strict_posix: bool = False,
+) -> Iterator[ScannedShellSegment]:
+    """Yields deep-frozen, frame-scoped `ScannedShellSegment`s in post-order.
+
+  Raises:
+    TypeError: If `command` is not `str` or `max_depth` is not a non-bool `int`.
+    ValueError: If `max_depth < 0`.
+  """
+    scan = scan_normalized_shell_segments(
+        command,
+        initial_cwd=initial_cwd,
+        initial_env=initial_env,
+        initial_home=initial_home,
+        posix=posix,
+        max_depth=max_depth,
+        allow_crlf=allow_crlf,
+        strict_posix=strict_posix,
+    )
+    yield from scan.segments

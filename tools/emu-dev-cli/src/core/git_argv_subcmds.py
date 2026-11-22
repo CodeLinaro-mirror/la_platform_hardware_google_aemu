@@ -22,6 +22,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final
 
+from core.git_argv_commit_tables import (
+    COMMIT_ALL_LONG_FLAGS,
+    COMMIT_HELP_LONG_FLAGS,
+    COMMIT_OPTIONAL_VALUE_LONG_FLAGS,
+    COMMIT_SHORT_BOOL_CHARS,
+    COMMIT_SHORT_OPTIONAL_CHARS,
+    COMMIT_SHORT_VALUE_CHARS,
+    COMMIT_VALUE_LONG_FLAGS,
+    resolve_long_flag_prefix,
+)
 from core.git_argv_config import (
     collect_positional_only,
     consume_short_opt_value,
@@ -31,56 +41,7 @@ from core.git_argv_policy import Stage2Result
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-_COMMIT_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset({
-    "--author",
-    "--cleanup",
-    "--date",
-    "--file",
-    "--fixup",
-    "--message",
-    "--pathspec-from-file",
-    "--reedit-message",
-    "--reuse-message",
-    "--squash",
-    "--template",
-    "--trailer",
-})
-_COMMIT_BOOL_LONG_FLAGS: Final[frozenset[str]] = frozenset({
-    "--all",
-    "--allow-empty",
-    "--allow-empty-message",
-    "--amend",
-    "--branch",
-    "--detach",
-    "--dry-run",
-    "--edit",
-    "--help",
-    "--include",
-    "--long",
-    "--no-dry-run",
-    "--no-edit",
-    "--no-gpg-sign",
-    "--no-post-rewrite",
-    "--no-signoff",
-    "--no-status",
-    "--no-verify",
-    "--null",
-    "--only",
-    "--porcelain",
-    "--quiet",
-    "--reset-author",
-    "--short",
-    "--signoff",
-    "--status",
-    "--verbose",
-    "--verify",
-})
-_COMMIT_ALL_LONG_FLAGS: Final[frozenset[str]] = (_COMMIT_VALUE_LONG_FLAGS |
-                                                 _COMMIT_BOOL_LONG_FLAGS)
-_COMMIT_SHORT_VALUE_CHARS: Final[frozenset[str]] = frozenset(
-    {"C", "F", "c", "m", "t"})
-
-_CONFIG_QUERY_LONG_FLAGS: Final[frozenset[str]] = frozenset({
+CONFIG_QUERY_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--get",
     "--get-all",
     "--get-regexp",
@@ -106,7 +67,7 @@ _CONFIG_SAFE_BOOL_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--system",
     "--worktree",
 })
-_CONFIG_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset({
+CONFIG_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--blob",
     "--default",
     "--file",
@@ -177,21 +138,41 @@ _RESTORE_VALUE_LONG: Final[frozenset[str]] = frozenset({
 })
 
 
-def _resolve_long_prefix(
-    flag: str,
-    candidates: frozenset[str],
-) -> str | None:
-    """Resolves exact match or unambiguous `--prefix` (`parse-options`)."""
-    if flag in candidates:
-        return flag
-    matches = [c for c in candidates if c.startswith(flag)]
-    return matches[0] if len(matches) == 1 else None
+def _consume_commit_long_flag(
+    tok: str,
+    args: Sequence[str],
+    idx: int,
+    res: Stage2Result,
+) -> tuple[int, bool]:
+    """Updates `res` for one `--...` `git commit` flag; returns `(step, invalid)`."""
+    head, has_eq = tok.split("=", 1)[0], "=" in tok
+    if head in COMMIT_HELP_LONG_FLAGS and not has_eq:
+        res.is_help_or_query = True
+        return (1, False)
+    resolved = resolve_long_flag_prefix(head, COMMIT_ALL_LONG_FLAGS)
+    if resolved is None:
+        return (1, True)
+    if resolved in COMMIT_VALUE_LONG_FLAGS:
+        step = 2 if not has_eq and idx + 1 < len(args) else 1
+        return (step, False)
+    if has_eq:
+        # Optional-value options accept `=<value>`; bool options reject it.
+        return (1, resolved not in COMMIT_OPTIONAL_VALUE_LONG_FLAGS)
+    if resolved == "--dry-run":
+        res.is_dry_run = True
+    elif resolved == "--no-dry-run":
+        res.is_dry_run = False
+    elif resolved == "--no-verify":
+        res.no_verify = True
+    elif resolved == "--verify":
+        res.no_verify = False
+    return (1, False)
 
 
 def parse_commit_subcmd(args: Sequence[str]) -> Stage2Result:
     """Parses `git commit` argv without `STOP_AT_NON_OPTION`."""
     res = Stage2Result(mutates_head_or_refs=True)
-    saw_unknown_long = False
+    saw_invalid_opt = False
     idx = 0
     after_dd = False
     while idx < len(args):
@@ -199,41 +180,32 @@ def parse_commit_subcmd(args: Sequence[str]) -> Stage2Result:
         if after_dd or not tok.startswith("-") or tok == "-":
             res.positional.append(tok)
             idx += 1
-        elif tok == "--":
+            continue
+        if tok == "--":
             after_dd = True
             idx += 1
-        elif tok.startswith("--"):
-            head = tok.split("=", 1)[0]
-            has_eq = "=" in tok
-            resolved = _resolve_long_prefix(head, _COMMIT_ALL_LONG_FLAGS)
-            if resolved == "--help" and not has_eq:
-                res.is_help_or_query = True
-            elif resolved == "--dry-run" and not has_eq:
-                res.is_dry_run = True
-            elif resolved == "--no-dry-run" and not has_eq:
-                res.is_dry_run = False
-            elif resolved == "--no-verify" and not has_eq:
-                res.no_verify = True
-            elif resolved == "--verify" and not has_eq:
-                res.no_verify = False
-            elif resolved in _COMMIT_VALUE_LONG_FLAGS:
-                if not has_eq and idx + 1 < len(args):
-                    idx += 1
-            elif resolved is None:
-                saw_unknown_long = True
-            idx += 1
-        else:
-            chars, step = tok[1:], 1
-            for pos, ch in enumerate(chars):
-                if ch in _COMMIT_SHORT_VALUE_CHARS:
-                    _, step = consume_short_opt_value(chars, pos, args, idx)
-                    break
-                if ch == "n":
-                    res.no_verify = True
-                elif ch == "h":
-                    res.is_help_or_query = True
+            continue
+        if tok.startswith("--"):
+            step, invalid = _consume_commit_long_flag(tok, args, idx, res)
+            saw_invalid_opt = saw_invalid_opt or invalid
             idx += step
-    if saw_unknown_long:
+            continue
+        chars, step = tok[1:], 1
+        for pos, ch in enumerate(chars):
+            if ch in COMMIT_SHORT_VALUE_CHARS:
+                _, step = consume_short_opt_value(chars, pos, args, idx)
+                break
+            if ch in COMMIT_SHORT_OPTIONAL_CHARS:
+                break
+            if ch == "n":
+                res.no_verify = True
+            elif ch == "h":
+                res.is_help_or_query = True
+            elif ch not in COMMIT_SHORT_BOOL_CHARS:
+                # Unrecognized short flags abort `git commit` before help.
+                saw_invalid_opt = True
+        idx += step
+    if saw_invalid_opt:
         res.is_help_or_query = False
     res.mutates_head_or_refs = not res.is_help_or_query
     return res
@@ -336,15 +308,14 @@ def parse_config_subcmd(args: Sequence[str]) -> Stage2Result:
             if tok == "--help":
                 saw_help = True
                 idx += 1
-            elif tok in _CONFIG_QUERY_LONG_FLAGS:
+            elif tok in CONFIG_QUERY_LONG_FLAGS:
                 has_query = True
                 idx += 1
             elif tok in _CONFIG_SAFE_BOOL_LONG_FLAGS:
                 idx += 1
-            elif "=" in tok and tok.split("=",
-                                          1)[0] in _CONFIG_VALUE_LONG_FLAGS:
+            elif "=" in tok and tok.split("=", 1)[0] in CONFIG_VALUE_LONG_FLAGS:
                 idx += 1
-            elif tok in _CONFIG_VALUE_LONG_FLAGS and idx + 1 < len(args):
+            elif tok in CONFIG_VALUE_LONG_FLAGS and idx + 1 < len(args):
                 idx += 2
             else:
                 return res
