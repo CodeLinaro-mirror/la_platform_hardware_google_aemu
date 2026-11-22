@@ -29,22 +29,26 @@ from core.architecture_ast import (
     analyze_python_source,
 )
 from core.architecture_eval import (
+    PolicyEvalOptions,
     eval_pure_policy_ast,
     extract_literal_ratchet_spec,
     extract_module_policy_markers,
     extract_package_all_exports,
+    single_target_assignment,
 )
 from core.architecture_types import (
     DEFAULT_MAX_FILE_LOC,
     FileAstReport,
     LayerImportPolicy,
     ModulePolicyMarkers,
+    PolicyAstNodeError,
     ResolvedImportEdge,
     _freeze_str_map,
     assert_exact_ratchet_tightness,
     find_ceiling_violations,
     find_exact_ratchet_mismatches,
     find_oversized_file_violations,
+    validate_and_build_layer_import_policy,
 )
 from core.architecture_validators import (
     _module_dotted_from_rel,
@@ -812,6 +816,273 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"p\.py:L1:__PURE_ZERO_IO__"):
             extract_module_policy_markers(
                 ast.parse("__PURE_ZERO_IO__ = foo()\n"), "p.py")
+
+
+class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
+    """Tests `PolicyEvalOptions`, `dict()` folding, freezing, and validator."""
+
+    def _expr(self, code: str) -> ast.AST:
+        return ast.parse(code, mode="eval").body
+
+    def test_validate_and_build_layer_import_policy_branches(self) -> None:
+        # Positional construction aligned with dataclass field order.
+        pol = validate_and_build_layer_import_policy(
+            ("demo", ("src/d/",), frozenset({"src/d/a.py"})),
+            {"derive_self_dotted_package": "d"},
+            lineno=7,
+        )
+        self.assertEqual(pol.policy_id, "demo")
+        self.assertEqual(pol.path_prefixes, ("src/d/",))
+        self.assertEqual(pol.exact_paths, frozenset({"src/d/a.py"}))
+        self.assertEqual(pol.derive_self_dotted_package, "d")
+
+        bad_cases: list[tuple[tuple[object, ...], dict[str, object], str]] = [
+            (tuple(range(16)), {}, r"<= 15 positional args, got 16"),
+            ((), {"unknown_kw": 1}, r"invalid LayerImportPolicy keyword"),
+            (("p",), {"policy_id": "q"}, r"multiple values for 'policy_id'"),
+            ((), {}, r"missing required 'policy_id'"),
+            ((), {"policy_id": 123}, r"policy_id must be str, got int"),
+            ((), {"policy_id": "p", "derive_self_dotted_package": None},
+             r"derive_self_dotted_package must be str, got NoneType"),
+            ((), {"policy_id": "p", "path_prefixes": "src/"},
+             r"expects sequence/set of str, got str"),
+            ((), {"policy_id": "p", "path_prefixes": (1,)},
+             r"items must be str, got int"),
+            ((), {"policy_id": "p", "scoped_optional_top_level": ["a"]},
+             r"must be mapping, got list"),
+            ((), {"policy_id": "p", "scoped_dotted_allowlists": {42: ("a",)}},
+             r"key must be str, got int"),
+            ((), {"policy_id": "p", "scoped_dotted_allowlists": {"a": "x"}},
+             r"expects sequence/set of str, got str"),
+            ((), {"policy_id": "p", "scoped_dotted_allowlists": {"a": (1,)}},
+             r"items must be str, got int"),
+            ((), {"policy_id": "p", "allow_stdlib": "yes"},
+             r"allow_stdlib must be bool, got str"),
+            ((), {"policy_id": "p", "allow_empty_until_present": 1},
+             r"allow_empty_until_present must be bool, got int"),
+            ((), {"policy_id": "p", "min_matched_files": True},
+             r"min_matched_files must be int, got bool"),
+            ((), {"policy_id": "p", "min_matched_files": "5"},
+             r"min_matched_files must be int, got str"),
+        ]
+        for args, kwargs, pattern in bad_cases:
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(PolicyAstNodeError, pattern) as ctx:
+                    validate_and_build_layer_import_policy(
+                        args, kwargs, lineno=11)
+                self.assertEqual(ctx.exception.lineno, 11)
+
+    def test_dict_and_mutable_container_folding_and_errors(self) -> None:
+        mut_opts = PolicyEvalOptions(allow_mutable_ctors=True)
+        self.assertEqual(
+            eval_pure_policy_ast(self._expr("dict()"), options=mut_opts), {})
+        self.assertEqual(
+            eval_pure_policy_ast(
+                self._expr("dict([('k', 1), ['m', '测试_🚀']])"),
+                options=mut_opts,
+            ),
+            {"k": 1, "m": "测试_🚀"},
+        )
+        self.assertEqual(
+            eval_pure_policy_ast(
+                self._expr("dict({'a': 1}, b=2)"), options=mut_opts),
+            {"a": 1, "b": 2},
+        )
+        self.assertEqual(
+            eval_pure_policy_ast(self._expr("list()"), options=mut_opts), [])
+        self.assertEqual(
+            eval_pure_policy_ast(
+                self._expr("list((1, 2))"), options=mut_opts),
+            [1, 2],
+        )
+        self.assertEqual(
+            eval_pure_policy_ast(self._expr("set()"), options=mut_opts), set())
+        self.assertEqual(
+            eval_pure_policy_ast(
+                self._expr("set([1, 2])"), options=mut_opts),
+            {1, 2},
+        )
+
+        # Error messages include observed counts and offending entry type/length.
+        with self.assertRaisesRegex(PolicyAstNodeError,
+                                    r"at most 1 positional arg, got 2"):
+            eval_pure_policy_ast(
+                self._expr("dict({'a': 1}, {'b': 2})"), options=mut_opts)
+        with self.assertRaisesRegex(PolicyAstNodeError, r"got int"):
+            eval_pure_policy_ast(
+                self._expr("dict(123)"), options=mut_opts)
+        with self.assertRaisesRegex(PolicyAstNodeError, r"got str"):
+            eval_pure_policy_ast(
+                self._expr("dict(['xy'])"), options=mut_opts)
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"got tuple of length 1"):
+            eval_pure_policy_ast(
+                self._expr("dict([('only_one',)])"), options=mut_opts)
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"got list of length 3"):
+            eval_pure_policy_ast(
+                self._expr("dict([[1, 2, 3]])"), options=mut_opts)
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"got 0 positional, 0 keyword"):
+            eval_pure_policy_ast(self._expr("MappingProxyType()"))
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"got 1 positional, 1 keyword"):
+            eval_pure_policy_ast(
+                self._expr("MappingProxyType({'a': 1}, k=2)"))
+        with self.assertRaisesRegex(PolicyAstNodeError, r"unhashable key"):
+            eval_pure_policy_ast(
+                self._expr("dict([([1], 'v')])"), options=mut_opts)
+
+        # Duplicate key rejection covers dict literal, dict() pairs, and kwargs.
+        dup_opts = PolicyEvalOptions(
+            allow_mutable_ctors=True, reject_duplicate_keys=True)
+        for expr in (
+            "{'a': 1, 'a': 2}",
+            "dict([('a', 1), ('a', 2)])",
+            "dict({'a': 1}, a=2)",
+        ):
+            with self.subTest(expr=expr):
+                with self.assertRaisesRegex(PolicyAstNodeError, r"duplicate"):
+                    eval_pure_policy_ast(self._expr(expr), options=dup_opts)
+
+    def test_freeze_containers_preserves_native_hashability_checks(self) -> None:
+        frozen_opts = PolicyEvalOptions(
+            freeze_containers=True,
+            allow_mutable_ctors=True,
+            reject_duplicate_keys=True,
+        )
+        # Valid nested containers deep-freeze at exit.
+        val = eval_pure_policy_ast(
+            self._expr("{'k': [1, {'n': {2, 3}}]}"), options=frozen_opts)
+        self.assertIsInstance(val, MappingProxyType)
+        self.assertEqual(val["k"][0], 1)
+        self.assertIsInstance(val["k"][1], MappingProxyType)
+        self.assertEqual(val["k"][1]["n"], frozenset({2, 3}))
+
+        # Valid mutable constructors freeze to immutable equivalents.
+        self.assertEqual(
+            eval_pure_policy_ast(self._expr("list([1, 2])"), options=frozen_opts),
+            (1, 2),
+        )
+        self.assertEqual(
+            eval_pure_policy_ast(self._expr("set([1, 2])"), options=frozen_opts),
+            frozenset({1, 2}),
+        )
+        mp = eval_pure_policy_ast(
+            self._expr("dict(a=[1, 2])"), options=frozen_opts)
+        self.assertIsInstance(mp, MappingProxyType)
+        self.assertEqual(mp["a"], (1, 2))
+
+        # Python-invalid unhashable keys/elements MUST raise PolicyAstNodeError.
+        invalid_exprs = (
+            "{[1, 2]}",
+            "{[1, 2]: 'v'}",
+            "{{1}: 'v'}",
+            "frozenset([[1, 2]])",
+            "set([[1, 2]])",
+            "dict([([1, 2], 'v')])",
+            "{(1, [2]): 'v'}",
+            "frozenset([(1, [2])])",
+            "{tuple([[1]]): 'v'}",
+        )
+        for expr in invalid_exprs:
+            with self.subTest(expr=expr):
+                with self.assertRaisesRegex(PolicyAstNodeError, r"unhashable"):
+                    eval_pure_policy_ast(self._expr(expr), options=frozen_opts)
+
+    def test_options_depth_shadowing_records_and_referenced_names(self) -> None:
+        # max_depth guard.
+        with self.assertRaisesRegex(PolicyAstNodeError, r"max depth 2"):
+            eval_pure_policy_ast(
+                self._expr("(((1,),),)"),
+                options=PolicyEvalOptions(max_depth=2),
+            )
+
+        # Bare vs qualified MappingProxyType shadowing stays distinct.
+        bare_shadow = PolicyEvalOptions(
+            shadowed_names=frozenset({"MappingProxyType"}))
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"shadowed constructor 'MappingProxyType'"):
+            eval_pure_policy_ast(
+                self._expr("MappingProxyType({'a': 1})"), options=bare_shadow)
+        qual_ok = eval_pure_policy_ast(
+            self._expr("types.MappingProxyType({'a': 1})"), options=bare_shadow)
+        self.assertEqual(qual_ok["a"], 1)
+
+        mod_shadow = PolicyEvalOptions(shadowed_names=frozenset({"types"}))
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"shadowed module 'types'"):
+            eval_pure_policy_ast(
+                self._expr("types.MappingProxyType({'a': 1})"),
+                options=mod_shadow)
+        bare_ok = eval_pure_policy_ast(
+            self._expr("MappingProxyType({'a': 1})"), options=mod_shadow)
+        self.assertEqual(bare_ok["a"], 1)
+
+        # allowed_records with record_factory=None MUST reject before evaluating args.
+        no_factory = PolicyEvalOptions(allowed_records=frozenset({"MyRec"}))
+        with self.assertRaisesRegex(
+                PolicyAstNodeError,
+                r"Unsupported policy call 'MyRec' at line 1 \(allowed:.*tuple\)") as ctx:
+            eval_pure_policy_ast(
+                self._expr("MyRec(unknown_name)"), options=no_factory)
+        self.assertNotIn("MyRec,", str(ctx.exception))
+
+        # Allowed list reflects effective mutable ctors + record names.
+        captured: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+
+        def _factory(name: str, args: tuple[object, ...],
+                     kwargs: MappingProxyType[str, object] | dict[str, object]):
+            captured.append((name, args, dict(kwargs)))
+            return (name, args, dict(kwargs))
+
+        rec_opts = PolicyEvalOptions(
+            freeze_containers=True,
+            allow_mutable_ctors=True,
+            allowed_records=frozenset({"MyRec"}),
+            record_factory=_factory,
+        )
+        built = eval_pure_policy_ast(
+            self._expr("MyRec([1, 2], k={'x': [3]})"), options=rec_opts)
+        self.assertEqual(built[0], "MyRec")
+        self.assertEqual(built[1], ((1, 2),))
+        self.assertIsInstance(built[2]["k"], MappingProxyType)
+        self.assertEqual(built[2]["k"]["x"], (3,))
+        with self.assertRaisesRegex(
+                PolicyAstNodeError, r"allowed:.*MyRec.*dict.*list.*set"):
+            eval_pure_policy_ast(self._expr("nope(1)"), options=rec_opts)
+
+        # referenced_names collects every env lookup.
+        refs: set[str] = set()
+        val = eval_pure_policy_ast(
+            self._expr("(A, {'b': B})"),
+            env={"A": 1, "B": 2, "UNUSED": 3},
+            referenced_names=refs,
+        )
+        self.assertEqual(val, (1, {"b": 2}))
+        self.assertEqual(refs, {"A", "B"})
+
+    def test_extract_literal_ratchet_spec_evicts_non_literal_helper(self) -> None:
+        src = (
+            "HELPER = frozenset({'old.py'})\n"
+            "HELPER = dynamic_call()\n"
+            "TARGET = HELPER\n"
+        )
+        with self.assertRaisesRegex(ValueError, r"Unknown policy symbol.*HELPER"):
+            extract_literal_ratchet_spec(
+                src, filename="evict.py", target_names=frozenset({"TARGET"}))
+
+        ann_stmt = ast.parse("X: int = 1\n").body[0]
+        name, val_node, ann_node = single_target_assignment(ann_stmt)
+        self.assertEqual(name, "X")
+        self.assertIsInstance(val_node, ast.Constant)
+        self.assertIsInstance(ann_node, ast.Name)
+        plain_stmt = ast.parse("Y = 2\n").body[0]
+        self.assertEqual(single_target_assignment(plain_stmt)[2], None)
+        self.assertEqual(
+            single_target_assignment(ast.parse("a, b = 1, 2\n").body[0]),
+            (None, None, None),
+        )
 
 
 if __name__ == "__main__":
