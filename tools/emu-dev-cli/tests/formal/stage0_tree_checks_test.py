@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import FrozenInstanceError
 from pathlib import Path, PurePosixPath
 import tempfile
@@ -27,152 +26,18 @@ from unittest import mock
 from commands.harness import review_gate_v2 as rg
 from core.architecture_validators import validate_pure_zero_io_module
 from lib.commit_file_provider import (
-    BlobTooLargeError,
-    CommitFileProvider,
     CommitFileProviderError,
-    EncodingErrorMode,
     GitBlobCommitFileProvider,
-    PathContainmentError,
-    PrePostFilePair,
-    TreeDiffEntry,
     WORKING_TREE_REF,
     WorkingTreeFileProvider,
-    glob_match_posix,
 )
-from lib.dependency_graph import TreeSnapshotView
 from lib.formal import (
     stage0_tree_checks as stc,
     stage0_tree_checks_candidates as stc_cand,
     stage0_tree_checks_io as stc_io,
 )
+from testlib.commit_provider_fakes import InMemoryCommitFileProvider as _StubCommitProvider
 from testlib.git_repo import TempGitRepo
-
-
-class _StubCommitProvider(CommitFileProvider):
-    """Minimal in-memory `CommitFileProvider` for boundary and error paths."""
-
-    def __init__(
-        self,
-        blobs: Mapping[str, str | None],
-        *,
-        empty_paths: frozenset[str] = frozenset(),
-        too_large_paths: frozenset[str] = frozenset(),
-        containment_paths: frozenset[str] = frozenset(),
-        error_codes: Mapping[str, str] | None = None,
-    ) -> None:
-        self._blobs = dict(blobs)
-        self._empty_paths = set(empty_paths)
-        self._too_large = set(too_large_paths)
-        self._containment = set(containment_paths)
-        self._error_codes = dict(error_codes or {})
-        self.glob_calls: list[str] = []
-
-    def file_exists(self, commit_sha: str, rel_path: str) -> bool:
-        del commit_sha
-        if rel_path in self._containment:
-            raise PathContainmentError(f"blocked: {rel_path}")
-        return rel_path in self._blobs or rel_path in self._empty_paths
-
-    def glob_nonempty_files(self, commit_sha: str,
-                            pattern: str) -> tuple[str, ...]:
-        del commit_sha
-        self.glob_calls.append(pattern)
-        out: list[str] = []
-        for path, text in self._blobs.items():
-            if path in self._empty_paths:
-                continue
-            if (text or path in self._too_large or path
-                    in self._error_codes) and glob_match_posix(path, pattern):
-                out.append(path)
-        return tuple(sorted(out))
-
-    def read_blob_text(
-        self,
-        commit_sha: str,
-        rel_path: str,
-        *,
-        max_bytes: int | None = None,
-        encoding_errors: EncodingErrorMode = "replace",
-    ) -> str | None:
-        del commit_sha, max_bytes, encoding_errors
-        if rel_path in self._containment:
-            raise PathContainmentError(f"blocked: {rel_path}")
-        if rel_path in self._error_codes:
-            raise CommitFileProviderError(
-                f"injected error for {rel_path}",
-                error_code=self._error_codes[rel_path],
-            )
-        if rel_path in self._too_large:
-            raise BlobTooLargeError(
-                f"too large: {rel_path}",
-                rel_path=rel_path,
-                size_bytes=999,
-                max_bytes=10,
-            )
-        if rel_path in self._empty_paths:
-            return ""
-        return self._blobs.get(rel_path)
-
-    def read_pre_image(
-        self,
-        commit_sha: str,
-        old_path: str,
-        *,
-        max_bytes: int | None = None,
-        encoding_errors: EncodingErrorMode = "replace",
-    ) -> str | None:
-        del commit_sha, old_path, max_bytes, encoding_errors
-        return None
-
-    def read_post_image(
-        self,
-        commit_sha: str,
-        new_path: str,
-        *,
-        max_bytes: int | None = None,
-        encoding_errors: EncodingErrorMode = "replace",
-    ) -> str | None:
-        return self.read_blob_text(commit_sha,
-                                   new_path,
-                                   max_bytes=max_bytes,
-                                   encoding_errors=encoding_errors)
-
-    def read_file_pair(
-        self,
-        commit_sha: str,
-        *,
-        old_path: str | None,
-        new_path: str | None,
-        max_bytes: int | None = None,
-        encoding_errors: EncodingErrorMode = "replace",
-    ) -> PrePostFilePair:
-        del commit_sha, max_bytes, encoding_errors
-        return PrePostFilePair(old_path, new_path, None, None, None, None)
-
-    def diff_trees(
-        self,
-        tree_a: str,
-        tree_b: str,
-        *,
-        detect_renames: bool = True,
-        detect_copies: bool = False,
-    ) -> tuple[TreeDiffEntry, ...]:
-        del tree_a, tree_b, detect_renames, detect_copies
-        return ()
-
-    def build_tree_snapshot_view(
-        self,
-        commit_sha: str,
-        *,
-        max_blob_bytes: int = 1024,
-    ) -> TreeSnapshotView:
-        del commit_sha, max_blob_bytes
-        all_paths = frozenset(self._blobs.keys()) | frozenset(self._empty_paths)
-        return TreeSnapshotView(
-            paths=all_paths,
-            blob_oids={p: "0" * 40 for p in all_paths},
-            read_text_fn=lambda p: self._blobs.get(p),
-        )
 
 
 def _make_blocking(
@@ -1661,6 +1526,432 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                 commit_sha="HEAD",
             )
         self.assertEqual(ctx_comp.exception.error_code, "COMMIT_NOT_FOUND")
+
+    def test_map_verifier_decisions_defaults_fail_closed_for_pre_existing(
+        self,
+    ) -> None:
+        c0 = stc_cand.IndexedBlockingCandidate(0, 0, _make_blocking(0))
+        payload = {
+            "decisions": [{
+                "candidate_index": 0,
+                "action": "downgrade_pre_existing",
+                "reason": "unverified",
+            }]
+        }
+        # Direct callers fail closed to `keep_blocking` by default.
+        self.assertEqual(
+            stc_cand.map_verifier_decisions_by_origin(payload, (c0,)),
+            {0: ("keep_blocking", "unverified")},
+        )
+        # Explicit pre_existing_verifier approves when returning True.
+        self.assertEqual(
+            stc_cand.map_verifier_decisions_by_origin(
+                payload,
+                (c0,),
+                pre_existing_verifier=lambda _f, _i: True,
+            ),
+            {0: ("downgrade_pre_existing", "unverified")},
+        )
+        # Explicit opt-out (`verify_pre_existing=False`) preserves raw action.
+        self.assertEqual(
+            stc_cand.map_verifier_decisions_by_origin(
+                payload,
+                (c0,),
+                verify_pre_existing=False,
+            ),
+            {0: ("downgrade_pre_existing", "unverified")},
+        )
+
+    def test_downgrade_pre_existing_duplicate_strictness_order(self) -> None:
+        c0 = stc_cand.IndexedBlockingCandidate(0, 0, _make_blocking(0))
+        drop_vs_pre = stc_cand.map_verifier_decisions_by_origin(
+            {
+                "decisions": [
+                    {"candidate_index": 0, "action": "drop", "reason": "fp"},
+                    {
+                        "candidate_index": 0,
+                        "action": "downgrade_pre_existing",
+                        "reason": "old",
+                    },
+                ]
+            },
+            (c0,),
+            pre_existing_verifier=lambda _f, _i: True,
+        )
+        self.assertEqual(drop_vs_pre, {0: ("downgrade_pre_existing", "old")})
+
+        pre_vs_warn = stc_cand.map_verifier_decisions_by_origin(
+            {
+                "decisions": [
+                    {
+                        "candidate_index": 0,
+                        "action": "downgrade_pre_existing",
+                        "reason": "old",
+                    },
+                    {
+                        "candidate_index": 0,
+                        "action": "downgrade_warning",
+                        "reason": "warn",
+                    },
+                ]
+            },
+            (c0,),
+            pre_existing_verifier=lambda _f, _i: True,
+        )
+        self.assertEqual(pre_vs_warn, {0: ("downgrade_warning", "warn")})
+
+    def test_apply_decisions_with_counts_returns_fresh_stage2_counts(
+        self,
+    ) -> None:
+        stage1 = [_make_blocking(0), _make_blocking(1), _make_blocking(2)]
+        verdict = {
+            "decisions": [
+                {
+                    "candidate_index": 0,
+                    "action": "downgrade_pre_existing",
+                    "reason": "unverified",
+                },
+                {
+                    "candidate_index": 0,
+                    "action": "downgrade_warning",
+                    "reason": "warn",
+                },
+                {
+                    "candidate_index": 1,
+                    "action": "downgrade_pre_existing",
+                    "reason": "verified",
+                },
+            ]
+        }
+        out, counts = stc_cand.apply_decisions_to_findings_with_counts(
+            [],
+            stage1,
+            verdict,
+            max_candidates=2,
+            pre_existing_verifier=lambda finding, _i: finding.get("line") == 2,
+        )
+        self.assertEqual(out[0]["severity"], "blocking")
+        self.assertEqual(out[1]["severity"], "warning")
+        self.assertTrue(out[1]["pre_existing"])
+        self.assertEqual(out[2]["severity"], "blocking")
+        self.assertEqual(
+            counts,
+            {
+                "stage2_kept_blocking": 2,
+                "stage2_downgraded_warning": 0,
+                "stage2_downgraded_pre_existing": 1,
+                "stage2_dropped": 0,
+            },
+        )
+        # Specialist output variant returns matching counts without mutating caller dicts.
+        outs, spec_counts = stc_cand.apply_decisions_to_specialist_outputs_with_counts(
+            [{"specialist": "concurrency-and-safety-auditor", "findings": stage1}],
+            verdict,
+            max_candidates=2,
+            pre_existing_verifier=lambda finding, _i: finding.get("line") == 2,
+        )
+        self.assertEqual(spec_counts, counts)
+        self.assertEqual(outs[0]["findings"][1]["severity"], "warning")
+        self.assertTrue(outs[0]["findings"][1]["pre_existing"])
+
+    def test_read_commit_pre_post_texts_handles_pre_and_post_errors(
+        self,
+    ) -> None:
+        pre_err_stub = _StubCommitProvider(
+            blobs={"a.cc": "post;\n"},
+            pre_error_codes={"a.cc": "SHALLOW_HISTORY_BOUNDARY"},
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(pre_err_stub, "HEAD", "a.cc", "a.cc"),
+            (False, None, None),
+        )
+        post_err_stub = _StubCommitProvider(
+            blobs={},
+            pre_blobs={"a.cc": "int old = 1;\n"},
+            error_codes={"a.cc": "CAT_FILE_TIMEOUT"},
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(post_err_stub, "HEAD", "a.cc", "a.cc"),
+            (False, None, None),
+        )
+        deleted_stub = _StubCommitProvider(
+            blobs={},
+            pre_blobs={"gone.cc": "void old() {}\n"},
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(deleted_stub, "HEAD", "gone.cc", "gone.cc"),
+            (True, "void old() {}\n", None),
+        )
+        happy_stub = _StubCommitProvider(
+            blobs={"new.cc": "int x = 2;\n"},
+            pre_blobs={"old.cc": "int x = 1;\n"},
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(happy_stub, "HEAD", "old.cc", "new.cc"),
+            (True, "int x = 1;\n", "int x = 2;\n"),
+        )
+        # Re-exported through the public `stage0_tree_checks` facade.
+        self.assertIs(stc.read_commit_pre_post_texts, stc_io.read_commit_pre_post_texts)
+        # Correlated mount-prefix lookup: deleting subproject file must NOT read
+        # an unrelated root file with the same suffix.
+        sub_del_stub = _StubCommitProvider(
+            blobs={"foo.cc": "root_file();\n"},
+            pre_blobs={
+                "hardware/generic/goldfish/foo.cc": "sub_old();\n",
+                "foo.cc": "root_file();\n",
+            },
+        )
+        self.assertEqual(
+            stc.read_commit_pre_post_texts(
+                sub_del_stub,
+                "HEAD",
+                "hardware/generic/goldfish/foo.cc",
+                "hardware/generic/goldfish/foo.cc",
+            ),
+            (True, "sub_old();\n", None),
+        )
+        # Conversely, unprefixed diff inside prefixed repo probes only prefixed post.
+        add_prefix_stub = _StubCommitProvider(
+            blobs={"foo.cc": "unrelated_root();\n"},
+            pre_blobs={"hardware/generic/goldfish/foo.cc": "sub_old();\n"},
+        )
+        self.assertEqual(
+            stc.read_commit_pre_post_texts(add_prefix_stub, "HEAD", "foo.cc", "foo.cc"),
+            (True, "sub_old();\n", None),
+        )
+        # Cross-mount rename and path-escape post_rel_path MUST fail closed
+        # (`(False, None, None)`), not look like a whole-file deletion.
+        strip_stub = _StubCommitProvider(
+            blobs={},
+            pre_blobs={"old.cc": "int x = 1;\n"},
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(
+                strip_stub,
+                "HEAD",
+                "hardware/generic/goldfish/old.cc",
+                "other/new.cc",
+            ),
+            (False, None, None),
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(
+                strip_stub, "HEAD", "old.cc", "../escape.cc"
+            ),
+            (False, None, None),
+        )
+
+    def test_apply_decisions_strips_spoofed_pre_existing_on_warning_and_blocking(
+        self,
+    ) -> None:
+        spoofed_warn = {
+            "specialist": "concurrency-and-safety-auditor",
+            "file": "a.cc",
+            "line": 3,
+            "category": "concurrency",
+            "severity": "warning",
+            "pre_existing": True,
+            "message": "stage1 spoofed warning",
+            "suggested_fix": "fix",
+        }
+        spoofed_nit = {
+            "specialist": "concurrency-and-safety-auditor",
+            "file": "a.cc",
+            "line": 4,
+            "category": "concurrency",
+            "severity": "nit",
+            "pre_existing": True,
+            "message": "stage1 spoofed nit",
+            "suggested_fix": "fix",
+        }
+        spoofed = [
+            {
+                "specialist": "concurrency-and-safety-auditor",
+                "file": "a.cc",
+                "line": 1,
+                "category": "concurrency",
+                "severity": "blocking",
+                "pre_existing": True,
+                "message": "downgraded style",
+                "suggested_fix": "fix",
+            },
+            {
+                "specialist": "concurrency-and-safety-auditor",
+                "file": "a.cc",
+                "line": 2,
+                "category": "concurrency",
+                "severity": "blocking",
+                "pre_existing": True,
+                "message": "kept blocking",
+                "suggested_fix": "fix",
+            },
+            spoofed_warn,
+            spoofed_nit,
+        ]
+        verdict = {
+            "decisions": [
+                {"candidate_index": 0, "action": "downgrade_warning", "reason": "style"},
+                {"candidate_index": 1, "action": "keep_blocking", "reason": "real"},
+            ]
+        }
+        resolved = stc_cand.apply_decisions_to_findings([], spoofed, verdict)
+        self.assertEqual(resolved[0]["severity"], "warning")
+        self.assertNotIn("pre_existing", resolved[0])
+        self.assertEqual(resolved[1]["severity"], "blocking")
+        self.assertNotIn("pre_existing", resolved[1])
+        self.assertEqual(resolved[2]["severity"], "warning")
+        self.assertNotIn("pre_existing", resolved[2])
+        self.assertIsNot(resolved[2], spoofed_warn)
+        self.assertEqual(resolved[3]["severity"], "nit")
+        self.assertNotIn("pre_existing", resolved[3])
+        self.assertIsNot(resolved[3], spoofed_nit)
+        # Original caller dicts must remain untouched (no in-place mutation).
+        self.assertTrue(spoofed_warn["pre_existing"])
+        self.assertTrue(spoofed_nit["pre_existing"])
+
+        outputs = [{
+            "specialist": "concurrency-and-safety-auditor",
+            "findings": spoofed,
+        }]
+        resolved_out = stc_cand.apply_decisions_to_specialist_outputs(
+            outputs, verdict)
+        out_findings = resolved_out[0]["findings"]
+        self.assertEqual(len(out_findings), 4)
+        for item in out_findings:
+            self.assertNotIn("pre_existing", item)
+        self.assertIsNot(out_findings[2], spoofed_warn)
+        self.assertIsNot(out_findings[3], spoofed_nit)
+        self.assertTrue(spoofed_warn["pre_existing"])
+
+    def test_bazel_syntax_error_emits_stable_code(self) -> None:
+        repo = self.base / "bazel_code"
+        repo.mkdir()
+        (repo / "BUILD.bazel").write_text('cc_library(name = "bad",\n', encoding="utf-8")
+        findings = stc.check_bazel_file_stage0(
+            "BUILD.bazel", [(1, '+cc_library(name = "bad",')], repo
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].get("code"), stc.BAZEL_SYNTAX_ERROR_CODE)
+
+    def test_read_commit_pre_post_texts_rejects_escapes_and_cross_mount(self) -> None:
+        prov = _StubCommitProvider(
+            blobs={
+                "hardware/generic/goldfish/old.cc": "int x = 1;\n",
+                ".git/config": "secret\n",
+            },
+            pre_blobs={
+                "hardware/generic/goldfish/old.cc": "int x = 0;\n",
+                "blank.cc": "   \n",
+                "real.cc": "int ok = 1;\n",
+            },
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(prov, "HEAD", "../escape.cc", "old.cc"),
+            (False, None, None),
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(prov, "HEAD", ".git/config", "old.cc"),
+            (False, None, None),
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(
+                prov, "HEAD", "old.cc", "hardware/google/aemu/new.cc"
+            ),
+            (False, None, None),
+        )
+        # `.git` and escaping post_rel_path must fail closed both when pre_text
+        # is populated AND when pre_text is missing or whitespace-only.
+        for pre_p in ("real.cc", "blank.cc", "missing.cc"):
+            for bad_post in (
+                ".git/config",
+                ".GIT/HEAD",
+                "sub/.git/config",
+                "hardware/generic/goldfish/.git/config",
+                "../escape.cc",
+            ):
+                self.assertEqual(
+                    stc_io.read_commit_pre_post_texts(prov, "HEAD", pre_p, bad_post),
+                    (False, None, None),
+                    msg=f"pre={pre_p!r} post={bad_post!r}",
+                )
+        self.assertIsNone(
+            stc_io._apply_mount_transform(".git/config", "direct", "")
+        )
+        self.assertIsNone(
+            stc_io._apply_mount_transform(
+                "hardware/generic/goldfish/.GIT/config",
+                "strip",
+                "hardware/generic/goldfish/",
+            )
+        )
+        # Ambiguous unprefixed pre_rel_path across both mount prefixes fails closed.
+        ambig = _StubCommitProvider(
+            pre_blobs={
+                "hardware/generic/goldfish/dup.cc": "int a = 1;\n",
+                "hardware/google/aemu/dup.cc": "int b = 1;\n",
+            },
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(ambig, "HEAD", "dup.cc", "dup.cc"),
+            (False, None, None),
+        )
+        # Newly added mounted file must not strip and alias unrelated root blob.
+        added_mount = _StubCommitProvider(
+            blobs={
+                "guard.cc": "legacy();\n",
+                "hardware/google/aemu/guard.cc": "legacy();\n",
+            },
+            pre_blobs={"guard.cc": "legacy();\n"},
+        )
+        self.assertEqual(
+            stc_io.read_commit_pre_post_texts(
+                added_mount,
+                "HEAD",
+                "hardware/google/aemu/guard.cc",
+                "hardware/google/aemu/guard.cc",
+            ),
+            (True, None, None),
+        )
+
+    def test_read_commit_pre_post_texts_with_real_git_provider_and_unicode(
+        self,
+    ) -> None:
+        unicode_rel = "dir_中文/täst_🚀.cc"
+        with TempGitRepo(self.base / "git_pre_post_中文") as repo:
+            repo.write_file(unicode_rel, "int v = 1;\n")
+            repo.write_file("blank.cc", "  \n")
+            repo.git.add([unicode_rel, "blank.cc"], cwd=repo.path, check=True)
+            repo.git.commit("chore: seed unicode\n", cwd=repo.path, check=True)
+            repo.write_file(unicode_rel, "int v = 2;\n")
+            repo.git.add([unicode_rel], cwd=repo.path, check=True)
+            repo.git.commit("feat: edit unicode\n", cwd=repo.path, check=True)
+            head = repo.head_sha()
+            provider = GitBlobCommitFileProvider(repo.path)
+            self.assertEqual(
+                stc_io.read_commit_pre_post_texts(
+                    provider, head, unicode_rel, unicode_rel
+                ),
+                (True, "int v = 1;\n", "int v = 2;\n"),
+            )
+            # `.git/config` post path MUST return (False, None, None), not look deleted.
+            self.assertEqual(
+                stc_io.read_commit_pre_post_texts(
+                    provider, head, unicode_rel, ".git/config"
+                ),
+                (False, None, None),
+            )
+            self.assertEqual(
+                stc_io.read_commit_pre_post_texts(
+                    provider, head, "blank.cc", "../escape.cc"
+                ),
+                (False, None, None),
+            )
+            self.assertEqual(
+                stc_io.read_commit_pre_post_texts(
+                    provider, head, "missing.cc", ".git/config"
+                ),
+                (False, None, None),
+            )
 
 
 if __name__ == "__main__":

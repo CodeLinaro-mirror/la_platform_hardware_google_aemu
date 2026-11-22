@@ -39,6 +39,7 @@ from lib.formal.stage0_tree_checks_io import (
     REPO_MOUNT_PREFIXES,
     bazel_input_exists,
     load_goldfish_headers,
+    read_commit_pre_post_texts,
     read_repo_file_text,
     require_commit_sha,
     resolve_goldfish_prefix,
@@ -46,6 +47,7 @@ from lib.formal.stage0_tree_checks_io import (
     resolve_repo_file,
 )
 
+BAZEL_SYNTAX_ERROR_CODE: Final[str] = "STARLARK_SYNTAX_ERROR"
 _CPP_TEST_SUFFIXES: Final[tuple[str, ...]] = (
     "_test.cc",
     "_test.cpp",
@@ -73,13 +75,20 @@ def _make_finding(
     category: str,
     message: str,
     suggested_fix: str,
+    *,
+    code: str | None = None,
 ) -> dict[str, Any]:
-    return dict(file=file_path,
-                line=line,
-                severity="blocking",
-                category=category,
-                message=message,
-                suggested_fix=suggested_fix)
+    finding: dict[str, Any] = dict(
+        file=file_path,
+        line=line,
+        severity="blocking",
+        category=category,
+        message=message,
+        suggested_fix=suggested_fix,
+    )
+    if code is not None:
+        finding["code"] = code
+    return finding
 
 
 def check_bazel_file_stage0(
@@ -123,7 +132,15 @@ def check_bazel_file_stage0(
         msg = (f"`{file_path}` contains a Starlark syntax error at line "
                f"{err_ln} ({exc.msg}), breaking `bazel build`/`bazel test`.")
         fix = "Fix the unbalanced brackets, quotes, or commas in BUILD.bazel."
-        findings.append(_make_finding(file_path, err_ln, "build", msg, fix))
+        findings.append(
+            _make_finding(
+                file_path,
+                err_ln,
+                "build",
+                msg,
+                fix,
+                code=BAZEL_SYNTAX_ERROR_CODE,
+            ))
         return findings
 
     parent = PurePosixPath(resolved_rel).parent
@@ -344,6 +361,7 @@ def check_cpp_file_stage0(
 
 
 __all__ = [
+    "BAZEL_SYNTAX_ERROR_CODE",
     "GOLDFISH_SUBPROJECT_PREFIX",
     "MAX_REFERENCED_TYPE_HEADERS",
     "PAIRED_HEADER_MAX_LINES",
@@ -353,6 +371,7 @@ __all__ = [
     "append_companion_headers",
     "check_bazel_file_stage0",
     "check_cpp_file_stage0",
+    "read_commit_pre_post_texts",
     "read_repo_file_text",
     "require_commit_sha",
     "resolve_goldfish_prefix",

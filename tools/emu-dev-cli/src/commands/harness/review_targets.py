@@ -22,6 +22,7 @@ import subprocess
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from commands.harness.constants import MAX_REPO_SUBPROJECT_SCAN_DEPTH
+from commands.harness.review_gate_schema import COMMIT_MSG_FILE as COMMIT_MSG_FILE
 from lib.gerrit_api import (
     COMMIT_CHANGE_ID_RE,
     DEFAULT_GERRIT_HOST,
@@ -33,7 +34,6 @@ from lib.gerrit_api import (
 )
 from lib.path_utils import atomic_write_text, run_git_readonly
 
-COMMIT_MSG_FILE: str = "/COMMIT_MSG"
 GIT_SUBPROCESS_TIMEOUT_SEC: float = 30.0
 MAX_SAFE_TARGET_ID_LEN: int = 24
 REPO_SUBPROJECT_SCAN_WORKERS: int = 16
