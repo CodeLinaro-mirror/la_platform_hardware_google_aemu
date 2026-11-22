@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.git import GitService
 from core.process import ProcessRunner
 from lib.commit_provider_types import (
     BlobTooLargeError,
@@ -46,6 +47,7 @@ from lib.worktree_fs_io import (
     MAX_WORKTREE_SCAN_FILES,
     decode_worktree_bytes,
     git_blob_oid_bounded_file,
+    is_contained_worktree_symlink,
     iter_contained_worktree_files,
     read_bounded_worktree_bytes,
     resolve_contained_worktree_path,
@@ -61,6 +63,7 @@ class WorkingTreeFileProvider(CommitFileProvider):
         repo_path: Path | str,
         *,
         runner: ProcessRunner | None = None,
+        git_service: GitService | None = None,
         layout: GitWorktreeLayout | None = None,
         timeout_sec: float = DEFAULT_GIT_TIMEOUT_SEC,
         base_ref: str = "HEAD",
@@ -68,6 +71,7 @@ class WorkingTreeFileProvider(CommitFileProvider):
     ) -> None:
         self._git = GitBlobCommitFileProvider(repo_path,
                                               runner=runner,
+                                              git_service=git_service,
                                               layout=layout,
                                               timeout_sec=timeout_sec)
         wt_root = self._git.layout.worktree_root
@@ -79,9 +83,8 @@ class WorkingTreeFileProvider(CommitFileProvider):
                 remediation="Use GitBlobCommitFileProvider for bare "
                 "repositories or pass a worktree checkout path.")
         if max_scan_files < 0:
-            raise ValueError(
-                f"Invalid max_scan_files={max_scan_files!r}: "
-                "expected an integer >= 0.")
+            raise ValueError(f"Invalid max_scan_files={max_scan_files!r}: "
+                             "expected an integer >= 0.")
         self._worktree_root: Path = wt_root.resolve(strict=False)
         self._base_ref: str = validate_git_ref(base_ref, label="base ref")
         self._max_scan_files: int = max_scan_files
@@ -96,7 +99,8 @@ class WorkingTreeFileProvider(CommitFileProvider):
         """Returns the underlying `GitBlobCommitFileProvider`."""
         return self._git
 
-    def _has_base_commit(self) -> bool:
+    def has_base_commit(self) -> bool:
+        """Returns True when `base_ref` resolves to a commit (False on unborn `HEAD`)."""
         if self._git.object_exists(f"{self._base_ref}^{{commit}}"):
             return True
         if self._base_ref == "HEAD" and self._git.is_symbolic_head_unborn():
@@ -106,11 +110,15 @@ class WorkingTreeFileProvider(CommitFileProvider):
             error_code="COMMIT_NOT_FOUND",
             remediation="Verify base_ref exists or create an initial commit.")
 
+    def is_symbolic_head_unborn(self) -> bool:
+        """Returns True if `HEAD` is a symbolic ref with no commits yet."""
+        return self._git.is_symbolic_head_unborn()
+
     def _list_worktree_files(self) -> tuple[str, ...]:
         raw = self._git.list_worktree_ls_files_z(self._worktree_root)
         if raw is None:
-            return iter_contained_worktree_files(self._worktree_root,
-                                                 max_files=self._max_scan_files)
+            return iter_contained_worktree_files(
+                self._worktree_root, max_files=self._max_scan_files)
         found: list[str] = []
         seen: set[str] = set()
         for entry in raw.split("\x00"):
@@ -136,8 +144,17 @@ class WorkingTreeFileProvider(CommitFileProvider):
         """Checks live disk for `WORKTREE`, or Git blob index for SHAs."""
         if commit_sha != WORKING_TREE_REF:
             return self._git.file_exists(commit_sha, rel_path)
-        _, full = resolve_contained_worktree_path(self._worktree_root, rel_path)
+        _, full = resolve_contained_worktree_path(self._worktree_root,
+                                                  rel_path)
         return full.is_file()
+
+    def is_symlink(self, commit_sha: str, rel_path: str) -> bool:
+        """Checks symlink status on disk (`WORKTREE`) or mode `120000` for SHAs."""
+        if commit_sha != WORKING_TREE_REF:
+            norm = validate_relative_repo_path(rel_path)
+            entry = self._git.get_tree_index(commit_sha).get(norm)
+            return entry is not None and entry.mode == "120000"
+        return is_contained_worktree_symlink(self._worktree_root, rel_path)
 
     def glob_nonempty_files(self, commit_sha: str,
                             pattern: str) -> tuple[str, ...]:
@@ -205,7 +222,7 @@ class WorkingTreeFileProvider(CommitFileProvider):
                                             max_bytes=max_bytes,
                                             encoding_errors=encoding_errors)
         validate_relative_repo_path(old_path)
-        if not self._has_base_commit():
+        if not self.has_base_commit():
             return ""
         return self._git.read_blob_text(self._base_ref,
                                         old_path,
@@ -228,7 +245,7 @@ class WorkingTreeFileProvider(CommitFileProvider):
                                             new_path=new_path,
                                             max_bytes=max_bytes,
                                             encoding_errors=encoding_errors)
-        has_head = self._has_base_commit()
+        has_head = self.has_base_commit()
         norm_old = (validate_relative_repo_path(old_path)
                     if old_path is not None else None)
         pre_text, pre_oid = None, None
@@ -287,9 +304,8 @@ class WorkingTreeFileProvider(CommitFileProvider):
     ) -> TreeSnapshotView:
         """Builds a live disk `TreeSnapshotView` for `WORKTREE` or a SHA."""
         if max_blob_bytes < 0:
-            raise ValueError(
-                f"Invalid max_blob_bytes={max_blob_bytes!r}: "
-                "expected an integer >= 0.")
+            raise ValueError(f"Invalid max_blob_bytes={max_blob_bytes!r}: "
+                             "expected an integer >= 0.")
         if commit_sha != WORKING_TREE_REF:
             return self._git.build_tree_snapshot_view(
                 commit_sha, max_blob_bytes=max_blob_bytes)

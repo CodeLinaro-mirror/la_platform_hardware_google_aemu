@@ -19,6 +19,7 @@ from collections.abc import Iterator, Mapping
 import hashlib
 import os
 from pathlib import Path
+import stat
 from typing import Final
 import zlib
 
@@ -82,6 +83,26 @@ def resolve_contained_worktree_path(
     return norm, cur
 
 
+def is_contained_worktree_symlink(worktree_root: Path, rel_path: str) -> bool:
+    """Returns True if `rel_path` is a symlink whose parent stays inside `worktree_root`.
+
+    Rejects `.git` path components and escaping parent directory symlinks, while
+    still returning True for a leaf symlink whose target points outside `worktree_root`.
+    """
+    norm = validate_relative_repo_path(rel_path)
+    if has_git_component(norm.split("/")):
+        raise PathContainmentError(
+            f"Access to internal Git metadata path is forbidden: {norm!r}.")
+    if "/" in norm:
+        parent_rel, leaf = norm.rsplit("/", 1)
+        _, parent_path = resolve_contained_worktree_path(
+            worktree_root, parent_rel)
+        target = parent_path / leaf
+    else:
+        target = worktree_root / norm
+    return target.is_symlink()
+
+
 def read_bounded_worktree_bytes(
     file_path: Path,
     rel_path: str,
@@ -132,6 +153,27 @@ def decode_worktree_bytes(
             remediation="Pass encoding_errors='replace' or inspect the "
             "binary file as raw bytes.",
             cause=exc) from exc
+
+
+def read_contained_regular_text(
+    worktree_root: Path,
+    rel_path: str,
+    *,
+    max_bytes: int | None = DEFAULT_MAX_BLOB_BYTES,
+    encoding_errors: EncodingErrorMode = "replace",
+) -> str | None:
+    """Reads a contained non-symlink regular file as UTF-8 text, or `None`."""
+    norm, file_path = resolve_contained_worktree_path(worktree_root, rel_path)
+    try:
+        st = file_path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    raw = read_bounded_worktree_bytes(file_path, norm, max_bytes=max_bytes)
+    if raw is None:
+        return None
+    return decode_worktree_bytes(raw, norm, encoding_errors)
 
 
 def _hash_bounded_file(
@@ -396,8 +438,10 @@ __all__ = [
     "detect_repo_object_format",
     "git_blob_oid_bounded_file",
     "has_git_component",
+    "is_contained_worktree_symlink",
     "iter_contained_worktree_files",
     "read_bounded_worktree_bytes",
+    "read_contained_regular_text",
     "read_loose_blob_bytes",
     "resolve_contained_worktree_path",
     "sha256_bounded_file",

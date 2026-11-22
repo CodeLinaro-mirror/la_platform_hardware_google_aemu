@@ -45,9 +45,15 @@ from lib.commit_tree_index import (
     validate_git_ref,
     validate_relative_repo_path,
 )
+from lib.git_blob_io import resolve_empty_tree_oid
 from lib.git_blob_provider import (
     GitBlobCommitFileProvider,
     read_shallow_oids,
+)
+from lib.git_primitives import (
+    EMPTY_TREE_SHA1,
+    EMPTY_TREE_SHA256,
+    empty_tree_oid,
 )
 from lib.working_tree_file_provider import (
     WorkingTreeFileProvider,
@@ -63,6 +69,8 @@ __all__ = [
     "CommitParentsInfo",
     "DEFAULT_BLOB_CACHE_ENTRIES",
     "DEFAULT_MAX_BLOB_BYTES",
+    "EMPTY_TREE_SHA1",
+    "EMPTY_TREE_SHA256",
     "EncodingErrorMode",
     "GitBlobCommitFileProvider",
     "MergeCommitInChainError",
@@ -75,6 +83,7 @@ __all__ = [
     "TreeIndex",
     "WORKING_TREE_REF",
     "WorkingTreeFileProvider",
+    "empty_tree_oid",
     "git_blob_oid_bounded_file",
     "git_blob_oid_bytes",
     "glob_match_posix",
@@ -85,6 +94,7 @@ __all__ = [
     "parse_rev_list_parents",
     "parse_shallow_file_text",
     "read_shallow_oids",
+    "resolve_empty_tree_oid",
     "resolve_contained_worktree_path",
     "sha256_bounded_file",
     "validate_git_ref",

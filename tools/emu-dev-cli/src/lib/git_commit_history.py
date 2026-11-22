@@ -17,12 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from core.process import ProcessResult
 from lib.commit_provider_types import (
-    BlobTooLargeError,
     CommitFileProviderError,
     CommitParentsInfo,
-    EncodingErrorMode,
     MergeCommitInChainError,
     ShallowHistoryBoundaryError,
     TreeDiffEntry,
@@ -30,65 +27,13 @@ from lib.commit_provider_types import (
 from lib.commit_tree_index import (
     parse_commit_parent_headers,
     parse_diff_tree_z,
-    parse_ls_tree_single_entry,
     parse_rev_list_parents,
     parse_shallow_file_text,
     validate_git_ref,
 )
+from lib.git_blob_io import GitRunnerFn
 from lib.git_primitives import is_commit_oid
 from lib.git_worktree_layout import GitWorktreeLayout
-from lib.worktree_fs_io import verify_and_decode_blob_text
-
-GitRunnerFn = Callable[[Sequence[str]], ProcessResult]
-
-
-def read_uncached_blob_text(
-    layout: GitWorktreeLayout,
-    run_git: GitRunnerFn,
-    lookup_oid: Callable[[str, str], str | None],
-    ref: str,
-    norm: str,
-    *,
-    max_bytes: int | None,
-    encoding_errors: EncodingErrorMode,
-) -> str | None:
-    """Reads an uncached Git blob, verifying size, timeout, and CRLF/UTF-8."""
-    expected_bytes: int | None = None
-    if max_bytes is not None:
-        exists, expected_bytes = check_uncached_blob_size(
-            run_git, ref, norm, max_bytes)
-        if not exists:
-            return None
-    obj_spec = f"{ref}:{norm}"
-    res = run_git(["cat-file", "blob", obj_spec])
-    if not res.ok:
-        if res.timed_out:
-            raise CommitFileProviderError(
-                f"Timed out reading blob {obj_spec!r}.",
-                error_code="CAT_FILE_TIMEOUT",
-                remediation="Retry or pass a larger timeout_sec.")
-        if is_entry_absent_or_non_blob(run_git, ref, norm):
-            return None
-        err = res.stderr.strip() or f"exit {res.returncode}"
-        raise CommitFileProviderError(
-            f"Unable to read blob {obj_spec!r}: {err}",
-            error_code="CAT_FILE_FAILED")
-    # Query blob OID only when newline translation or U+FFFD replacement
-    # could diverge from the raw Git blob bytes.
-    blob_oid: str | None = None
-    needs_oid = ("\ufffd" in res.stdout or
-                 (expected_bytes is not None and
-                  len(res.stdout.encode("utf-8")) != expected_bytes))
-    if not needs_oid and max_bytes is None and "\n" in res.stdout:
-        needs_oid = (layout.commondir / "objects").is_dir()
-    if needs_oid:
-        blob_oid = lookup_oid(ref, norm)
-    return verify_and_decode_blob_text(res.stdout,
-                                       norm,
-                                       blob_oid=blob_oid,
-                                       layout=layout,
-                                       encoding_errors=encoding_errors,
-                                       max_bytes=max_bytes)
 
 
 def read_shallow_oids(layout: GitWorktreeLayout) -> frozenset[str]:
@@ -171,24 +116,11 @@ def inspect_commit_parents(
     return info
 
 
-def require_linear_parent(
-    layout: GitWorktreeLayout,
-    run_git: GitRunnerFn,
+def _require_first_parent_available(
+    info: CommitParentsInfo,
     object_exists: Callable[[str], bool],
-    commit_sha: str,
-    cache: dict[str, CommitParentsInfo],
 ) -> tuple[CommitParentsInfo, str | None]:
-    """Ensures `commit_sha` has `<= 1` parent and is not shallow-truncated."""
-    info = inspect_commit_parents(layout, run_git, commit_sha, cache)
-    if len(info.parents) > 1 or len(info.raw_parent_headers) > 1:
-        merge_parents = (info.parents
-                         if len(info.parents) > 1 else info.raw_parent_headers)
-        raise MergeCommitInChainError(
-            f"Commit {info.commit_sha[:12]} is a merge commit with "
-            f"{len(merge_parents)} parents.",
-            commit_sha=info.commit_sha,
-            parents=merge_parents,
-        )
+    """Ensures `info` is not shallow-truncated and its first parent exists locally."""
     if info.is_shallow_graft:
         missing = (info.raw_parent_headers[0]
                    if info.raw_parent_headers else None)
@@ -209,6 +141,39 @@ def require_linear_parent(
             )
         return info, parent_oid
     return info, None
+
+
+def resolve_first_parent(
+    layout: GitWorktreeLayout,
+    run_git: GitRunnerFn,
+    object_exists: Callable[[str], bool],
+    commit_sha: str,
+    cache: dict[str, CommitParentsInfo],
+) -> tuple[CommitParentsInfo, str | None]:
+    """Resolves `(info, first_parent_or_none)` for `commit_sha`, allowing merges."""
+    info = inspect_commit_parents(layout, run_git, commit_sha, cache)
+    return _require_first_parent_available(info, object_exists)
+
+
+def require_linear_parent(
+    layout: GitWorktreeLayout,
+    run_git: GitRunnerFn,
+    object_exists: Callable[[str], bool],
+    commit_sha: str,
+    cache: dict[str, CommitParentsInfo],
+) -> tuple[CommitParentsInfo, str | None]:
+    """Ensures `commit_sha` has `<= 1` parent and is not shallow-truncated."""
+    info = inspect_commit_parents(layout, run_git, commit_sha, cache)
+    if len(info.parents) > 1 or len(info.raw_parent_headers) > 1:
+        merge_parents = (info.parents
+                         if len(info.parents) > 1 else info.raw_parent_headers)
+        raise MergeCommitInChainError(
+            f"Commit {info.commit_sha[:12]} is a merge commit with "
+            f"{len(merge_parents)} parents.",
+            commit_sha=info.commit_sha,
+            parents=merge_parents,
+        )
+    return _require_first_parent_available(info, object_exists)
 
 
 def verify_linear_parent_chain(
@@ -330,63 +295,6 @@ def run_diff_trees(
     )
 
 
-def is_entry_absent_or_non_blob(run_git: GitRunnerFn, ref: str,
-                                norm_path: str) -> bool:
-    """Returns True when `norm_path` is absent or not a blob in `ref`."""
-    res = run_git(["ls-tree", "-z", "--end-of-options", ref, "--", norm_path])
-    if not res.ok:
-        return False
-    parsed = parse_ls_tree_single_entry(res.stdout)
-    if parsed is None:
-        return True
-    obj_type, _, path = parsed
-    if not obj_type:
-        return False
-    if path != norm_path:
-        return True
-    return obj_type != "blob"
-
-
-def check_uncached_blob_size(
-    run_git: GitRunnerFn,
-    ref: str,
-    norm: str,
-    max_bytes: int,
-) -> tuple[bool, int | None]:
-    """Inspects blob size via `cat-file -s`. Returns `(exists, size_bytes)`."""
-    spec = f"{ref}:{norm}"
-    sz_res = run_git(["cat-file", "-s", spec])
-    if not sz_res.ok:
-        if sz_res.timed_out:
-            raise CommitFileProviderError(
-                f"Timed out inspecting {spec!r}.",
-                error_code="CAT_FILE_TIMEOUT",
-                remediation="Retry or pass a larger timeout_sec.")
-        if is_entry_absent_or_non_blob(run_git, ref, norm):
-            return False, None
-        commit_chk = run_git(["cat-file", "-t", f"{ref}^{{commit}}"])
-        err_code = ("CAT_FILE_FAILED"
-                    if commit_chk.ok and commit_chk.stdout.strip() == "commit"
-                    else "COMMIT_NOT_FOUND")
-        err = sz_res.stderr.strip() or f"exit {sz_res.returncode}"
-        raise CommitFileProviderError(f"Unable to inspect {spec!r}: {err}",
-                                      error_code=err_code)
-    raw_sz = sz_res.stdout.strip()
-    if not raw_sz.isdigit():
-        return True, None
-    size = int(raw_sz)
-    if size > max_bytes:
-        kind = run_git(["cat-file", "-t", spec])
-        if kind.ok and kind.stdout.strip() != "blob":
-            return False, None
-        raise BlobTooLargeError(
-            f"Blob {norm!r} is {size} bytes, exceeding limit of {max_bytes} bytes.",
-            rel_path=norm,
-            size_bytes=size,
-            max_bytes=max_bytes)
-    return True, size
-
-
 def check_unborn_head(run_git: GitRunnerFn) -> bool:
     """Returns True if `HEAD` is a valid symbolic ref pointing to an unborn branch."""
     sym = run_git(["symbolic-ref", "--quiet", "HEAD"])
@@ -420,13 +328,11 @@ def run_diff_root_commit(
 __all__ = [
     "GitRunnerFn",
     "check_unborn_head",
-    "check_uncached_blob_size",
     "inspect_commit_parents",
-    "is_entry_absent_or_non_blob",
     "read_raw_parent_headers",
     "read_shallow_oids",
-    "read_uncached_blob_text",
     "require_linear_parent",
+    "resolve_first_parent",
     "run_diff_root_commit",
     "run_diff_trees",
     "verify_linear_parent_chain",

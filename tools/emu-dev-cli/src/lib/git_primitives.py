@@ -24,6 +24,10 @@ from core.errors import ExecutionError
 
 __PURE_ZERO_IO__: Final[bool] = True
 
+EMPTY_TREE_SHA1: Final[str] = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+EMPTY_TREE_SHA256: Final[str] = (
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b4b939dd74decc5321")
+
 _HEX_OID_RE: Final[re.Pattern[str]] = re.compile(
     r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _SECTION_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9-]+$")
@@ -54,6 +58,16 @@ def is_commit_oid(value: str | None) -> bool:
     if not value:
         return False
     return bool(_HEX_OID_RE.match(value.strip()))
+
+
+def empty_tree_oid(object_format: str = "sha1") -> str:
+    """Returns the canonical Git empty-tree OID for `object_format`."""
+    fmt = object_format.strip().lower()
+    if fmt in ("", "sha1"):
+        return EMPTY_TREE_SHA1
+    if fmt == "sha256":
+        return EMPTY_TREE_SHA256
+    raise ValueError(f"Unsupported git object_format: {object_format!r}")
 
 
 def strip_refs_heads(ref_name: str) -> str:
@@ -235,8 +249,11 @@ def unquote_git_config_value(raw: str) -> str:
 
 
 __all__ = [
+    "EMPTY_TREE_SHA1",
+    "EMPTY_TREE_SHA256",
     "GitRefSnapshotError",
     "UrlRewriteRule",
+    "empty_tree_oid",
     "is_commit_oid",
     "rewrite_url_instead_of",
     "rewrite_url_instead_of_match",

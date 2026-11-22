@@ -22,7 +22,7 @@ import unittest
 
 from core.architecture_validators import validate_pure_zero_io_module
 from core.errors import EmuCliError, ExecutionError
-from core.git import ProdGitService
+from core.git import FakeGitService, ProdGitService
 from core.process import (
     FakeProcessRunner,
     ProcessResult,
@@ -34,6 +34,8 @@ from lib.commit_file_provider import (
     CommitFileProvider,
     CommitFileProviderError,
     CommitParentsInfo,
+    EMPTY_TREE_SHA1,
+    EMPTY_TREE_SHA256,
     GitBlobCommitFileProvider,
     MergeCommitInChainError,
     PathContainmentError,
@@ -44,6 +46,7 @@ from lib.commit_file_provider import (
     TreeIndex,
     WORKING_TREE_REF,
     WorkingTreeFileProvider,
+    empty_tree_oid,
     git_blob_oid_bounded_file,
     git_blob_oid_bytes,
     glob_match_posix,
@@ -55,6 +58,7 @@ from lib.commit_file_provider import (
     parse_shallow_file_text,
     read_shallow_oids,
     resolve_contained_worktree_path,
+    resolve_empty_tree_oid,
     sha256_bounded_file,
     validate_git_ref,
     validate_relative_repo_path,
@@ -67,7 +71,10 @@ from lib.working_tree_file_provider import (
     LazyWorktreeOidMap,
     iter_contained_worktree_files,
 )
-from lib.worktree_fs_io import read_loose_blob_bytes
+from lib.worktree_fs_io import (
+    read_contained_regular_text,
+    read_loose_blob_bytes,
+)
 from testlib.git_repo import TempGitRepo
 
 OID_1 = "1" * 40
@@ -131,6 +138,14 @@ class PureZeroIoAndParsersTest(unittest.TestCase):
         self.assertTrue(is_null_oid(NULL_OID))
         self.assertTrue(is_null_oid("0" * 64))
         self.assertFalse(is_null_oid(OID_1))
+        self.assertEqual(empty_tree_oid(), EMPTY_TREE_SHA1)
+        self.assertEqual(empty_tree_oid(""), EMPTY_TREE_SHA1)
+        self.assertEqual(empty_tree_oid("sha1"), EMPTY_TREE_SHA1)
+        self.assertEqual(empty_tree_oid("SHA256"), EMPTY_TREE_SHA256)
+        with self.assertRaises(ValueError):
+            empty_tree_oid("sha-256")
+        with self.assertRaises(ValueError):
+            empty_tree_oid("md5")
 
     def test_parse_ls_tree_rev_list_shallow_and_diff_tree(self) -> None:
         raw_tree = (f"100644 blob {OID_1.upper()}      12\ttools/a.py\x00"
@@ -450,6 +465,17 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             with self.assertRaises(MergeCommitInChainError) as ctx_chain:
                 prov.assert_linear_parent_chain(base, merge_sha)
             self.assertEqual(ctx_chain.exception.parents, (main_c, side))
+
+            # `resolve_first_parent_base` resolves root, linear, and merge commits.
+            root_info, root_base = prov.resolve_first_parent_base(base)
+            self.assertTrue(root_info.is_root_commit)
+            self.assertEqual(root_base, EMPTY_TREE_SHA1)
+            lin_info, lin_base = prov.resolve_first_parent_base(main_c)
+            self.assertEqual(lin_info.commit_sha, main_c)
+            self.assertEqual(lin_base, base)
+            m_info, m_base = prov.resolve_first_parent_base(merge_sha)
+            self.assertEqual(m_info.commit_sha, merge_sha)
+            self.assertEqual(m_base, main_c)
 
     def test_shallow_clone_boundary_depth1_depth2_and_linked_worktree(
             self) -> None:
@@ -815,6 +841,8 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
             repo.init(initial_commit_msg=None)
             repo.write_file("hello.py", "x = 1\n")
             wt = WorkingTreeFileProvider(repo.path)
+            self.assertFalse(wt.has_base_commit())
+            self.assertTrue(wt.is_symbolic_head_unborn())
             self.assertEqual(wt.read_pre_image(WORKING_TREE_REF, "hello.py"),
                              "")
             pair = wt.read_file_pair(WORKING_TREE_REF,
@@ -1156,10 +1184,11 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             parse_object_format_from_config,
             validate_git_ref,
         )
+        from lib.git_blob_io import check_uncached_blob_size
         from lib.git_commit_history import (
-            check_uncached_blob_size,
             inspect_commit_parents,
             require_linear_parent,
+            resolve_first_parent,
         )
         from lib.worktree_fs_io import detect_repo_object_format
 
@@ -1208,6 +1237,9 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             with self.assertRaises(MergeCommitInChainError):
                 require_linear_parent(
                     prov.layout, _run, lambda _: False, root_sha, {})
+            with self.assertRaises(ShallowHistoryBoundaryError):
+                resolve_first_parent(
+                    prov.layout, _run, lambda _: False, root_sha, {})
 
             # `detect_repo_object_format` via `load_git_config` (follows [include]).
             inc = prov.layout.commondir / "inc.cfg"
@@ -1234,6 +1266,118 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             with self.assertRaises(CommitFileProviderError) as cerr:
                 check_uncached_blob_size(_run_bad_blob, "HEAD", "a.txt", 1024)
             self.assertEqual(cerr.exception.error_code, "CAT_FILE_FAILED")
+
+    def test_working_tree_file_provider_is_symlink_checks_parent_containment(
+            self) -> None:
+        msg = "c\n\nBug: 1\nTest: N/A"
+        with TempGitRepo() as repo:
+            (repo.path / "stray").mkdir(parents=True, exist_ok=True)
+            (repo.path / "stray" / "real.tla").write_text("ok\n",
+                                                          encoding="utf-8")
+            os.symlink("/etc/passwd", repo.path / "stray" / "evil.tla")
+            os.symlink("missing.tla", repo.path / "stray" / "broken.tla")
+            os.symlink("/etc", repo.path / "escape_dir")
+            os.symlink(".git", repo.path / "git_link")
+            repo.git.add(["stray/real.tla", "stray/broken.tla"],
+                         cwd=repo.path,
+                         check=True)
+            repo.git.commit(msg, cwd=repo.path, check=True)
+
+            wt = WorkingTreeFileProvider(repo.path)
+            self.assertTrue(wt.has_base_commit())
+            self.assertFalse(wt.is_symbolic_head_unborn())
+            self.assertFalse(wt.is_symlink(WORKING_TREE_REF, "stray/real.tla"))
+            self.assertFalse(
+                wt.is_symlink(WORKING_TREE_REF, "stray/absent.tla"))
+            self.assertTrue(wt.is_symlink(WORKING_TREE_REF, "stray/evil.tla"))
+            self.assertTrue(
+                wt.is_symlink(WORKING_TREE_REF, "stray/broken.tla"))
+            self.assertFalse(wt.is_symlink("HEAD", "stray/real.tla"))
+            self.assertTrue(wt.is_symlink("HEAD", "stray/broken.tla"))
+            with self.assertRaises(PathContainmentError):
+                wt.is_symlink(WORKING_TREE_REF, "escape_dir/passwd")
+            with self.assertRaises(PathContainmentError):
+                wt.is_symlink(WORKING_TREE_REF, ".git/HEAD")
+            with self.assertRaises(PathContainmentError):
+                wt.is_symlink(WORKING_TREE_REF, "git_link/HEAD")
+
+    def test_read_contained_regular_text(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write_file("src/ok.txt", "hello world\n")
+            repo.write_file("src/big.txt", "x" * 32)
+            (repo.path / "src" / "bad.bin").write_bytes(b"\xff\xfe\xfd")
+            os.symlink("ok.txt", repo.path / "src" / "sym.txt")
+            os.symlink("/etc/passwd", repo.path / "src" / "esc.txt")
+
+            self.assertEqual(
+                read_contained_regular_text(repo.path, "src/ok.txt"),
+                "hello world\n",
+            )
+            self.assertIsNone(
+                read_contained_regular_text(repo.path, "src/missing.txt"))
+            self.assertIsNone(
+                read_contained_regular_text(repo.path, "src/ok.txt/child.txt"))
+            self.assertIsNone(
+                read_contained_regular_text(repo.path, "src"))
+            self.assertIsNone(
+                read_contained_regular_text(repo.path, "src/sym.txt"))
+            with self.assertRaises(PathContainmentError):
+                read_contained_regular_text(repo.path, "src/esc.txt")
+            with self.assertRaises(PathContainmentError):
+                read_contained_regular_text(repo.path, "../outside.txt")
+            with self.assertRaises(PathContainmentError):
+                read_contained_regular_text(repo.path, ".git/HEAD")
+            with self.assertRaises(BlobTooLargeError):
+                read_contained_regular_text(repo.path,
+                                            "src/big.txt",
+                                            max_bytes=16)
+            self.assertEqual(
+                read_contained_regular_text(repo.path,
+                                            "src/bad.bin",
+                                            encoding_errors="replace"),
+                "\ufffd\ufffd\ufffd",
+            )
+            with self.assertRaises(CommitFileProviderError) as err:
+                read_contained_regular_text(repo.path,
+                                            "src/bad.bin",
+                                            encoding_errors="strict")
+            self.assertEqual(err.exception.error_code, "BLOB_DECODE_ERROR")
+
+    def test_resolve_empty_tree_oid_tiers(self) -> None:
+        self.assertEqual(
+            resolve_empty_tree_oid("/nonexistent", object_format="sha256"),
+            EMPTY_TREE_SHA256,
+        )
+        fake_hash = FakeGitService(repo_root=Path("/nonexistent"))
+        fake_hash.process_runner.register_prefix(
+            ("git", "hash-object"),
+            ProcessResult(args=(), returncode=0, stdout=f"{EMPTY_TREE_SHA256}\n"),
+        )
+        self.assertEqual(
+            resolve_empty_tree_oid("/nonexistent", git_service=fake_hash),
+            EMPTY_TREE_SHA256,
+        )
+        fake_cfg = FakeGitService(
+            repo_root=Path("/nonexistent"),
+            config_values={"extensions.objectformat": "sha256"},
+        )
+        self.assertEqual(
+            resolve_empty_tree_oid("/nonexistent", git_service=fake_cfg),
+            EMPTY_TREE_SHA256,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(resolve_empty_tree_oid(tmp), EMPTY_TREE_SHA1)
+            with TempGitRepo() as repo:
+                cfg = repo.resolve_common_dir() / "config"
+                cfg.write_text(
+                    cfg.read_text(encoding="utf-8") +
+                    '\n[extensions]\n\tobjectFormat = "sha256"\n',
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    resolve_empty_tree_oid(repo.path),
+                    EMPTY_TREE_SHA256,
+                )
 
 
 if __name__ == "__main__":

@@ -19,7 +19,8 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
 
-from core.process import ProcessResult, ProcessRunner, SubprocessRunner
+from core.git import GitService
+from core.process import ProcessResult, ProcessRunner
 from lib.commit_provider_types import (
     BlobTooLargeError,
     CommitFileProvider,
@@ -33,18 +34,26 @@ from lib.commit_provider_types import (
 )
 from lib.commit_tree_index import (
     TreeIndex,
-    parse_ls_tree_single_entry,
-    parse_ls_tree_z,
     validate_git_ref,
     validate_relative_repo_path,
 )
 from lib.dependency_graph import TreeSnapshotView
+from lib.git_blob_io import (
+    GitRunnerFn,
+    load_tree_index_via_git,
+    lookup_blob_oid_at_ref,
+    make_git_runner,
+    read_indexed_blob_text,
+    read_uncached_blob_text,
+    resolve_commit_oid_via_git,
+    resolve_empty_tree_oid,
+)
 from lib.git_commit_history import (
     check_unborn_head,
     inspect_commit_parents,
     read_shallow_oids,
-    read_uncached_blob_text,
     require_linear_parent,
+    resolve_first_parent,
     run_diff_root_commit,
     run_diff_trees,
     verify_linear_parent_chain,
@@ -55,10 +64,7 @@ from lib.git_worktree_layout import (
     GitWorktreeLayout,
     discover_worktree_layout,
 )
-from lib.worktree_fs_io import (
-    detect_repo_object_format,
-    verify_and_decode_blob_text,
-)
+from lib.worktree_fs_io import detect_repo_object_format
 
 
 class GitBlobCommitFileProvider(CommitFileProvider):
@@ -69,14 +75,19 @@ class GitBlobCommitFileProvider(CommitFileProvider):
         repo_path: Path | str,
         *,
         runner: ProcessRunner | None = None,
+        git_service: GitService | None = None,
         layout: GitWorktreeLayout | None = None,
         timeout_sec: float = DEFAULT_GIT_TIMEOUT_SEC,
         blob_cache_size: int = DEFAULT_BLOB_CACHE_ENTRIES,
     ) -> None:
         self._layout: GitWorktreeLayout = (layout if layout is not None else
                                            discover_worktree_layout(repo_path))
-        self._runner: ProcessRunner = runner or SubprocessRunner()
         self._timeout_sec: float = float(timeout_sec)
+        self._exec_git: GitRunnerFn = make_git_runner(
+            runner=runner,
+            git_service=git_service,
+            timeout_sec=self._timeout_sec,
+        )
         self._blob_cache_size: int = max(0, int(blob_cache_size))
         self._tree_cache: dict[str, TreeIndex] = {}
         self._parents_cache: dict[str, CommitParentsInfo] = {}
@@ -106,31 +117,19 @@ class GitBlobCommitFileProvider(CommitFileProvider):
         self._blob_cache.clear()
 
     def _run_git(self, git_args: Sequence[str]) -> ProcessResult:
-        cmd = [
-            "git", "-c", "core.quotePath=false", "--git-dir",
+        return self._exec_git([
+            "-c", "core.quotePath=false", "--git-dir",
             str(self._layout.gitdir), *git_args
-        ]
-        return self._runner.run(cmd, timeout_sec=self._timeout_sec)
+        ])
 
     def list_worktree_ls_files_z(self, worktree_root: Path) -> str | None:
         """Runs `git ls-files -z --cached --others --exclude-standard`."""
-        cmd = [
-            "git",
-            "-C",
-            str(worktree_root),
-            "-c",
-            "core.quotePath=false",
-            "--git-dir",
-            str(self._layout.gitdir),
-            "--work-tree",
-            str(worktree_root),
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ]
-        res = self._runner.run(cmd, timeout_sec=self._timeout_sec)
+        res = self._exec_git([
+            "-C", str(worktree_root), "-c", "core.quotePath=false",
+            "--git-dir", str(self._layout.gitdir), "--work-tree",
+            str(worktree_root), "ls-files", "-z", "--cached", "--others",
+            "--exclude-standard"
+        ])
         return res.stdout if res.ok else None
 
     def object_exists(self, object_ref: str) -> bool:
@@ -141,26 +140,32 @@ class GitBlobCommitFileProvider(CommitFileProvider):
     def resolve_commit_oid(self, ref: str) -> str:
         """Resolves a revision string to its canonical lowercase commit OID."""
         cleaned = validate_git_ref(ref)
-        if is_commit_oid(cleaned):
-            low = cleaned.lower()
-            if self.object_exists(f"{low}^{{commit}}"):
-                return low
-        res = self._run_git([
-            "rev-parse", "--verify", "--quiet", "--end-of-options",
-            f"{cleaned}^{{commit}}"
-        ])
-        oid = res.stdout.strip().lower()
-        if not res.ok or not is_commit_oid(oid):
-            err = res.stderr.strip() or f"unknown revision {cleaned!r}"
-            raise CommitFileProviderError(
-                f"Unable to resolve commit {cleaned!r}: {err}",
-                error_code="COMMIT_NOT_FOUND")
-        return oid
+        return resolve_commit_oid_via_git(
+            self._run_git, self.object_exists, cleaned)
 
     def get_commit_parents(self, commit_sha: str) -> CommitParentsInfo:
         """Returns parent OIDs plus root vs shallow-graft classification."""
         return inspect_commit_parents(self._layout, self._run_git, commit_sha,
                                       self._parents_cache)
+
+    def resolve_first_parent_base(
+        self,
+        commit_sha: str,
+    ) -> tuple[CommitParentsInfo, str]:
+        """Resolves `(info, first_parent_or_empty_tree_oid)` checking shallow grafts."""
+        info, parent_oid = resolve_first_parent(
+            self._layout,
+            self._run_git,
+            self.object_exists,
+            commit_sha,
+            self._parents_cache,
+        )
+        base_oid = (parent_oid if parent_oid is not None else
+                    resolve_empty_tree_oid(
+                        self._layout.worktree_root or self._layout.gitdir,
+                        object_format=self.object_format,
+                    ))
+        return info, base_oid
 
     def assert_linear_parent_chain(
         self,
@@ -185,18 +190,9 @@ class GitBlobCommitFileProvider(CommitFileProvider):
         """
         ref = validate_git_ref(tree_ref, label="tree or commit")
         key = ref.lower() if is_commit_oid(ref) else ref
-        if key in self._tree_cache:
-            return self._tree_cache[key]
-        res = self._run_git(
-            ["ls-tree", "-r", "-l", "-z", "--end-of-options", ref])
-        if not res.ok:
-            err = res.stderr.strip() or f"exit {res.returncode}"
-            raise CommitFileProviderError(
-                f"Failed to list tree for {ref!r}: {err}",
-                error_code="LS_TREE_FAILED")
-        tree_index = parse_ls_tree_z(res.stdout, ref)
-        self._tree_cache[key] = tree_index
-        return tree_index
+        if key not in self._tree_cache:
+            self._tree_cache[key] = load_tree_index_via_git(self._run_git, ref)
+        return self._tree_cache[key]
 
     def is_tree_cached(self, tree_ref: str) -> bool:
         """Returns True if `tree_ref`'s `ls-tree` index is already hydrated."""
@@ -282,24 +278,15 @@ class GitBlobCommitFileProvider(CommitFileProvider):
         if cache_key in self._blob_cache:
             self._blob_cache.move_to_end(cache_key)
             return self._blob_cache[cache_key]
-        res = self._run_git(["cat-file", "blob", entry.blob_oid])
-        if not res.ok:
-            if res.timed_out:
-                raise CommitFileProviderError(
-                    f"Timed out reading blob {entry.blob_oid[:12]} for "
-                    f"{norm!r} after {self._timeout_sec}s.",
-                    error_code="CAT_FILE_TIMEOUT",
-                    remediation="Retry or pass a larger timeout_sec.")
-            err = res.stderr.strip() or f"exit {res.returncode}"
-            raise CommitFileProviderError(
-                f"Unable to read blob for {norm!r}: {err}",
-                error_code="CAT_FILE_FAILED")
-        text = verify_and_decode_blob_text(res.stdout,
-                                           norm,
-                                           blob_oid=entry.blob_oid,
-                                           layout=self._layout,
-                                           encoding_errors=encoding_errors,
-                                           max_bytes=max_bytes)
+        text = read_indexed_blob_text(
+            self._layout,
+            self._run_git,
+            entry.blob_oid,
+            norm,
+            max_bytes=max_bytes,
+            encoding_errors=encoding_errors,
+            timeout_sec=self._timeout_sec,
+        )
         self._cache_put(cache_key, text)
         return text
 
@@ -349,17 +336,22 @@ class GitBlobCommitFileProvider(CommitFileProvider):
         key = ref.lower() if is_commit_oid(ref) else ref
         if key in self._tree_cache:
             return self._tree_cache[key].blob_oids.get(clean)
-        res = self._run_git(
-            ["ls-tree", "-z", "--end-of-options", ref, "--", clean])
-        if not res.ok:
-            return None
-        parsed = parse_ls_tree_single_entry(res.stdout)
-        if parsed is None:
-            return None
-        obj_type, oid, path = parsed
-        if obj_type == "blob" and path == clean and is_commit_oid(oid):
-            return oid
-        return None
+        return lookup_blob_oid_at_ref(self._run_git, ref, clean)
+
+    def _read_side_text_and_oid(
+        self,
+        commit_oid: str,
+        norm_path: str,
+        max_bytes: int | None,
+        encoding_errors: EncodingErrorMode,
+    ) -> tuple[str | None, str | None]:
+        text = self.read_blob_text(commit_oid,
+                                   norm_path,
+                                   max_bytes=max_bytes,
+                                   encoding_errors=encoding_errors)
+        oid = (self.lookup_single_blob_oid(commit_oid, norm_path)
+               if text is not None else None)
+        return text, oid
 
     def read_file_pair(
         self,
@@ -387,21 +379,13 @@ class GitBlobCommitFileProvider(CommitFileProvider):
             if parent_oid is None:
                 pre_text = ""
             else:
-                pre_text = self.read_blob_text(parent_oid,
-                                               norm_old,
-                                               max_bytes=max_bytes,
-                                               encoding_errors=encoding_errors)
-                if pre_text is not None:
-                    pre_oid = self.lookup_single_blob_oid(parent_oid, norm_old)
-        post_text, post_oid = None, None
-        if norm_new is not None:
-            post_text = self.read_blob_text(info.commit_sha,
-                                            norm_new,
-                                            max_bytes=max_bytes,
-                                            encoding_errors=encoding_errors)
-            if post_text is not None:
-                post_oid = self.lookup_single_blob_oid(info.commit_sha,
-                                                       norm_new)
+                pre_text, pre_oid = self._read_side_text_and_oid(
+                    parent_oid, norm_old, max_bytes, encoding_errors)
+        post_text, post_oid = (
+            self._read_side_text_and_oid(info.commit_sha, norm_new, max_bytes,
+                                         encoding_errors)
+            if norm_new is not None else (None, None)
+        )
         return PrePostFilePair(old_path=norm_old,
                                new_path=norm_new,
                                pre_text=pre_text,
