@@ -25,16 +25,46 @@ Implements the 3-stage architecture validated on the 13-week Gerrit review bench
   - Stage 2 Refutation Verifier (`build_refutation_verifier_prompt`, `apply_verifier_decisions`):
     verifies candidate `blocking` findings against enclosing source context before they can block
     a Gerrit upload.
+
+Delegates schema/pre-image verification to `review_gate_schema`, `stage_funnel`
+and telemetry contracts to `review_gate_metrics`, unified diff slicing and span
+counting to `review_gate_diff`, Stage 1->2 normalization and verifier execution
+to `review_gate_verifier`, and diff-bounded payload rendering to
+`review_aggregation`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-import json
+from collections.abc import Mapping
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Final
 
+from commands.harness.review_gate_diff import (
+    count_code_lines_changed,
+    extract_diff_spans_map,
+    extract_manifest_diff_text,
+    filter_unified_diff_to_lines,
+    incremental_changed_lines,
+)
+from commands.harness.review_gate_schema import (
+    BLOCKING_CAPABLE_CATEGORIES as BLOCKING_CAPABLE_CATEGORIES,
+    BLOCKING_CAPABLE_SPECIALISTS as BLOCKING_CAPABLE_SPECIALISTS,
+    CODE_REVIEW_EXTENSIONS as CODE_REVIEW_EXTENSIONS,
+    NEAR_HUNK_SNAP_DISTANCE as NEAR_HUNK_SNAP_DISTANCE,
+    SEVERITY_RANK as SEVERITY_RANK,
+    VERIFIER_SCHEMA as VERIFIER_SCHEMA,
+    normalize_line_map,
+    normalize_repo_rel_path,
+)
+from commands.harness.review_gate_verifier import (
+    MAX_VERIFIER_CANDIDATES as MAX_VERIFIER_CANDIDATES,
+    apply_verifier_decisions as apply_verifier_decisions,
+    apply_verifier_to_specialist_outputs as apply_verifier_to_specialist_outputs,
+    build_refutation_verifier_prompt as build_refutation_verifier_prompt,
+    collect_blocking_candidates as collect_blocking_candidates,
+    normalize_stage1_outputs as normalize_stage1_outputs,
+)
 from commands.harness.review_targets import parse_unified_diff_hunk_entries
 from lib.commit_dialect_inputs import (
     expand_repo_path,
@@ -52,6 +82,7 @@ from lib.commit_dialects import (
 )
 from lib.commit_file_provider import CommitFileProvider
 from lib.formal.stage0_tree_checks import (
+    BAZEL_SYNTAX_ERROR_CODE,
     append_companion_headers,
     check_bazel_file_stage0,
     check_cpp_file_stage0,
@@ -59,11 +90,7 @@ from lib.formal.stage0_tree_checks import (
     require_commit_sha,
 )
 from lib.formal.stage0_tree_checks_candidates import (
-    DEFAULT_MAX_VERIFIER_CANDIDATES,
     IndexedBlockingCandidate as IndexedBlockingCandidate,
-    apply_decisions_to_findings,
-    apply_decisions_to_specialist_outputs,
-    build_verifier_candidate_payload,
     index_blocking_candidates as index_blocking_candidates,
     index_specialist_output_candidates as index_specialist_output_candidates,
 )
@@ -71,78 +98,7 @@ from lib.formal.stage0_tree_checks_candidates import (
 CONTEXT_WINDOW_RADIUS: int = 45
 MAX_ENCLOSING_CHARS_PER_FILE: int = 12000
 MAX_ENCLOSING_TOTAL_CHARS: int = 48000
-MAX_VERIFIER_CANDIDATES: int = DEFAULT_MAX_VERIFIER_CANDIDATES
-NEAR_HUNK_SNAP_DISTANCE: int = 8
 LITE_SWARM_MAX_CODE_LINES: int = 30
-
-CODE_REVIEW_EXTENSIONS: frozenset[str] = frozenset({
-    ".c",
-    ".cc",
-    ".cpp",
-    ".cxx",
-    ".h",
-    ".hh",
-    ".hpp",
-    ".hxx",
-    ".py",
-    ".kt",
-    ".kts",
-    ".java",
-    ".rs",
-    ".go",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".jsx",
-    ".sh",
-    ".bash",
-    ".mm",
-    ".m",
-    ".proto",
-})
-
-BLOCKING_CAPABLE_SPECIALISTS: frozenset[str] = frozenset({
-    "stage0-deterministic",
-    "concurrency-and-safety-auditor",
-    "unicode-and-platform-auditor",
-    "control-flow-auditor",
-})
-
-BLOCKING_CAPABLE_CATEGORIES: frozenset[str] = frozenset({
-    "concurrency",
-    "unicode",
-    "logic",
-    "contracts",
-    "build",
-})
-
-SEVERITY_RANK: dict[str, int] = {
-    "blocking": 0,
-    "warning": 1,
-    "nit": 2,
-}
-
-VERIFIER_SCHEMA: dict[str, Any] = {
-    "type": "OBJECT",
-    "properties": {
-        "decisions": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "candidate_index": {"type": "INTEGER"},
-                    "action": {
-                        "type": "STRING",
-                        "enum": ["keep_blocking", "downgrade_warning", "drop"],
-                    },
-                    "reason": {"type": "STRING"},
-                },
-                "required": ["candidate_index", "action", "reason"],
-            },
-        },
-    },
-    "required": ["decisions"],
-}
 
 _STAGE0_BLOCKING_COMMIT_CODES: Final[frozenset[str]] = frozenset({
     "FORBIDDEN_TRAILER",
@@ -266,11 +222,6 @@ def _check_commit_message_stage0(
     ]
 
 
-def _extract_diff_text(target_manifest: dict[str, Any]) -> str:
-    """Returns the unified diff string from `target_manifest` (`diff_text` or `unified_diff`)."""
-    return str(target_manifest.get("diff_text") or target_manifest.get("unified_diff") or "")
-
-
 def run_deterministic_stage0(
     target_manifest: dict[str, Any],
     repo_dir: str | Path = ".",
@@ -285,31 +236,54 @@ def run_deterministic_stage0(
     repo_root = _resolve_manifest_repo_root(target_manifest, repo_dir)
     commit_msg = str(target_manifest.get("commit_message") or "")
     commit_spec = resolve_manifest_commit_dialect(target_manifest, repo_dir=repo_dir)
-    diff_text = _extract_diff_text(target_manifest)
-    hunk_entries = parse_unified_diff_hunk_entries(diff_text)
+    diff_text = extract_manifest_diff_text(target_manifest)
+    allowed_map = incremental_changed_lines(target_manifest)
+    if allowed_map is not None:
+        scoped_diff = filter_unified_diff_to_lines(
+            diff_text,
+            allowed_map,
+            removed_lines_by_file=target_manifest.get("removed_lines_by_file"),
+        )
+        hunk_entries = parse_unified_diff_hunk_entries(scoped_diff)
+    else:
+        hunk_entries = parse_unified_diff_hunk_entries(diff_text)
 
     findings = _check_commit_message_stage0(commit_msg, dialect=commit_spec)
     for file_path, entries in hunk_entries.items():
         if file_path.endswith(("BUILD.bazel", "BUILD")):
-            findings.extend(
-                check_bazel_file_stage0(
-                    file_path,
-                    entries,
-                    repo_root,
-                    commit_file_provider=commit_file_provider,
-                    commit_sha=effective_sha,
-                )
+            bazel_findings = check_bazel_file_stage0(
+                file_path,
+                entries,
+                repo_root,
+                commit_file_provider=commit_file_provider,
+                commit_sha=effective_sha,
             )
+            if allowed_map is not None:
+                ok_lines = allowed_map.get(
+                    normalize_repo_rel_path(file_path, strip_git_prefix=False),
+                    set(),
+                )
+                bazel_findings = [
+                    f for f in bazel_findings
+                    if f.get("line") in ok_lines
+                    or f.get("code") == BAZEL_SYNTAX_ERROR_CODE
+                ]
+            findings.extend(bazel_findings)
         if file_path.endswith((".cc", ".cpp", ".h", ".hpp", ".c")):
-            findings.extend(
-                check_cpp_file_stage0(
-                    file_path,
-                    entries,
-                    repo_root,
-                    commit_file_provider=commit_file_provider,
-                    commit_sha=effective_sha,
-                )
+            cpp_findings = check_cpp_file_stage0(
+                file_path,
+                entries,
+                repo_root,
+                commit_file_provider=commit_file_provider,
+                commit_sha=effective_sha,
             )
+            if allowed_map is not None:
+                ok_lines = allowed_map.get(
+                    normalize_repo_rel_path(file_path, strip_git_prefix=False),
+                    set(),
+                )
+                cpp_findings = [f for f in cpp_findings if f.get("line") in ok_lines]
+            findings.extend(cpp_findings)
 
     return [
         {
@@ -354,8 +328,37 @@ def build_enclosing_file_context(
         target_manifest, commit_file_provider, commit_sha
     )
     repo_root = _resolve_manifest_repo_root(target_manifest, repo_dir)
-    diff_text = _extract_diff_text(target_manifest)
-    hunk_entries = parse_unified_diff_hunk_entries(diff_text)
+    diff_text = extract_manifest_diff_text(target_manifest)
+    allowed_map = incremental_changed_lines(target_manifest)
+    if allowed_map is not None:
+        raw_removed = target_manifest.get("removed_lines_by_file")
+        scoped_diff = filter_unified_diff_to_lines(
+            diff_text, allowed_map, removed_lines_by_file=raw_removed,
+        )
+        rem_map = normalize_line_map(raw_removed)
+        scoped_spans = extract_diff_spans_map(scoped_diff)
+        hunk_entries: dict[str, list[tuple[int, str]]] = {}
+        for path, entries in parse_unified_diff_hunk_entries(scoped_diff).items():
+            norm_path = normalize_repo_rel_path(path, strip_git_prefix=False)
+            span = scoped_spans.get(norm_path)
+            old_p = (
+                span.old_path
+                if span is not None and span.old_path != norm_path
+                and span.old_path not in scoped_spans
+                else None
+            )
+            ok = allowed_map.get(norm_path) or set()
+            if old_p:
+                ok = ok | (allowed_map.get(old_p) or set())
+            has_rem = bool(rem_map.get(norm_path) or (old_p and rem_map.get(old_p)))
+            kept = [
+                (ln, txt) for ln, txt in entries
+                if ln in ok or (has_rem and txt.startswith(("-", "@@")))
+            ]
+            if kept:
+                hunk_entries[path] = kept
+    else:
+        hunk_entries = parse_unified_diff_hunk_entries(diff_text)
     if not hunk_entries:
         return "(no changed files)"
 
@@ -383,7 +386,14 @@ def build_enclosing_file_context(
         if not file_lines:
             continue
 
-        mod_lines = sorted({ln for ln, _ in entries if 1 <= ln <= len(file_lines)})
+        mod_lines = sorted({
+            min(ln, len(file_lines))
+            if txt.startswith(("-", "@@")) and ln == len(file_lines) + 1
+            else ln
+            for ln, txt in entries
+            if 1 <= ln <= len(file_lines)
+            or (txt.startswith(("-", "@@")) and ln == len(file_lines) + 1)
+        })
         if not mod_lines:
             continue
         mod_set = set(mod_lines)
@@ -396,14 +406,20 @@ def build_enclosing_file_context(
                 f"{'+' if ln in mod_set else ' '} {ln:4d}: {file_lines[ln - 1]}"
                 for ln in range(start, end + 1)
             ]
-            block = f"--- {file_path} (lines {start}..{end} of {len(file_lines)}) ---\n" + "\n".join(numbered)
+            block = (
+                f"--- {file_path} (lines {start}..{end} of {len(file_lines)}) ---\n"
+                + "\n".join(numbered)
+            )
             if file_chars + len(block) > per_file_budget and file_snippets:
                 break
             file_snippets.append(block)
             file_chars += len(block)
 
         if file_snippets:
-            section_text = f"### Enclosing File Context: `{file_path}`\n" + "\n\n".join(file_snippets)
+            section_text = (
+                f"### Enclosing File Context: `{file_path}`\n"
+                + "\n\n".join(file_snippets)
+            )
             sections.append(section_text)
             total_chars += len(section_text)
             append_companion_headers(
@@ -418,148 +434,6 @@ def build_enclosing_file_context(
             )
 
     return "\n\n".join(sections) if sections else "(enclosing file context unavailable)"
-
-
-def normalize_stage1_outputs(
-    raw_results: list[dict[str, Any]],
-    changed_lines_by_file: dict[str, set[int]],
-) -> list[dict[str, Any]]:
-    """Normalizes Stage 1 findings: caps advisory categories at `warning` and snaps near-hunk lines."""
-    normalized_results: list[dict[str, Any]] = []
-    for res in raw_results:
-        spec_name = str(res.get("specialist") or "")
-        spec_can_block = spec_name in BLOCKING_CAPABLE_SPECIALISTS
-        cleaned_findings: list[dict[str, Any]] = []
-        for raw_f in res.get("findings") or []:
-            if not isinstance(raw_f, dict):
-                continue
-            f = dict(raw_f)
-            sev = str(f.get("severity") or "warning").lower().strip()
-            cat = str(f.get("category") or "complexity").lower().strip()
-            if sev == "blocking" and not (
-                spec_name == "stage0-deterministic"
-                or (spec_can_block and cat in BLOCKING_CAPABLE_CATEGORIES)
-            ):
-                sev = "warning"
-            f["severity"] = sev
-            f["category"] = cat
-
-            fpath = str(f.get("file") or "").strip()
-            line_num = int(f.get("line") or 0)
-            valid_lines = changed_lines_by_file.get(fpath, set())
-            if fpath != "COMMIT_MSG" and valid_lines and line_num not in valid_lines:
-                nearest = min(valid_lines, key=lambda valid_ln: abs(valid_ln - line_num))
-                if abs(nearest - line_num) <= NEAR_HUNK_SNAP_DISTANCE:
-                    f["line"] = nearest
-
-            cleaned_findings.append(f)
-
-        cleaned_findings.sort(
-            key=lambda item: SEVERITY_RANK.get(str(item.get("severity", "nit")), 3)
-        )
-        normalized_results.append({
-            **res,
-            "findings": cleaned_findings,
-        })
-    return normalized_results
-
-
-def collect_blocking_candidates(
-    stage1_findings: list[dict[str, Any]],
-    *,
-    max_candidates: int = MAX_VERIFIER_CANDIDATES,
-) -> list[dict[str, Any]]:
-    """Returns up to `max_candidates` un-reordered LLM `blocking` findings.
-
-    For priority-reordered Stage 2 verification, call
-    `index_blocking_candidates(..., priority_key=...)` directly so each record
-    retains its `origin_ordinal` into `apply_verifier_decisions(..., indexed_candidates=...)`.
-    """
-    indexed = index_blocking_candidates(
-        stage1_findings,
-        max_candidates=max_candidates,
-    )
-    return [dict(rec.finding) for rec in indexed]
-
-
-def build_refutation_verifier_prompt(
-    target_manifest: dict[str, Any],
-    blocking_candidates: Sequence[Mapping[str, Any] | IndexedBlockingCandidate],
-    enclosing_context: str,
-) -> str:
-    """Builds the Stage 2 Refutation Verifier prompt to audit candidate `blocking` findings."""
-    candidates_json = json.dumps(
-        build_verifier_candidate_payload(blocking_candidates),
-        indent=2,
-        ensure_ascii=False,
-    )
-    diff_text = _extract_diff_text(target_manifest)
-    if len(diff_text) > 45000:
-        diff_text = diff_text[:45000] + "\n... [diff truncated] ..."
-
-    return (
-        "You are the **Stage 2 Refutation Verifier** for the Android Emulator Pre-Upload Review Gate.\n"
-        "Your job is to protect engineers from false-positive blocking reviews while ensuring genuine "
-        "severe defects remain `keep_blocking`.\n\n"
-        "### Verification Rules\n"
-        "For EVERY candidate blocking finding below, inspect the Enclosing File Context and Unified Diff:\n"
-        "1. **`keep_blocking`**: Choose this when the finding identifies a plausible or definite runtime bug, "
-        "race condition, deadlock, memory/lifetime/handle leak, missing null/bounds/status check, API or "
-        "state-machine bug, cross-platform/Unicode bug, or build breakage in the changed code — unless "
-        "you can point to an explicit line in the Enclosing File Context that ALREADY handles or prevents it.\n"
-        "2. **`downgrade_warning`**: Choose this when the finding is a valid improvement, design/architecture "
-        "concern, error-message improvement, or edge-case hardening, OR when you are uncertain whether it is "
-        "a hard runtime bug. NEVER use `drop` for plausible code issues — prefer `downgrade_warning` so "
-        "useful engineering feedback is preserved without blocking upload!\n"
-        "3. **`drop`**: Choose this ONLY when you can prove from the Enclosing File Context or Diff that the "
-        "finding is factually false (e.g., the lock/check/include it claims is missing is explicitly present "
-        "in the file, or it contradicts the code on that line).\n\n"
-        f"### Candidate Blocking Findings\n```json\n{candidates_json}\n```\n\n"
-        f"### Enclosing File Context\n```text\n{enclosing_context}\n```\n\n"
-        f"### Unified Diff\n```diff\n{diff_text}\n```\n"
-    )
-
-
-def apply_verifier_decisions(
-    stage0_findings: list[dict[str, Any]],
-    stage1_findings: list[dict[str, Any]],
-    verifier_result: dict[str, Any] | None,
-    *,
-    indexed_candidates: Sequence[IndexedBlockingCandidate] | None = None,
-    max_candidates: int = MAX_VERIFIER_CANDIDATES,
-) -> list[dict[str, Any]]:
-    """Applies Stage 2 Verifier decisions keyed by `origin_ordinal`.
-
-    Overflow candidates beyond `max_candidates` (or absent from
-    `indexed_candidates`) remain `"keep_blocking"`.
-    """
-    return apply_decisions_to_findings(
-        stage0_findings,
-        stage1_findings,
-        verifier_result,
-        indexed_candidates=indexed_candidates,
-        max_candidates=max_candidates,
-    )
-
-
-def apply_verifier_to_specialist_outputs(
-    specialist_outputs: list[dict[str, Any]],
-    verifier_result: dict[str, Any] | None,
-    *,
-    indexed_candidates: Sequence[IndexedBlockingCandidate] | None = None,
-    max_candidates: int = MAX_VERIFIER_CANDIDATES,
-) -> list[dict[str, Any]]:
-    """Applies Stage 2 Verifier decisions keyed by `origin_ordinal` to outputs.
-
-    Overflow candidates beyond `max_candidates` (or absent from
-    `indexed_candidates`) remain `"keep_blocking"`.
-    """
-    return apply_decisions_to_specialist_outputs(
-        specialist_outputs,
-        verifier_result,
-        indexed_candidates=indexed_candidates,
-        max_candidates=max_candidates,
-    )
 
 
 def classify_review_risk_tier(
@@ -588,13 +462,13 @@ def classify_review_risk_tier(
     stage0_blocking = sum(1 for f in stage0_findings if f.get("severity") == "blocking")
 
     changed_map = target_manifest.get("changed_lines_by_file") or {}
-    code_files: list[str] = []
-    code_lines_changed = 0
-    for fpath, lines in changed_map.items():
-        ext = PurePosixPath(str(fpath)).suffix.lower()
-        if ext in CODE_REVIEW_EXTENSIONS:
-            code_files.append(str(fpath))
-            code_lines_changed += len(lines or [])
+    code_files, code_lines_changed = count_code_lines_changed(
+        extract_manifest_diff_text(target_manifest),
+        changed_map,
+        CODE_REVIEW_EXTENSIONS,
+        is_incremental=(target_manifest.get("review_scope") == "incremental"),
+        removed_lines_by_file=target_manifest.get("removed_lines_by_file"),
+    )
 
     try:
         stage0_max_code_lines = max(
@@ -621,3 +495,28 @@ def classify_review_risk_tier(
     }
 
 
+__all__ = [
+    "BLOCKING_CAPABLE_CATEGORIES",
+    "BLOCKING_CAPABLE_SPECIALISTS",
+    "CODE_REVIEW_EXTENSIONS",
+    "CONTEXT_WINDOW_RADIUS",
+    "IndexedBlockingCandidate",
+    "LITE_SWARM_MAX_CODE_LINES",
+    "MAX_ENCLOSING_CHARS_PER_FILE",
+    "MAX_ENCLOSING_TOTAL_CHARS",
+    "MAX_VERIFIER_CANDIDATES",
+    "NEAR_HUNK_SNAP_DISTANCE",
+    "SEVERITY_RANK",
+    "VERIFIER_SCHEMA",
+    "apply_verifier_decisions",
+    "apply_verifier_to_specialist_outputs",
+    "build_enclosing_file_context",
+    "build_refutation_verifier_prompt",
+    "classify_review_risk_tier",
+    "collect_blocking_candidates",
+    "index_blocking_candidates",
+    "index_specialist_output_candidates",
+    "normalize_stage1_outputs",
+    "resolve_manifest_commit_dialect",
+    "run_deterministic_stage0",
+]
