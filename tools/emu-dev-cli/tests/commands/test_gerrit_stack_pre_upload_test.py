@@ -33,16 +33,22 @@ if SRC_DIR not in sys.path:
 
 from commands.gerrit import register_parser
 from commands.gerrit.stack import PreUploadArgs, PreUploadReport, Severity, StackPreUploadCommand
+from commands.gerrit.stack.error_message_check import (
+    is_secret_identifier,
+    leaked_cpp_secrets,
+)
 from commands.gerrit.stack.pre_upload import TargetCollector, render_pre_upload_report
 from commands.gerrit.stack.pre_upload_checks import (
     CommitMessageCheck,
-    PreUploadTarget,
     cc_binary_calls,
-    is_secret_identifier,
-    leaked_cpp_secrets,
+)
+from commands.gerrit.stack.pre_upload_types import PreUploadTarget
+from lib.commit_dialects import (
+    CommitDialect,
+    DialectSpec,
+    get_dialect_spec,
     non_imperative_lead_word,
 )
-from lib.commit_dialects import CommitDialect, DialectSpec, get_dialect_spec
 from testlib.git_repo import TempGitRepo
 from core.context import ExecutionContext
 from core.dispatcher import CliDispatcher, OutputRenderer

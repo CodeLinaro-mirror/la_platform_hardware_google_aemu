@@ -17,19 +17,19 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any
 
-from commands.gerrit.stack.pre_upload_checks import (
-    CHECK_NAMES,
-    DEFAULT_CHECKS,
+from commands.gerrit.stack.pre_upload_checks import CHECK_NAMES, DEFAULT_CHECKS
+from commands.gerrit.stack.pre_upload_types import (
     ChangedFile,
     Finding,
+    PreUploadArgs,
     PreUploadCheck,
+    PreUploadReport,
     PreUploadTarget,
     Severity,
+    TargetResult,
 )
 from commands.harness.code_guardrails import is_goldfish_root_dir
 from commands.harness.review_targets import parse_unified_diff_hunk_entries
@@ -163,93 +163,6 @@ class TargetCollector:
                 yield ChangedFile(path, lines, content)
 
 
-@dataclass(frozen=True)
-class TargetResult:
-    """Findings for one audited commit (or the working tree)."""
-
-    label: str
-    commit: str
-    subject: str
-    findings: tuple[Finding, ...]
-    skipped: tuple[str, ...]
-
-    def count(self, severity: Severity) -> int:
-        return sum(1 for f in self.findings if f.severity == severity)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "label": self.label,
-            "commit": self.commit,
-            "subject": self.subject,
-            "errors": self.count(Severity.ERROR),
-            "warnings": self.count(Severity.WARNING),
-            "skipped": list(self.skipped),
-            "findings": [finding.to_dict() for finding in self.findings],
-        }
-
-
-@dataclass(frozen=True)
-class PreUploadReport(Mapping[str, Any]):
-    """Structured output of `gerrit stack pre-upload`."""
-
-    repo: str
-    mode: str
-    base: str
-    checks: tuple[str, ...]
-    strict: bool
-    targets: tuple[TargetResult, ...]
-
-    @property
-    def errors(self) -> int:
-        return sum(t.count(Severity.ERROR) for t in self.targets)
-
-    @property
-    def warnings(self) -> int:
-        return sum(t.count(Severity.WARNING) for t in self.targets)
-
-    @property
-    def passed(self) -> bool:
-        """False when an error, or under `--strict` a warning, blocks the upload."""
-        return self.errors == 0 and not (self.strict and self.warnings)
-
-    @property
-    def summary(self) -> str:
-        count = len(self.targets)
-        if not count:
-            return (
-                f"Nothing to audit: {self.base}..HEAD has no commits. "
-                "Pass --commit <ref> or --working-tree to audit something else."
-            )
-        noun = "target" if count == 1 else "targets"
-        verdict = "ready to upload" if self.passed else "fix before uploading"
-        return (
-            f"Pre-upload audit of {count} {noun}: {self.errors} error(s), "
-            f"{self.warnings} warning(s); {verdict}."
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "repo": self.repo,
-            "mode": self.mode,
-            "base": self.base,
-            "checks": list(self.checks),
-            "strict": self.strict,
-            "passed": self.passed,
-            "errors": self.errors,
-            "warnings": self.warnings,
-            "targets": [target.to_dict() for target in self.targets],
-        }
-
-    def __getitem__(self, key: str) -> Any:
-        return self.to_dict()[key]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self.to_dict())
-
-    def __len__(self) -> int:
-        return len(self.to_dict())
-
-
 _SEVERITY_MARKS = {Severity.ERROR: "✗", Severity.WARNING: "⚠"}
 
 
@@ -269,19 +182,6 @@ def render_pre_upload_report(report: PreUploadReport) -> str:
             lines.append(f"      fix: {finding.remediation}")
         lines.extend(f"  - skipped {reason}" for reason in target.skipped)
     return "\n".join(lines)
-
-
-@dataclass(frozen=True)
-class PreUploadArgs:
-    """Validated arguments for `StackPreUploadCommand`."""
-
-    repo: str = "."
-    commit: str = ""
-    base: str = ""
-    working_tree: bool = False
-    message_file: str = ""
-    checks: tuple[str, ...] = ()
-    strict: bool = False
 
 
 def run_checks(target: PreUploadTarget, checks: Sequence[PreUploadCheck]) -> TargetResult:

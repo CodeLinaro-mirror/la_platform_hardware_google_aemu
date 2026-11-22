@@ -272,7 +272,6 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/gerrit/services/queue_service.py": 2869,
     "src/commands/gerrit/services/vote_submit_service.py": 1846,
     "src/commands/gerrit/sidecar_updater.py": 714,
-    "src/commands/gerrit/stack/pre_upload_checks.py": 802,
     "src/commands/gerrit/stack/status.py": 1009,
     "src/commands/gerrit/stack/sync.py": 1433,
     "src/commands/gerrit/stack/watch.py": 582,
