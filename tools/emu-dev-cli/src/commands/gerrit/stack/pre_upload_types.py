@@ -17,13 +17,14 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from commands.harness.code_guardrails import CPP_EXTENSIONS
 from lib.commit_dialects import DialectSpec
+from lib.formal.anchors import FileDiffLineSpans, split_blob_lines
 
 COMMIT_MSG_PATH = "/COMMIT_MSG"
 MAX_SNIPPET_CHARS = 80
@@ -32,6 +33,7 @@ CHECK_COMMIT_MESSAGE = "commit-message"
 CHECK_CC_BINARY_MANIFEST = "cc-binary-manifest"
 CHECK_ERROR_MESSAGES = "error-messages"
 CHECK_LIBRARY_REUSE = "library-reuse"
+CHECK_FORMAL_SPEC_HYGIENE = "formal-spec-hygiene"
 
 
 class Severity(str, Enum):
@@ -78,6 +80,8 @@ class ChangedFile:
     path: str
     added_lines: Mapping[int, str]
     content: str = ""
+    removed_lines: Mapping[int, str] = field(default_factory=dict)
+    is_deleted: bool = False
 
     @property
     def suffix(self) -> str:
@@ -101,12 +105,20 @@ class ChangedFile:
                 or any(p in ("tests", "testing") for p in parts))
 
     def content_lines(self) -> list[str]:
-        return self.content.splitlines()
+        return list(split_blob_lines(self.content))
 
 
 @dataclass(frozen=True)
 class PreUploadTarget:
-    """One unit the audit inspects: a commit, or the uncommitted working tree."""
+    """One unit the audit inspects: a commit, or the uncommitted working tree.
+
+    Attributes:
+        diff_text: Raw unified diff text for the target, used as fallback when
+            `diff_spans` is `None`.
+        diff_spans: Optional pre-parsed `FileDiffLineSpans` for working-tree
+            targets; when non-`None`, formal hygiene consumes these directly so
+            `diff_text` is not re-parsed.
+    """
 
     label: str
     commit: str
@@ -115,11 +127,14 @@ class PreUploadTarget:
     is_goldfish: bool
     repo_root: Path | None = None
     dialect_spec: DialectSpec | None = None
+    diff_text: str = ""
+    diff_spans: tuple[FileDiffLineSpans, ...] | None = None
 
     @property
     def subject(self) -> str:
         message = (self.commit_message or "").strip()
-        return message.splitlines()[0] if message else ""
+        lines = split_blob_lines(message)
+        return lines[0] if lines else ""
 
 
 class PreUploadCheck(ABC):
