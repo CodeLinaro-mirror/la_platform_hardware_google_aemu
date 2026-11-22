@@ -163,6 +163,7 @@ py_library(
             "benchmarks/*.json",
             "benchmarks/*.md",
             "docs/**/*.md",
+            "docs/verification/**/*.json",
             "harness/plugin/**",
             "skills/*.md",
             "src/templates/*.html",
@@ -218,6 +219,7 @@ _EMU_CORE_TESTLIB_SRCS = [
     "tests/testlib/__init__.py",
     "tests/testlib/gerrit_fakes.py",
     "tests/testlib/git_repo.py",
+    "tests/testlib/repo_tree.py",
 ]
 
 py_library(
@@ -322,6 +324,11 @@ TEST_EXTRA_DATA = {
     "tests/core/architecture_ratchet_test.py": [":ratchet_test_tree_data"],
     "tests/core/web_preview_sandbox_test.py": [
         "@rules_nodejs//nodejs:current_node_toolchain",
+    ],
+    "tests/formal/manifest_test.py": [
+        ":ratchet_test_tree_data",
+        "AGENTS.md",
+        "src/launcher.cpp",
     ],
     "tests/gerrit/ui_assets_test.py": [
         "@rules_nodejs//nodejs:current_node_toolchain",

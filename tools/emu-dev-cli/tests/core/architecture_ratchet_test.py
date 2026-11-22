@@ -33,6 +33,7 @@ import unittest
 import warnings
 
 from core import architecture_policies as ap
+from testlib.repo_tree import is_bazel_generated_path
 
 # Non-dereferencing root keeps runfiles resolution inside the Bazel sandbox.
 REPO_ROOT: Path = Path(__file__).absolute().parents[2]
@@ -48,22 +49,12 @@ _MOCK_PROBE_TOKENS: tuple[str, ...] = (
 _CORE_ONLY_PROBE_TOKENS: tuple[str, ...] = ("FakeProcessRunner", "_auth_status")
 
 
-def _is_bazel_generated(parts: tuple[str, ...]) -> bool:
-    """Skips `rules_python` runfiles bootstrap/venv artifacts only."""
-    if any(p.startswith("bazel-") or p.endswith(".runfiles") for p in parts):
-        return True
-    if parts and parts[0].startswith("_") and parts[0].endswith(".venv"):
-        return True
-    return (len(parts) == 1 and parts[0].startswith("_") and
-            parts[0].endswith("_stage2_bootstrap.py"))
-
-
 def iter_all_python_files(root: Path = REPO_ROOT) -> list[Path]:
     """Returns sorted `.py` files under `root` excluding caches/bootstrap."""
     out: list[Path] = []
     for path in sorted(root.rglob("*.py")):
         parts = path.relative_to(root).parts
-        if "__pycache__" in parts or _is_bazel_generated(parts):
+        if "__pycache__" in parts or is_bazel_generated_path(parts):
             continue
         out.append(path)
     return out
