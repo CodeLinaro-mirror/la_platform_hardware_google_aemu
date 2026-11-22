@@ -1888,6 +1888,8 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             (auto_policy, 'gerrit comments "$ACT" --change=123'),
             (human_policy, 'git "--git-dir=$D" push goog HEAD:refs/for/main'),
             (human_policy, 'git "-cuser.email=$E" commit -m "wip"'),
+            (human_policy, "git push {-v,-o} --help goog HEAD:refs/for/main"),
+            (human_policy, "repo upload {-q,--topic} --help ."),
         ):
             out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -1899,6 +1901,321 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                 actor_policy=pol,
             )
             self.assertEqual(out["decision"], HookDecision.DENY.value, msg=bypass_cmd)
+
+    def _init_upload_e2e_workspace(
+        self, name: str
+    ) -> tuple[Path, Path, str, str, str, ActorPolicy, Path]:
+        from testlib.git_repo import TempGitRepo
+
+        ws = self.base_path / name
+        (ws / ".repo").mkdir(parents=True)
+        repo_obj = TempGitRepo(
+            ws / "tools" / "täst_中文_🚀", ref_format="files"
+        ).init(
+            initial_commit_msg="docs: Base\n\nBody.\n\nBug: 1\nTest: unit",
+            initial_branch="main",
+        )
+        base_oid = repo_obj.head_sha()
+        repo_obj.git.run_git(
+            [
+                "remote",
+                "add",
+                "goog",
+                "https://googleplex-android.googlesource.com/platform/test",
+            ],
+            cwd=repo_obj.path,
+            check=True,
+        )
+        repo_obj.update_ref("refs/remotes/goog/main", base_oid)
+        repo_obj.update_ref("refs/remotes/goog/studio-main", base_oid)
+        repo_obj.set_config("branch.main.remote", "goog")
+        repo_obj.set_config("branch.main.merge", "refs/heads/main")
+        c1 = repo_obj.commit_file(
+            "a.py",
+            "x = 1\n",
+            "feat: One\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        c2 = repo_obj.commit_file(
+            "b.py",
+            "y = 2\n",
+            "feat: Two\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        (ws / ".repo" / "manifest.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            "<manifest>\n"
+            '  <remote name="goog" fetch="https://googleplex-android.googlesource.com/"/>\n'
+            '  <default remote="goog" revision="main"/>\n'
+            '  <project path="tools/täst_中文_🚀" name="platform/test"/>\n'
+            "</manifest>\n",
+            encoding="utf-8",
+        )
+        human = ActorPolicy.for_testing(
+            actor_kind=ActorKind.HUMAN,
+            can_mutate_remote=False,
+            state_gate_mode=StateGateMode.ADVISORY,
+        )
+        cache = self.base_path / f"{name}_cache"
+        return ws, repo_obj.path, base_oid, c1, c2, human, cache
+
+    @staticmethod
+    def _seed_clean_swarm_payload(
+        repo: Path, commit: str, cache: Path
+    ) -> None:
+        from commands.harness.review_swarm import prepare_review_swarm_bundle
+
+        bundle = prepare_review_swarm_bundle(
+            commit=commit, repo_dir=repo, cache_root=cache
+        )
+        out_dir = Path(bundle["output_dir"])
+        (out_dir / "gerrit_review_payload.json").write_text(
+            json.dumps({"notify": "OWNER", "comments": {}}), encoding="utf-8"
+        )
+
+    def test_upload_skip_env_does_not_bypass_range_resolution(self) -> None:
+        from commands.harness.upload_guardrails import (
+            evaluate_upload_command,
+            resolve_command_repo_dir,
+        )
+
+        ws, proj, _, _, _, human, cache = self._init_upload_e2e_workspace(
+            "ws_skip_täst_中文_🚀"
+        )
+        # Pre-subcommand `repo --no-pager upload` locates the project dir.
+        self.assertEqual(
+            resolve_command_repo_dir(
+                "repo --no-pager upload --topic t tools/täst_中文_🚀",
+                default_cwd=ws,
+            ),
+            proj.resolve(),
+        )
+        # `AEMU_SKIP_REVIEW_SWARM=1` must NOT bypass 0-refspec or missing project.
+        with mock.patch.dict(os.environ, {"AEMU_SKIP_REVIEW_SWARM": "1"}):
+            bad_zero = evaluate_upload_command(
+                "git push --repo=goog",
+                default_cwd=proj,
+                review_swarm_cache_root=cache,
+                actor_policy=human,
+            )
+            self.assertIsNotNone(bad_zero)
+            assert bad_zero is not None
+            self.assertFalse(bad_zero[0])
+            self.assertIn("[UPLOAD_", bad_zero[1])
+            bad_proj = evaluate_upload_command(
+                "repo --no-pager upload bogus/missing",
+                default_cwd=ws,
+                review_swarm_cache_root=cache,
+                actor_policy=human,
+            )
+            self.assertIsNotNone(bad_proj)
+            assert bad_proj is not None
+            self.assertFalse(bad_proj[0])
+            self.assertIn("[UPLOAD_REPO_PROJECT_NOT_FOUND]", bad_proj[1])
+
+            # `AEMU_SKIP_REVIEW_SWARM=1` must NOT bypass empty `git push` range refusal.
+            with mock.patch(
+                "commands.harness.upload_guardrails.resolve_upload_commit_ranges",
+                return_value=(),
+            ):
+                empty_push = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main",
+                    default_cwd=proj,
+                    review_swarm_cache_root=cache,
+                    actor_policy=human,
+                )
+            self.assertIsNotNone(empty_push)
+            assert empty_push is not None
+            self.assertFalse(empty_push[0])
+            self.assertIn(
+                "Pass an explicit '<src>:refs/for/<branch>' refspec or "
+                "configure 'remote.<name>.push'.",
+                empty_push[1],
+            )
+
+    def test_upload_multi_refspec_and_zero_refspec_git_push_e2e(self) -> None:
+        from commands.harness.upload_guardrails import evaluate_upload_command
+        from testlib.git_repo import TempGitRepo
+
+        _, proj, _, c1, c2, human, cache = self._init_upload_e2e_workspace(
+            "ws_multi_täst_中文_🚀"
+        )
+        self._seed_clean_swarm_payload(proj, c2, cache)
+        v_partial = evaluate_upload_command(
+            "git push goog HEAD~1:refs/for/main HEAD:refs/for/studio-main",
+            default_cwd=proj,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_partial)
+        assert v_partial is not None
+        self.assertFalse(v_partial[0])
+
+        self._seed_clean_swarm_payload(proj, c1, cache)
+        v_multi_ok = evaluate_upload_command(
+            "git push goog HEAD~1:refs/for/main HEAD:refs/for/studio-main",
+            default_cwd=proj,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_multi_ok and v_multi_ok[0], msg=str(v_multi_ok))
+        assert v_multi_ok is not None
+        self.assertIn("2 target commits", v_multi_ok[1])
+
+        # Valid 0-refspec via `remote.goog.push` passes with `--repo=goog`.
+        TempGitRepo(proj).set_config(
+            "remote.goog.push", "HEAD:refs/for/main%wip"
+        )
+        v_zero_ok = evaluate_upload_command(
+            "git push --repo=goog",
+            default_cwd=proj,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_zero_ok and v_zero_ok[0], msg=str(v_zero_ok))
+
+    def test_upload_non_head_ahead_branch_repo_upload_e2e(self) -> None:
+        from commands.harness.upload_guardrails import evaluate_upload_command
+        from testlib.git_repo import TempGitRepo
+
+        ws, proj, base_oid, _, c2, human, cache = (
+            self._init_upload_e2e_workspace("ws_branch_täst_中文_🚀")
+        )
+        self._seed_clean_swarm_payload(proj, c2, cache)
+        repo_obj = TempGitRepo(proj)
+        repo_obj.create_branch(
+            "täst_中文_🚀", start_point=base_oid, checkout=True
+        )
+        c_topic = repo_obj.commit_file(
+            "topic.py",
+            "z = 3\n",
+            "feat: Topic\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        repo_obj.git.run_git(["checkout", "main"], cwd=proj, check=True)
+        v_branch_deny = evaluate_upload_command(
+            "repo --no-pager upload tools/täst_中文_🚀",
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_branch_deny)
+        assert v_branch_deny is not None
+        self.assertFalse(v_branch_deny[0])
+        self._seed_clean_swarm_payload(proj, c_topic, cache)
+        v_branch_ok = evaluate_upload_command(
+            "repo --no-pager upload tools/täst_中文_🚀",
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_branch_ok and v_branch_ok[0], msg=str(v_branch_ok))
+        assert v_branch_ok is not None
+        self.assertIn("2 target commits", v_branch_ok[1])
+
+    def test_upload_bare_repo_projects_gitdir_audits_directly_e2e(self) -> None:
+        from commands.harness.review_targets import resolve_git_repo_dir
+        from commands.harness.upload_guardrails import evaluate_upload_command
+        from testlib.git_repo import TempGitRepo
+
+        ws, proj, _, _, c2, human, cache = self._init_upload_e2e_workspace(
+            "ws_bare_gitdir"
+        )
+        # Clone a bare repo under `<ws>/.repo/projects/tools/demo.git` with no
+        # `tools/demo/.git` checkout; `resolve_git_repo_dir` must inspect
+        # `demo.git` directly instead of falling back to `proj` (`tools/...`).
+        demo_git = ws / ".repo" / "projects" / "tools" / "demo.git"
+        demo_git.parent.mkdir(parents=True, exist_ok=True)
+        TempGitRepo(proj).git.run_git(
+            ["clone", "--bare", str(proj), str(demo_git)],
+            cwd=ws,
+            check=True,
+        )
+        base_oid = TempGitRepo(proj).git.rev_parse(
+            "HEAD~2", cwd=proj, check=True
+        )
+        TempGitRepo(proj).git.run_git(
+            [
+                "--git-dir",
+                str(demo_git),
+                "remote",
+                "add",
+                "goog",
+                "sso://googleplex-android/platform/demo",
+            ],
+            cwd=ws,
+            check=True,
+        )
+        TempGitRepo(proj).git.run_git(
+            [
+                "--git-dir",
+                str(demo_git),
+                "update-ref",
+                "refs/remotes/goog/main",
+                base_oid,
+            ],
+            cwd=ws,
+            check=True,
+        )
+        self.assertEqual(resolve_git_repo_dir(demo_git), demo_git.resolve())
+
+        v_block = evaluate_upload_command(
+            f'git --git-dir="{demo_git}" push goog HEAD:refs/for/main',
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_block)
+        assert v_block is not None
+        self.assertFalse(v_block[0])
+        self.assertIn(str(demo_git.resolve()), v_block[1])
+
+        self._seed_clean_swarm_payload(demo_git, c2, cache)
+        v_ok = evaluate_upload_command(
+            f'git --git-dir="{demo_git}" push goog HEAD:refs/for/main',
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_ok and v_ok[0], msg=str(v_ok))
+
+        # Orphaned linked-worktree gitdir also audits directly via `--git-dir`.
+        wt_dir = TempGitRepo(proj).add_worktree(
+            ws / "orphan_wt", branch="wt-orphan", start_point=c2
+        )
+        wt_sha = TempGitRepo(wt_dir).commit_file(
+            "wt.py",
+            "w = 1\n",
+            "feat: WT commit\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        wt_gd = Path(
+            (wt_dir / ".git")
+            .read_text(encoding="utf-8")
+            .split("gitdir:", 1)[1]
+            .strip()
+        ).resolve()
+        (wt_dir / ".git").unlink()
+        self.assertEqual(resolve_git_repo_dir(wt_gd), wt_gd)
+        # Symlinked and relative paths to orphaned worktree gitdir also resolve.
+        from commands.harness.review_targets import _probe_bare_or_gitdir
+
+        sym_wt_gd = ws / "sym_orphan_wt_gd"
+        os.symlink(wt_gd, sym_wt_gd)
+        self.assertEqual(_probe_bare_or_gitdir(sym_wt_gd), wt_gd)
+        self.assertEqual(resolve_git_repo_dir(sym_wt_gd), wt_gd)
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(ws)
+            self.assertEqual(
+                _probe_bare_or_gitdir(Path("sym_orphan_wt_gd")), wt_gd
+            )
+        finally:
+            os.chdir(orig_cwd)
+        self._seed_clean_swarm_payload(wt_gd, wt_sha, cache)
+        v_wt_ok = evaluate_upload_command(
+            f'git --git-dir="{wt_gd}" push goog HEAD:refs/for/main',
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_wt_ok and v_wt_ok[0], msg=str(v_wt_ok))
 
 
 if __name__ == "__main__":
