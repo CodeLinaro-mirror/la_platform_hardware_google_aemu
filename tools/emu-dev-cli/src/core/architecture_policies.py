@@ -67,7 +67,7 @@ AUTHORIZED_ADAPTER_CEILING_CAPS: Final[Mapping[str, int]] = MappingProxyType({
     "ALL_EXIT_CEILINGS": 24,
     "LIBRARY_EXIT_CEILINGS": 0,
     "RAW_SUBPROCESS_CEILINGS": 43,
-    "SYS_PATH_MUTATION_CEILINGS": 10,
+    "SYS_PATH_MUTATION_CEILINGS": 9,
 })
 
 # Closed allowlist of modules permitted to perform dynamic bootstrap loading.
@@ -153,7 +153,6 @@ SYS_PATH_MUTATION_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "install.py": 1,
     "src/__main__.py": 2,
     "src/commands/crash/advisor.py": 2,
-    "src/commands/harness/guardrails.py": 1,
     "src/commands/harness/terminal_title.py": 1,
     "src/commands/update_cmd.py": 1,
 })
@@ -279,7 +278,7 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/gerrit/stack/watch_service.py": 695,
     "src/commands/harness/__init__.py": 710,
     "src/commands/harness/code_guardrails.py": 587,
-    "src/commands/harness/guardrails.py": 790,
+    "src/commands/harness/guardrails.py": 523,
     "src/commands/harness/review_gate_v2.py": 623,
     "src/commands/harness/review_swarm.py": 573,
     "src/commands/harness/terminal_title.py": 833,
