@@ -58,6 +58,7 @@ from lib.formal.coverage_map_types import (
     FileCoverageDisposition,
     ReceiptCoverageMap,
 )
+from lib.formal.diff_hunk_parser import HUNK_HEADER_RE
 from lib.formal.diff_path_codec import (
     DEV_NULL_PATH,
     PrefixMode,
@@ -90,6 +91,7 @@ __all__ = [
     "FileCoverageDisposition",
     "FileDiffLineSpans",
     "FormalGateError",
+    "HUNK_HEADER_RE",
     "HunkRing",
     "PROOF_MODE_PRECEDENCE",
     "PrefixMode",

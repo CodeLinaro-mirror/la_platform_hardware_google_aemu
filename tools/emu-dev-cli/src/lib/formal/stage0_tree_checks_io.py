@@ -71,17 +71,7 @@ def require_commit_sha(
 
 def candidate_repo_rel_paths(rel_path: str) -> tuple[str, ...]:
     """Returns validated direct, stripped, and mount-prefixed POSIX paths."""
-    try:
-        norm = validate_relative_repo_path(rel_path)
-    except PathContainmentError:
-        return ()
-    out: list[str] = [norm]
-    for prefix in REPO_MOUNT_PREFIXES:
-        cand = (norm[len(prefix):]
-                if norm.startswith(prefix) else f"{prefix}{norm}")
-        if cand and cand not in out:
-            out.append(cand)
-    return tuple(out)
+    return tuple(cand for _, _, cand in _candidate_mount_paths(rel_path))
 
 
 def join_posix_rel(parent: PurePosixPath, name: str) -> str:
@@ -314,6 +304,136 @@ def load_goldfish_headers(
     return (found, loaded)
 
 
+def _candidate_mount_paths(
+    rel_path: str,) -> tuple[tuple[str, str, str], ...]:
+    """Returns `(transform_kind, prefix, candidate_path)` mount variants."""
+    try:
+        norm = validate_relative_repo_path(rel_path)
+    except PathContainmentError:
+        return ()
+    out: list[tuple[str, str, str]] = [("direct", "", norm)]
+    seen: set[str] = {norm}
+    has_known_prefix = any(norm.startswith(p) for p in REPO_MOUNT_PREFIXES)
+    for prefix in REPO_MOUNT_PREFIXES:
+        if norm.startswith(prefix):
+            kind = "strip"
+            cand = norm[len(prefix):]
+        elif has_known_prefix:
+            continue
+        else:
+            kind = "add"
+            cand = f"{prefix}{norm}"
+        if cand and cand not in seen:
+            out.append((kind, prefix, cand))
+            seen.add(cand)
+    return tuple(out)
+
+
+def _apply_mount_transform(
+    rel_path: str,
+    kind: str,
+    prefix: str,
+) -> str | None:
+    """Applies a matched `(kind, prefix)` mount transform to `rel_path`."""
+    try:
+        norm = validate_relative_repo_path(rel_path)
+    except PathContainmentError:
+        return None
+    if has_git_component(norm.split("/")):
+        return None
+    if kind == "direct":
+        return norm
+    if kind == "strip":
+        if not norm.startswith(prefix):
+            return None
+        stripped = norm[len(prefix):]
+        return stripped or None
+    if kind == "add":
+        if any(norm.startswith(p) for p in REPO_MOUNT_PREFIXES):
+            return None
+        return f"{prefix}{norm}"
+    return None
+
+
+def read_commit_pre_post_texts(
+    commit_file_provider: CommitFileProvider,
+    commit_sha: str,
+    pre_rel_path: str,
+    post_rel_path: str,
+) -> tuple[bool, str | None, str | None]:
+    """Reads `(ok, pre_text, post_text)` from `<commit>~1` and `<commit>`.
+
+    Uses the exact mount-prefix transform (`direct`, stripped, or prefixed via
+    `REPO_MOUNT_PREFIXES`) that matched `pre_rel_path` when reading
+    `post_rel_path`, so deleting a subproject file never resolves an unrelated
+    identically named root file (or vice versa). Fails closed when an
+    unprefixed path matches multiple mounted subprojects or either path escapes
+    the repository / contains a `.git` segment.
+
+    Short-circuits and returns `(True, pre_text, None)` without reading the
+    post-image whenever `pre_text` is missing (`None`) or blank/whitespace-only
+    after validating both `pre_rel_path` and `post_rel_path`. Returns
+    `(False, None, None)` when `post_rel_path` cannot be mapped through
+    `pre_rel_path`'s matched mount transform or on any
+    `CommitFileProviderError`.
+    """
+    sha = require_commit_sha(commit_file_provider, commit_sha)
+    if sha is None:
+        return (False, None, None)
+    candidates = _candidate_mount_paths(pre_rel_path)
+    if not candidates or has_git_component(candidates[0][2].split("/")):
+        return (False, None, None)
+    try:
+        post_norm = validate_relative_repo_path(post_rel_path)
+    except PathContainmentError:
+        return (False, None, None)
+    if has_git_component(post_norm.split("/")):
+        return (False, None, None)
+    direct_kind, direct_prefix, direct_cand = candidates[0]
+    try:
+        pre_text = commit_file_provider.read_pre_image(
+            sha, direct_cand, encoding_errors="replace")
+    except CommitFileProviderError:
+        return (False, None, None)
+    matched_transform: tuple[str, str] | None = (
+        (direct_kind, direct_prefix) if pre_text is not None else None)
+    if matched_transform is None:
+        hits: list[tuple[str, str, str]] = []
+        for kind, prefix, cand in candidates[1:]:
+            if kind == "strip" and post_norm.startswith(prefix):
+                try:
+                    if commit_file_provider.read_post_image(
+                            sha, post_norm,
+                            encoding_errors="replace") is not None:
+                        return (True, None, None)
+                except CommitFileProviderError:
+                    return (False, None, None)
+            try:
+                cand_text = commit_file_provider.read_pre_image(
+                    sha, cand, encoding_errors="replace")
+            except CommitFileProviderError:
+                return (False, None, None)
+            if cand_text is not None:
+                hits.append((kind, prefix, cand_text))
+        if len(hits) > 1:
+            return (False, None, None)
+        if len(hits) == 1:
+            matched_transform = (hits[0][0], hits[0][1])
+            pre_text = hits[0][2]
+    if not pre_text or not pre_text.strip() or matched_transform is None:
+        return (True, pre_text, None)
+    post_cand = _apply_mount_transform(post_norm, matched_transform[0],
+                                       matched_transform[1])
+    if post_cand is None:
+        return (False, None, None)
+    try:
+        post_text = commit_file_provider.read_post_image(
+            sha, post_cand, encoding_errors="replace")
+    except CommitFileProviderError:
+        return (False, None, None)
+    return (True, pre_text, post_text)
+
+
 __all__ = [
     "BlobReadStatus",
     "GOLDFISH_SUBPROJECT_PREFIX",
@@ -326,6 +446,7 @@ __all__ = [
     "candidate_repo_rel_paths",
     "join_posix_rel",
     "load_goldfish_headers",
+    "read_commit_pre_post_texts",
     "read_disk_file_text",
     "read_provider_blob_status",
     "read_repo_file_text",

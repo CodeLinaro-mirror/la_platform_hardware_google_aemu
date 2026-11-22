@@ -342,4 +342,5 @@ __all__ = (
     "NormalizedTokenResult",
     "OpaqueConstructToken",
     "resolve_lexical_profile",
+    "scan_clike_tokens",
 )
