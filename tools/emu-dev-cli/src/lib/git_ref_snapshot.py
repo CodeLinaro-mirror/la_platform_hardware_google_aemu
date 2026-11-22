@@ -72,6 +72,9 @@ from lib.git_worktree_layout import (
     discover_layout_with_config,
     discover_worktree_layout,
     parse_packed_refs_text,
+    read_gitdir_file,
+    recover_worktree_root,
+    resolve_gitdir_backref,
 )
 from lib.repo_manifest import (
     load_repo_manifest_snapshot,
@@ -85,8 +88,10 @@ from lib.repo_manifest_xml import (
     RepoProject,
     RepoRemote,
     discover_repo_project_from_commondir,
+    find_longest_project_prefix,
     find_repo_workspace_root,
     parse_safe_manifest_xml,
+    rel_posix_under_workspace,
     resolve_manifest_project_for_path,
     select_manifest_target_branch,
 )
@@ -269,6 +274,7 @@ def list_ahead_branches(
 
 __all__ = [
     "AheadBranchInfo",
+    "DEFAULT_GIT_TIMEOUT_SEC",
     "ExpandedPushRefspec",
     "GitBranchConfig",
     "GitConfigSnapshot",
@@ -295,6 +301,7 @@ __all__ = [
     "discover_worktree_layout",
     "expand_push_refspecs",
     "extract_project_name_from_url",
+    "find_longest_project_prefix",
     "find_repo_workspace_root",
     "is_commit_oid",
     "is_self_remote_spec",
@@ -310,7 +317,11 @@ __all__ = [
     "parse_packed_refs_text",
     "parse_safe_manifest_xml",
     "parse_target_branch_ref",
+    "read_gitdir_file",
+    "recover_worktree_root",
+    "rel_posix_under_workspace",
     "resolve_enclosing_project_dir",
+    "resolve_gitdir_backref",
     "resolve_manifest_project_for_path",
     "resolve_remote_target_merge_base",
     "rewrite_url_for_push",
