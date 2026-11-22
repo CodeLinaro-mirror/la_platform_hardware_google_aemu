@@ -29,7 +29,8 @@ from typing import Any
 
 from commands.harness.ledger import get_harness_base_dir
 from commands.harness.review_history import METRICS_REPORT_FILENAME
-from commands.harness.review_targets import atomic_write_text, sanitize_target_id
+from commands.harness.review_targets import atomic_write_text
+from lib.formal.receipt_schema import sanitize_target_id
 from lib.path_utils import read_json_dict
 
 REVIEW_SWARM_SUBDIR: str = "review-swarm"

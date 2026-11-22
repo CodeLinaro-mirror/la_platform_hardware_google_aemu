@@ -23,6 +23,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from commands.harness.constants import MAX_REPO_SUBPROJECT_SCAN_DEPTH
 from commands.harness.review_gate_schema import COMMIT_MSG_FILE as COMMIT_MSG_FILE
+from lib.formal.receipt_schema import (
+    MAX_SAFE_TARGET_ID_LEN as MAX_SAFE_TARGET_ID_LEN,
+    sanitize_target_id as sanitize_target_id,
+)
 from lib.gerrit_api import (
     COMMIT_CHANGE_ID_RE,
     DEFAULT_GERRIT_HOST,
@@ -35,7 +39,6 @@ from lib.gerrit_api import (
 from lib.path_utils import atomic_write_text, run_git_readonly
 
 GIT_SUBPROCESS_TIMEOUT_SEC: float = 30.0
-MAX_SAFE_TARGET_ID_LEN: int = 24
 REPO_SUBPROJECT_SCAN_WORKERS: int = 16
 SUBPROJECT_PRIORITY_AHEAD_OR_BRANCH: int = 2
 SUBPROJECT_PRIORITY_NO_UPSTREAM: int = 1
@@ -47,12 +50,6 @@ DIFF_HUNK_HEADER_RE: re.Pattern[str] = re.compile(
 BUG_ID_FOOTER_RE: re.Pattern[str] = re.compile(
     r"(?im)^\s*Bug:\s*(?:b/)?([0-9]+)\b"
 )
-
-
-def sanitize_target_id(target_id: str) -> str:
-    """Normalizes a target commit SHA or CL ID into a filesystem-safe directory slug."""
-    cleaned = "".join(c for c in (target_id or "") if c.isalnum() or c in ("-", "_"))
-    return cleaned[:MAX_SAFE_TARGET_ID_LEN] or "head"
 
 
 def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[str]:
