@@ -24,6 +24,7 @@ from commands.harness.review_gate_schema import (
     parse_pos_line,
     resolve_repo_rel_path,
 )
+from lib.formal.stage0_ratchet_checks import anchor_stage0_ratchet_finding
 from lib.formal.stage0_tree_checks import BAZEL_SYNTAX_ERROR_CODE
 
 REUSE_SPECIALIST_NAME: str = "duplication-and-reuse-auditor"
@@ -207,20 +208,22 @@ def _anchor_finding_to_diff(
     line_num = cand["line"]
     post, pre = allowed.get(path) or set(), removed.get(path) or set()
     side = cand.get("side")
+    is_stage0 = cand.get("specialist") == "stage0-deterministic"
+    code = str(cand.get("code") or "")
     if side in ("PARENT", "REVISION"):
-        return line_num in (pre if side == "PARENT" else post)
-    if line_num in post:
+        if line_num in (pre if side == "PARENT" else post):
+            return True
+    elif line_num in post:
         return True
-    if (
-        cand.get("specialist") == "stage0-deterministic"
-        and str(cand.get("code") or "") == BAZEL_SYNTAX_ERROR_CODE
-        and (post or pre)
-    ):
+    if is_stage0 and code == BAZEL_SYNTAX_ERROR_CODE and (post or pre):
         cand["line"] = min(post or pre, key=lambda ln: (abs(ln - line_num), ln))
         if not post:
             cand["side"] = "PARENT"
         return True
-    if line_num in pre:
+    if is_stage0 and code.startswith("RATCHET_"):
+        anchor_stage0_ratchet_finding(cand, path, post, pre)
+        return True
+    if side not in ("PARENT", "REVISION") and line_num in pre:
         cand["side"] = "PARENT"
         return True
     return False
@@ -245,7 +248,7 @@ def filter_and_aggregate_findings(
     allowed = normalize_line_map(changed_lines_by_file, keep_empty=True)
     removed = normalize_line_map(removed_lines_by_file, keep_empty=True)
     accepted: List[Dict[str, Any]] = []
-    seen: Dict[Tuple[str, str, int, str, str], int] = {}
+    seen: Dict[Tuple[str, str, int, str, str, str], int] = {}
     dropped_oob, dropped_dup = 0, 0
 
     for cand in _iter_normalized_findings(specialist_outputs):
@@ -254,11 +257,13 @@ def filter_and_aggregate_findings(
         ):
             dropped_oob += 1
             continue
-        # Keep side and Stage 0 code distinct so parallel findings do not collide.
+        # Keep side, Stage 0 code, and distinct ratchet messages separable.
         side = "PARENT" if cand.get("side") == "PARENT" else "REVISION"
+        code = str(cand.get("code") or "").lower()
+        is_ratchet = cand.get("specialist") == "stage0-deterministic" and code.startswith("ratchet_")
         key = (
-            cand["file"], side, cand["line"],
-            cand["category"].lower(), str(cand.get("code") or "").lower(),
+            cand["file"], side, cand["line"], cand["category"].lower(),
+            code, cand["message"] if is_ratchet else "",
         )
         if key in seen:
             dropped_dup += 1

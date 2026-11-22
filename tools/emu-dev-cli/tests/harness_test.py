@@ -2322,6 +2322,52 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertTrue(v_wt_ok and v_wt_ok[0], msg=str(v_wt_ok))
 
+    def test_post_tool_test_sleep_advisory_non_blocking(self) -> None:
+        conv_id = "conv-test-sleep-advisory"
+        write_payload = {
+            "conversationId": conv_id,
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": "/work/repo/tests/sample_测试_🚀_é_test.py",
+                    "Content": "import time\ndef test_wait():\n    time.sleep(0.5)\n",
+                },
+            },
+            "result": "Created file.",
+            "error": "",
+        }
+        pre = dispatch_hook_event(
+            HookEvent.PRE_TOOL.value, write_payload, store=self.ledger_store
+        )
+        post = dispatch_hook_event(
+            HookEvent.POST_TOOL.value, write_payload, store=self.ledger_store
+        )
+        self.assertEqual(pre, {"decision": HookDecision.ALLOW.value})
+        advisory = post["overwriteResult"]
+        self.assertIn("[AEMU Harness Code Advisory]", advisory)
+        self.assertIn("test sleep (time.sleep)", advisory)
+        self.assertNotIn("Blocked by", advisory)
+
+        # Production file and comment-only test file emit no test-sleep advisory.
+        for path_str, content in (
+            ("/work/repo/src/worker.py", "import time\ntime.sleep(0.5)\n"),
+            ("/work/repo/tests/clean_test.py", "# Avoid time.sleep(1) in tests.\nassert True\n"),
+        ):
+            empty_post = dispatch_hook_event(
+                HookEvent.POST_TOOL.value,
+                {
+                    "conversationId": conv_id,
+                    "toolCall": {
+                        "name": "write_file",
+                        "args": {"Path": path_str, "Content": content},
+                    },
+                    "result": "Created file.",
+                    "error": "",
+                },
+                store=self.ledger_store,
+            )
+            self.assertEqual(empty_post, {}, path_str)
+
 
 if __name__ == "__main__":
     unittest.main()

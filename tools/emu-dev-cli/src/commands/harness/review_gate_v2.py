@@ -17,7 +17,9 @@
 Implements the 3-stage architecture validated on the 13-week Gerrit review benchmark:
   - Stage 0 (`run_deterministic_stage0`): zero-token deterministic checks for commit tags,
     `cc_binary_with_manifest`, `BUILD.bazel` syntax/missing inputs, raw `std::fstream`,
-    missing `goldfish/...` headers, and undeclared `goldfish_*` C symbols.
+    missing `goldfish/...` headers, undeclared `goldfish_*` C symbols, unlinked test skips
+    (`UNLINKED_TEST_SKIP`), test sleep advisories (`TEST_SLEEP_ADVISORY`), and monotonic AST
+    ratchet diffs (`RATCHET_*`) via `GitBlobCommitFileProvider` on local `git_commit` targets.
   - Stage 1 Context Hydration (`build_enclosing_file_context`) and Severity Normalization
     (`normalize_stage1_outputs`): provides fair per-file enclosing source windows and paired
     headers so specialists do not hallucinate missing guards, and caps style/hygiene categories
@@ -46,11 +48,13 @@ from commands.harness.review_gate_diff import (
     extract_manifest_diff_text,
     filter_unified_diff_to_lines,
     incremental_changed_lines,
+    resolve_manifest_removed_lines,
 )
 from commands.harness.review_gate_schema import (
     BLOCKING_CAPABLE_CATEGORIES as BLOCKING_CAPABLE_CATEGORIES,
     BLOCKING_CAPABLE_SPECIALISTS as BLOCKING_CAPABLE_SPECIALISTS,
     CODE_REVIEW_EXTENSIONS as CODE_REVIEW_EXTENSIONS,
+    COMMIT_MSG_FILE,
     NEAR_HUNK_SNAP_DISTANCE as NEAR_HUNK_SNAP_DISTANCE,
     SEVERITY_RANK as SEVERITY_RANK,
     VERIFIER_SCHEMA as VERIFIER_SCHEMA,
@@ -64,6 +68,7 @@ from commands.harness.review_gate_verifier import (
     build_refutation_verifier_prompt as build_refutation_verifier_prompt,
     collect_blocking_candidates as collect_blocking_candidates,
     normalize_stage1_outputs as normalize_stage1_outputs,
+    open_manifest_commit_provider,
 )
 from commands.harness.review_targets import parse_unified_diff_hunk_entries
 from lib.commit_dialect_inputs import (
@@ -80,7 +85,14 @@ from lib.commit_dialects import (
     DialectSpec,
     audit_commit_message,
 )
-from lib.commit_file_provider import CommitFileProvider
+from lib.commit_file_provider import (
+    CommitFileProvider,
+    PrePostFilePair,
+    TreeDiffEntry,
+)
+from lib.dependency_graph import TreeSnapshotView
+from lib.formal.skip_sleep_masking import extract_unified_diff_context_lines
+from lib.formal.stage0_ratchet_checks import run_stage0_ratchet_checks
 from lib.formal.stage0_tree_checks import (
     BAZEL_SYNTAX_ERROR_CODE,
     append_companion_headers,
@@ -107,6 +119,37 @@ _STAGE0_BLOCKING_COMMIT_CODES: Final[frozenset[str]] = frozenset({
     "MISPLACED_ORIGINAL_AUTHOR",
     "BANNED_CODENAME",
 })
+_UNAVAILABLE_PROVIDER_SHA: Final[str] = "<unavailable>"
+
+
+class _UnavailableCommitProvider(CommitFileProvider):
+    """Empty null-object sentinel disabling live-disk reads after `RATCHET_PROVIDER_ERROR`."""
+
+    def file_exists(self, commit_sha: str, rel_path: str) -> bool:
+        return False
+
+    def glob_nonempty_files(self, commit_sha: str, pattern: str) -> tuple[str, ...]:
+        return ()
+
+    def read_blob_text(self, commit_sha: str, rel_path: str, **_kw: Any) -> str | None:
+        return None
+
+    def read_pre_image(self, commit_sha: str, old_path: str, **_kw: Any) -> str | None:
+        return None
+
+    def read_post_image(self, commit_sha: str, new_path: str, **_kw: Any) -> str | None:
+        return None
+
+    def read_file_pair(
+        self, commit_sha: str, *, old_path: str | None, new_path: str | None, **_kw: Any,
+    ) -> PrePostFilePair:
+        return PrePostFilePair(old_path, new_path, None, None, None, None)
+
+    def diff_trees(self, tree_a: str, tree_b: str, **_kw: Any) -> tuple[TreeDiffEntry, ...]:
+        return ()
+
+    def build_tree_snapshot_view(self, commit_sha: str, **_kw: Any) -> TreeSnapshotView:
+        return TreeSnapshotView(paths=frozenset())
 
 
 def resolve_manifest_commit_dialect(
@@ -232,6 +275,35 @@ def run_deterministic_stage0(
     commit_sha: str | None = None,
 ) -> list[dict[str, Any]]:
     """Runs fast, zero-token deterministic checks on the diff and commit message."""
+    auto_errors: list[dict[str, Any]] = []
+    if commit_file_provider is None and commit_sha is None:
+        auto_prov, auto_sha, prov_err = open_manifest_commit_provider(
+            target_manifest
+        )
+        if prov_err is not None:
+            auto_errors.append({
+                "file": COMMIT_MSG_FILE,
+                "line": 1,
+                "severity": "blocking",
+                "category": "architecture",
+                "code": "RATCHET_PROVIDER_ERROR",
+                "message": (
+                    "Failed to open commit file provider for Stage 0 monotonic "
+                    f"ratchet comparison: {prov_err}"
+                ),
+                "suggested_fix": (
+                    "Verify `repo_dir` points to a valid git repository "
+                    "containing the target commit SHA."
+                ),
+            })
+            # Prevent downstream Bazel/C++/test checks from falling back to
+            # unrelated working-tree files on disk while still running diff-only
+            # checks such as `UNLINKED_TEST_SKIP` and raw `std::fstream`.
+            commit_file_provider = _UnavailableCommitProvider()
+            commit_sha = _UNAVAILABLE_PROVIDER_SHA
+        elif auto_prov is not None and auto_sha is not None:
+            commit_file_provider = auto_prov
+            commit_sha = auto_sha
     effective_sha = _resolve_provider_commit_sha(
         target_manifest, commit_file_provider, commit_sha
     )
@@ -240,17 +312,25 @@ def run_deterministic_stage0(
     commit_spec = resolve_manifest_commit_dialect(target_manifest, repo_dir=repo_dir)
     diff_text = extract_manifest_diff_text(target_manifest)
     allowed_map = incremental_changed_lines(target_manifest)
+    removed_resolved = resolve_manifest_removed_lines(target_manifest)
     if allowed_map is not None:
-        scoped_diff = filter_unified_diff_to_lines(
+        active_diff = filter_unified_diff_to_lines(
             diff_text,
             allowed_map,
-            removed_lines_by_file=target_manifest.get("removed_lines_by_file"),
+            removed_lines_by_file=removed_resolved,
         )
-        hunk_entries = parse_unified_diff_hunk_entries(scoped_diff)
     else:
-        hunk_entries = parse_unified_diff_hunk_entries(diff_text)
+        active_diff = diff_text
+    hunk_entries = parse_unified_diff_hunk_entries(active_diff)
+    context_lines_by_file = extract_unified_diff_context_lines(active_diff)
+    removed_map = (
+        normalize_line_map(removed_resolved, keep_empty=True)
+        if removed_resolved
+        else None
+    )
 
     findings = _check_commit_message_stage0(commit_msg, dialect=commit_spec)
+    findings.extend(auto_errors)
     for file_path, entries in hunk_entries.items():
         if file_path.endswith(("BUILD.bazel", "BUILD")):
             bazel_findings = check_bazel_file_stage0(
@@ -286,6 +366,18 @@ def run_deterministic_stage0(
                 )
                 cpp_findings = [f for f in cpp_findings if f.get("line") in ok_lines]
             findings.extend(cpp_findings)
+
+    findings.extend(
+        run_stage0_ratchet_checks(
+            hunk_entries,
+            repo_root,
+            commit_file_provider=commit_file_provider,
+            commit_sha=effective_sha,
+            allowed_lines_map=allowed_map,
+            context_lines_by_file=context_lines_by_file,
+            removed_lines_by_file=removed_map,
+        )
+    )
 
     return [
         {
