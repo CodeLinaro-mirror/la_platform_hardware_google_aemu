@@ -33,6 +33,7 @@ from commands.harness.review_aggregation import (
     filter_and_aggregate_findings,
     render_review_swarm_markdown,
 )
+from commands.harness.review_gate_diff import resolve_manifest_removed_lines
 from commands.harness.review_gate_v2 import (
     CODE_REVIEW_EXTENSIONS,
     LITE_SWARM_MAX_CODE_LINES,
@@ -54,14 +55,18 @@ from commands.harness.review_history import (
     persist_iteration_and_metrics,
 )
 from commands.harness.review_swarm_status import (
+    GERRIT_REVIEW_PAYLOAD_FILENAME,
     REVIEW_SWARM_SUBDIR,
     write_completed_swarm_status,
     write_initial_swarm_status,
 )
 from commands.harness.review_swarm_template import (
     COMMIT_AUDITOR_FOCUS,
+    SHARED_SPECIALIST_RULES as SHARED_SPECIALIST_RULES,
     WORKFLOW_SCRIPT_TEMPLATE as WORKFLOW_SCRIPT_TEMPLATE,
+    build_prior_context_section,
     format_commit_auditor_guidance as format_commit_auditor_guidance,
+    format_removed_lines_allowlist_section,
 )
 from commands.harness.review_targets import (
     COMMIT_MSG_FILE,
@@ -85,17 +90,6 @@ from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 MAX_SWARM_CONCURRENCY: int = 8
 COMMIT_AUDITOR_NAME: str = "commit-and-bug-auditor"
-
-SHARED_SPECIALIST_RULES: str = """## Shared Non-Negotiable Review Rules
-1. **Strict Diff Boundary**: Only report findings on added or modified lines in the diff (listed in `changed_lines_by_file`). NEVER report findings on untouched surrounding code, pre-existing issues, or unmodified callers.
-2. **High Signal Only (Zero Pedantry)**: Skip trivial nitpicks, style preferences not backed by team rules, or theoretical lectures (`sin^2(a) + cos^2(a) = 1`). Return an empty `findings: []` array if your specialist area is clean.
-3. **Concise & Actionable**: Keep each finding's `message` to 1-3 sentences identifying the concrete defect or rule violation and provide a drop-in `suggested_fix`.
-4. **Explicit Severity Rubric (Only `blocking` Blocks Gerrit Upload)**:
-   - `"blocking"` (Severe — blocks upload): ONLY for verified functional bugs, thread-safety/lock/lifetime races, resource/FD/memory leaks, unguarded null/bounds/StatusOr dereferences, wrong API contracts/state transitions, cross-platform/Unicode breakages (`std::ifstream`/`fopen` on paths, missing `cc_binary_with_manifest`), or broken `BUILD.bazel` targets.
-   - `"warning"` (Medium — non-blocking advisory): library reuse opportunities, error-message wording (`go/error-messages`), StatusOr naming (`TotW 181`), modularity/control-flow refactoring, named constants, or commit-message formatting.
-   - `"nit"` (Low — non-blocking minor suggestion): minor readability or documentation polish.
-5. **Verify Against Enclosing File Context**: Before reporting a missing lock, missing null/bounds check, or missing header/declaration, inspect the `Enclosing File Context` section (when present) to verify it is not already handled just outside the diff hunk.
-"""
 
 # The duplication auditor's library list comes from the canonical catalog, so the prompt
 # never recommends a label or header that goldfish does not have.
@@ -206,27 +200,6 @@ REVIEW_SWARM_SPECIALISTS: List[Dict[str, str]] = [
 ]
 
 
-def _build_prior_context_section(
-    spec_name: str,
-    target_manifest: Dict[str, Any],
-) -> str:
-    """Formats incremental-pass prior specialist feedback when `review_scope == 'incremental'`."""
-    if target_manifest.get("review_scope") != "incremental":
-        return ""
-    round_num = int(target_manifest.get("round_number") or 2)
-    prev_short = str(target_manifest.get("previous_target_id") or "")[:SHORT_ID_DISPLAY_LEN]
-    prior_items = (target_manifest.get("prior_specialist_feedback") or {}).get(spec_name) or []
-    prior_json = json.dumps(prior_items, indent=2, ensure_ascii=False)
-    return (
-        f"## Incremental Review Context (Round {round_num}, Interdiff from `{prev_short}`)\n"
-        "Verify whether your previous pass findings below were resolved, inspect only the "
-        "interdiff hunks below for new defects on `changed_lines_by_file`, and return "
-        "`findings: []` if clean.\n\n"
-        "### Previous Pass Feedback From Your Specialist Role\n"
-        f"```json\n{prior_json}\n```\n\n"
-    )
-
-
 def build_specialist_prompts(
     target_manifest: Dict[str, Any],
     repo_dir: Optional[str | Path] = None,
@@ -237,15 +210,17 @@ def build_specialist_prompts(
     if risk_tier in ("stage0_only", "stage0_blocked"):
         return []
     changed_map = target_manifest.get("changed_lines_by_file") or {}
+    diff_text = target_manifest.get("diff_text") or ""
+    removed_map = resolve_manifest_removed_lines(target_manifest)
     prior_map = target_manifest.get("prior_specialist_feedback") or {}
     msg_changed = bool(target_manifest.get("commit_msg_changed"))
-    if is_incremental and not changed_map and not msg_changed and not any(prior_map.values()):
+    if is_incremental and not changed_map and not removed_map and not msg_changed and not any(prior_map.values()):
         return []
 
     changed_json = json.dumps(changed_map, indent=2, ensure_ascii=False)
+    removed_section = format_removed_lines_allowlist_section(removed_map)
     commit_msg = (target_manifest.get("commit_message") or "").strip()
     bug_ids = ", ".join(target_manifest.get("bug_ids") or []) or "None"
-    diff_text = target_manifest.get("diff_text") or ""
     repo_dir_arg: str | Path = "." if repo_dir is None else repo_dir
     enclosing_context = build_enclosing_file_context(
         target_manifest,
@@ -271,7 +246,9 @@ def build_specialist_prompts(
             and not prior_map.get(COMMIT_AUDITOR_NAME)
         ):
             continue
-        prior_section = _build_prior_context_section(spec["name"], target_manifest)
+        prior_section = build_prior_context_section(
+            spec["name"], target_manifest, short_id_len=SHORT_ID_DISPLAY_LEN
+        )
         focus_text = (
             f"{spec['focus']}\n\n{format_commit_auditor_guidance(commit_spec)}"
             if spec["name"] == COMMIT_AUDITOR_NAME
@@ -285,6 +262,7 @@ def build_specialist_prompts(
             f"## Specialist Assignment (`{spec['workflow_mapping']}`)\n{focus_text}\n\n"
             f"{SHARED_SPECIALIST_RULES}\n{prior_section}"
             f"## Modified Line Allowlist (`changed_lines_by_file`)\n```json\n{changed_json}\n```\n\n"
+            f"{removed_section}"
             f"## `/COMMIT_MSG`\n```text\n{commit_msg}\n```\n\n"
             f"{enclosing_section}"
             f"## Unified Diff\n```diff\n{diff_text}\n```\n"
@@ -449,7 +427,7 @@ def prepare_review_swarm_bundle(
     paths = _write_bundle_artifacts(base_out, effective_root, target_manifest, specialists)
     if (
         tier_info["risk_tier"] in ("stage0_only", "stage0_blocked")
-        and not (base_out / "gerrit_review_payload.json").is_file()
+        and not (base_out / GERRIT_REVIEW_PAYLOAD_FILENAME).is_file()
     ):
         stage0_outputs = tier_info["stage0_outputs"]
         stage0_metrics = build_wave_metrics(target_manifest, stage0_outputs, 0.01)
@@ -457,10 +435,11 @@ def prepare_review_swarm_bundle(
             stage0_outputs,
             target_manifest.get("changed_lines_by_file") or {},
             metrics=stage0_metrics,
+            removed_lines_by_file=resolve_manifest_removed_lines(target_manifest),
         )
         atomic_write_text(base_out / "review_swarm_report.md", aggregated["markdown_report"])
         atomic_write_text(
-            base_out / "gerrit_review_payload.json",
+            base_out / GERRIT_REVIEW_PAYLOAD_FILENAME,
             json.dumps(aggregated["gerrit_review_payload"], indent=2, ensure_ascii=False) + "\n",
         )
         if target_manifest.get("review_scope") != "incremental":
@@ -479,7 +458,8 @@ def prepare_review_swarm_bundle(
         "code_lines_changed": target_manifest["code_lines_changed"],
         "subject": target_manifest.get("subject", ""), "bug_ids": target_manifest.get("bug_ids", []),
         "files": target_manifest.get("files", []),
-        "changed_lines_by_file": target_manifest.get("changed_lines_by_file", {}),
+        "changed_lines_by_file": target_manifest.get("changed_lines_by_file") or {},
+        "removed_lines_by_file": target_manifest.get("removed_lines_by_file") or {},
         "specialist_count": len(specialists), "specialists": spec_meta,
         **paths, "output_dir": str(base_out),
     }

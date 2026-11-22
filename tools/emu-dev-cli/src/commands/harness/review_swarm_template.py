@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from types import MappingProxyType
+from typing import Any
 
 from lib.commit_dialect_inputs import (
     format_dialect_names,
@@ -117,6 +119,53 @@ def format_commit_auditor_guidance(spec: DialectSpec) -> str:
     )
 
 
+SHARED_SPECIALIST_RULES: str = """## Shared Non-Negotiable Review Rules
+1. **Strict Diff Boundary**: Only report findings on added or modified lines in the diff (`changed_lines_by_file`) or removed parent-image lines (`removed_lines_by_file`, when present for deleted code/files). NEVER report findings on untouched surrounding code, pre-existing issues, or unmodified callers.
+2. **High Signal Only (Zero Pedantry)**: Skip trivial nitpicks, style preferences not backed by team rules, or theoretical lectures (`sin^2(a) + cos^2(a) = 1`). Return an empty `findings: []` array if your specialist area is clean.
+3. **Concise & Actionable**: Keep each finding's `message` to 1-3 sentences identifying the concrete defect or rule violation and provide a drop-in `suggested_fix`.
+4. **Explicit Severity Rubric (Only `blocking` Blocks Gerrit Upload)**:
+   - `"blocking"` (Severe — blocks upload): ONLY for verified functional bugs, thread-safety/lock/lifetime races, resource/FD/memory leaks, unguarded null/bounds/StatusOr dereferences, wrong API contracts/state transitions, cross-platform/Unicode breakages (`std::ifstream`/`fopen` on paths, missing `cc_binary_with_manifest`), or broken `BUILD.bazel` targets.
+   - `"warning"` (Medium — non-blocking advisory): library reuse opportunities, error-message wording (`go/error-messages`), StatusOr naming (`TotW 181`), modularity/control-flow refactoring, named constants, or commit-message formatting.
+   - `"nit"` (Low — non-blocking minor suggestion): minor readability or documentation polish.
+5. **Verify Against Enclosing File Context**: Before reporting a missing lock, missing null/bounds check, or missing header/declaration, inspect the `Enclosing File Context` section (when present) to verify it is not already handled just outside the diff hunk.
+"""
+
+
+def build_prior_context_section(
+    spec_name: str,
+    target_manifest: Mapping[str, Any],
+    *,
+    short_id_len: int = 12,
+) -> str:
+    """Formats incremental-pass prior specialist feedback when `review_scope == 'incremental'`."""
+    if target_manifest.get("review_scope") != "incremental":
+        return ""
+    round_num = int(target_manifest.get("round_number") or 2)
+    prev_short = str(target_manifest.get("previous_target_id") or "")[:short_id_len]
+    prior_items = (target_manifest.get("prior_specialist_feedback") or {}).get(spec_name) or []
+    prior_json = json.dumps(prior_items, indent=2, ensure_ascii=False)
+    return (
+        f"## Incremental Review Context (Round {round_num}, Interdiff from `{prev_short}`)\n"
+        "Verify whether your previous pass findings below were resolved, inspect only the "
+        "interdiff hunks below for new defects on `changed_lines_by_file` or "
+        "`removed_lines_by_file`, and return `findings: []` if clean.\n\n"
+        "### Previous Pass Feedback From Your Specialist Role\n"
+        f"```json\n{prior_json}\n```\n\n"
+    )
+
+
+def format_removed_lines_allowlist_section(
+    removed_map: Mapping[str, Any] | None,
+) -> str:
+    """Formats the optional `removed_lines_by_file` prompt allowlist section."""
+    if not removed_map:
+        return ""
+    removed_json = json.dumps(removed_map, indent=2, ensure_ascii=False)
+    return (
+        "## Removed Parent-Image Line Allowlist (`removed_lines_by_file`, `side: \"PARENT\"`)\n"
+        f"```json\n{removed_json}\n```\n\n"
+    )
+
 WORKFLOW_SCRIPT_TEMPLATE: str = '''# Auto-generated 8-Specialist Single-Wave Parallel Code-Review Workflow
 import json
 from pathlib import Path
@@ -127,27 +176,23 @@ REPO_SRC_DIR = {repo_src_dir}
 if REPO_SRC_DIR not in sys.path:
     sys.path.insert(0, REPO_SRC_DIR)
 
-from commands.harness.review_history import (
-    build_wave_metrics,
-    persist_iteration_and_metrics,
+from commands.harness.review_gate_schema import build_verifier_schema
+from commands.harness.review_swarm_cli import (
+    apply_manifest_stage2_verification,
+    finalize_swarm_wave,
+    prepare_stage2_candidates,
 )
 from commands.harness.review_swarm_status import (
     record_specialist_completion,
     write_auditing_swarm_status,
-    write_completed_swarm_status,
 )
 from commands.harness.review_swarm import (
     MAX_SWARM_CONCURRENCY,
     SPECIALIST_OUTPUT_SCHEMA,
-    VERIFIER_SCHEMA,
-    apply_verifier_to_specialist_outputs,
-    atomic_write_text,
     build_enclosing_file_context,
     build_refutation_verifier_prompt,
     build_specialist_prompts,
-    collect_blocking_candidates,
     filter_and_aggregate_findings,
-    normalize_stage1_outputs,
     run_deterministic_stage0,
 )
 from lib.output import ensure_utf8_stdio
@@ -218,17 +263,10 @@ elif _adv_parallel is not None:
 else:
     raw_results = await parallel(specialists, _launch_specialist)
 
-changed_lines_map = {{
-    k: set(v) for k, v in (manifest.get("changed_lines_by_file") or {{}}).items()
-}}
-normalized_outputs = normalize_stage1_outputs(stage0_outputs + list(raw_results), changed_lines_map)
-flat_stage1 = [
-    {{**f, "specialist": out.get("specialist", "")}}
-    for out in normalized_outputs
-    for f in (out.get("findings") or [])
-    if isinstance(f, dict)
-]
-blocking_candidates = collect_blocking_candidates(flat_stage1)
+normalized_outputs, blocking_candidates, removed_lines_map = prepare_stage2_candidates(
+    manifest, stage0_outputs, list(raw_results)
+)
+stage2_counts = {{}}
 if blocking_candidates:
     phase("Stage 2: Refutation Verifier on Candidate Blocking Findings")
     enclosing_ctx = build_enclosing_file_context(manifest)
@@ -236,37 +274,45 @@ if blocking_candidates:
     try:
         v_res = await agent(
             prompt=v_prompt,
-            schema=VERIFIER_SCHEMA,
+            schema=build_verifier_schema(),
             role="Stage 2 Refutation Verifier",
             model="flash",
         )
-    except Exception:
+    except Exception as exc:
+        log(
+            f"Stage 2 verifier failed ({{exc!r}}); keeping "
+            f"{{len(blocking_candidates)}} candidate(s) blocking."
+        )
         v_res = {{"decisions": []}}
-    verified_outputs = apply_verifier_to_specialist_outputs(normalized_outputs, v_res)
+    verified_outputs, stage2_counts = apply_manifest_stage2_verification(
+        manifest,
+        normalized_outputs,
+        v_res,
+        indexed_candidates=blocking_candidates,
+    )
 else:
     verified_outputs = normalized_outputs
 
 wall_clock_sec = time.monotonic() - wave_t0
 phase("Wave 2: Deterministic Python Diff-Boundary Filter & Telemetry Persistence")
-metrics = build_wave_metrics(manifest, raw_results, wall_clock_sec)
 aggregated = filter_and_aggregate_findings(
     verified_outputs,
     manifest.get("changed_lines_by_file") or {{}},
-    metrics=metrics,
+    removed_lines_by_file=removed_lines_map,
+    render_markdown=False,
 )
-
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-report_md_path = OUTPUT_DIR / "review_swarm_report.md"
-gerrit_json_path = OUTPUT_DIR / "gerrit_review_payload.json"
-atomic_write_text(report_md_path, aggregated["markdown_report"])
-atomic_write_text(
-    gerrit_json_path,
-    json.dumps(aggregated["gerrit_review_payload"], indent=2, ensure_ascii=False) + "\\n",
+report_md_path, _, metrics_path, _ = finalize_swarm_wave(
+    OUTPUT_DIR,
+    CACHE_ROOT,
+    manifest,
+    status_doc,
+    stage0_outputs,
+    list(raw_results),
+    normalized_outputs,
+    aggregated,
+    stage2_counts,
+    wall_clock_sec,
 )
-metrics_path = persist_iteration_and_metrics(
-    OUTPUT_DIR, CACHE_ROOT, manifest, raw_results, aggregated, metrics
-)
-write_completed_swarm_status(OUTPUT_DIR, status_doc, aggregated, metrics)
 
 log(aggregated["reuse_audit_line"])
 log(aggregated["error_audit_line"])
@@ -277,6 +323,9 @@ print(aggregated["markdown_report"])
 
 __all__ = [
     "COMMIT_AUDITOR_FOCUS",
+    "SHARED_SPECIALIST_RULES",
     "WORKFLOW_SCRIPT_TEMPLATE",
+    "build_prior_context_section",
     "format_commit_auditor_guidance",
+    "format_removed_lines_allowlist_section",
 ]
