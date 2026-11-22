@@ -17,6 +17,11 @@
 from enum import Enum
 import re
 
+from core.git_argv import (
+    UPLOAD_LONG_VALUE_FLAGS,
+    UPLOAD_SHORT_VALUES,
+)
+
 
 class HookEvent(str, Enum):
     """Supported Jetski lifecycle hook events."""
@@ -116,6 +121,28 @@ REPO_UPLOAD_TAIL_PATTERN: re.Pattern[str] = re.compile(
     rf"(?m)(?:^|[;&|])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:env\s+)?{_REPO_UPLOAD_CMD_RE}([^;&|]*)"
 )
 MAX_REPO_SUBPROJECT_SCAN_DEPTH: int = 3
+
+# Single-value (`nargs=1`) option tokens accepted by `repo upload`, derived
+# directly from the canonical Layer-1 `core.git_argv` facade definitions.
+REPO_UPLOAD_VALUE_FLAGS: frozenset[str] = (
+    frozenset(UPLOAD_LONG_VALUE_FLAGS) |
+    frozenset(f"-{flag}" for flag in UPLOAD_SHORT_VALUES))
+
+# Canonical error codes raised by `upload_range_resolver` / `upload_repo_ranges`.
+ERR_UPLOAD_PROHIBITED_PLUMBING: str = "UPLOAD_PROHIBITED_PLUMBING"
+ERR_UPLOAD_UNSAFE_CONFIG: str = "UPLOAD_UNSAFE_CONFIG"
+ERR_UPLOAD_PROHIBITED_PUSH_MODE: str = "UPLOAD_PROHIBITED_PUSH_MODE"
+ERR_UPLOAD_INVALID_REFSPEC: str = "UPLOAD_INVALID_REFSPEC"
+ERR_UPLOAD_DISALLOWED_PUSH_OPTION: str = "UPLOAD_DISALLOWED_PUSH_OPTION"
+ERR_UPLOAD_INVALID_GIT_DIR: str = "UPLOAD_INVALID_GIT_DIR"
+ERR_UPLOAD_UNKNOWN_REPO_FLAG: str = "UPLOAD_UNKNOWN_REPO_FLAG"
+ERR_UPLOAD_UNSUPPORTED_SUBCOMMAND: str = "UPLOAD_UNSUPPORTED_SUBCOMMAND"
+ERR_UPLOAD_REPO_PROJECT_NOT_FOUND: str = "UPLOAD_REPO_PROJECT_NOT_FOUND"
+ERR_UPLOAD_REPO_MANIFEST_EMPTY: str = "UPLOAD_REPO_MANIFEST_EMPTY"
+ERR_UPLOAD_REPO_BRANCH_NOT_FOUND: str = "UPLOAD_REPO_BRANCH_NOT_FOUND"
+ERR_UPLOAD_INVALID_SUBMANIFEST: str = "UPLOAD_INVALID_SUBMANIFEST"
+ERR_UPLOAD_REMOTE_TARGET_UNRESOLVED: str = "UPLOAD_REMOTE_TARGET_UNRESOLVED"
+ERR_UPLOAD_SELF_REMOTE: str = "UPLOAD_SELF_REMOTE"
 
 _MISE_UPLOAD_CMD_RE: str = (
     rf"{_cli_exe_re('mise', _BATCH_OR_EXE_EXT_RE)}\s+(?:run\s+)?(?:presubmit|submit)\b"
