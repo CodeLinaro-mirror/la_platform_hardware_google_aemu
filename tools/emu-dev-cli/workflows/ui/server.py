@@ -63,10 +63,8 @@ from workflows.core.yaml_runner import (
 )
 import yaml
 from commands.workflow import find_workflow_target, list_available_workflows
-from core.web.assets import (
-    StaticAssetResolver,
-    read_bounded_utf8_preview,
-)
+from core.web.assets import StaticAssetResolver
+from lib.formal import understand_prove_presenter
 from core.web.handler import JsonRequestHandler
 from core.web.router import Router, is_truthy_query_flag
 from core.web.security import (
@@ -234,8 +232,13 @@ def get_workspace_roots() -> List[Path]:
 
 
 def get_artifact_roots() -> List[Path]:
-    """Returns the directories `/api/artifact` may read: workflow state, workflow cache and workspaces."""
-    return [get_state_base_dir(), get_workflow_cache_root()] + get_workspace_roots()
+    """Returns allowed `/api/artifact` roots (state, cache, ws, formal)."""
+    return list(
+        understand_prove_presenter.merge_artifact_roots(
+            [get_state_base_dir(), get_workflow_cache_root()]
+            + get_workspace_roots()
+        )
+    )
 
 
 def validate_agent_prompt(prompt: Any) -> Optional[str]:
@@ -2051,35 +2054,24 @@ class WorkflowUIHandler(JsonRequestHandler):
         })
 
     def handle_api_artifact(self, file_path: Optional[str]):
-        if not file_path:
-            self.send_json({"error": "Missing path parameter"}, status=400)
-            return
-        roots = get_artifact_roots()
-        p = resolve_within_roots(file_path, roots)
-        if p is None:
-            self.send_json({
-                "error": (
-                    f"Artifact path '{file_path}' is outside the directories the viewer can read "
-                    f"({_describe_roots(roots)}). {_WORKSPACE_ROOTS_HINT}"
-                )
-            }, status=403)
-            return
-        try:
-            preview = read_bounded_utf8_preview(
-                p,
-                roots,
-                max_bytes=MAX_ARTIFACT_PREVIEW_BYTES,
+        presenter = understand_prove_presenter
+        status, payload = presenter.present_artifact_http_response(
+            file_path,
+            get_artifact_roots(),
+            max_bytes=MAX_ARTIFACT_PREVIEW_BYTES,
+            outside_hint=_WORKSPACE_ROOTS_HINT,
+        )
+        self.send_json(payload, status=status)
+
+    def handle_api_understand_prove(
+        self, params: Optional[Dict[str, List[str]]] = None
+    ):
+        status, payload = (
+            understand_prove_presenter.present_understand_prove_http_response(
+                params, get_workspace_roots()
             )
-            if preview is None:
-                self.send_json({"error": f"Artifact '{p}' is outside allowed roots."}, status=403)
-                return
-            self.send_json(preview)
-        except FileNotFoundError:
-            self.send_json(
-                {"error": f"Artifact '{p}' does not exist or is not a regular file."}, status=404
-            )
-        except OSError as e:
-            self.send_json({"error": f"Failed to read artifact '{p}': {e}"}, status=500)
+        )
+        self.send_json(payload, status=status)
 
     def handle_api_session_create(self, body: Dict[str, Any]):
         steps = body.get("steps", [])
@@ -2263,6 +2255,10 @@ def _register_workflow_ui_routes(router: Router) -> None:
     router.add_get("/api/workflows", lambda h, _r: h.handle_api_workflows())
     router.add_get(
         "/api/artifact", lambda h, r: h.handle_api_artifact(r.query_str("path") or None)
+    )
+    router.add_get(
+        "/api/understand-prove",
+        lambda h, r: h.handle_api_understand_prove(dict(r.query_params)),
     )
 
     router.add_post("/api/session/stop", lambda h, r: h.handle_api_session_stop(dict(r.body)))
