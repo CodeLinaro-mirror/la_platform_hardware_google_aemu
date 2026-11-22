@@ -312,7 +312,7 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/lib/stability/render.py": 554,
     "src/lib/stability/scenarios.py": 659,
     "src/lib/stability/session.py": 509,
-    "workflows/common/git_commit/verifier_cli.py": 864,
+    "workflows/common/git_commit/verifier_cli.py": 855,
     "workflows/core/state_store.py": 718,
     "workflows/core/steps.py": 575,
     "workflows/core/yaml_runner.py": 1231,

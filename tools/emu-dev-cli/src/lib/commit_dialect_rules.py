@@ -68,7 +68,8 @@ def _is_footer_paragraph(para: Sequence[tuple[int, str]],
                          fenced: frozenset[int]) -> bool:
     return (all(
         _is_trailer_line_candidate(n, ln, fenced) and
-        _FOOTER_LINE_RE.match(ln.strip()) for n, ln in para) and
+        (_FOOTER_LINE_RE.match(ln.strip()) or
+         _KNOWN_FOOTER_RE.match(ln.strip())) for n, ln in para) and
             any(_KNOWN_FOOTER_RE.match(ln.strip()) for _, ln in para))
 
 
@@ -112,7 +113,12 @@ def parse_commit_message(message: str) -> CommitMessageParts:
                 break
         if split < len(last):
             f_blocks.append(last[split:])
-            paras[-1] = last[:split]
+            if split:
+                paras[-1] = last[:split]
+            else:
+                paras.pop()
+                while paras and _is_footer_paragraph(paras[-1], fenced):
+                    f_blocks.append(paras.pop())
     footer = tuple(item for blk in reversed(f_blocks) for item in blk)
     if not paras:
         body: tuple[tuple[int, str], ...] = ()

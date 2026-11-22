@@ -1196,6 +1196,56 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
         self.assertEqual([w.code for w in res.warnings],
                          ["SUBJECT_PREFERRED_LENGTH"])
 
+    def test_parse_and_validate_loose_colon_trailer_paragraphs(self) -> None:
+        compact_msg = "feat: Add widget\n\nBody.\n\nBug:123\nTest:unit\n"
+        parts = parse_commit_message(compact_msg)
+        self.assertEqual(parts.body_lines, ((3, "Body."),))
+        self.assertEqual(parts.footer_lines,
+                         ((5, "Bug:123"), (6, "Test:unit")))
+        self.assertEqual(validate_commit_message(compact_msg), [])
+
+        spaced_colon = "feat: Add widget\n\nBody.\n\nBug : 123\n"
+        sp_parts = parse_commit_message(spaced_colon)
+        self.assertEqual(sp_parts.body_lines, ((3, "Body."),))
+        self.assertEqual(sp_parts.footer_lines, ((5, "Bug : 123"),))
+        res_sp = audit_commit_message(spaced_colon)
+        self.assertIn("MISSING_BUG_FOOTER", [i.code for i in res_sp.errors])
+
+        no_body = "feat: Add widget\n\nBug:123\n"
+        nb_parts = parse_commit_message(no_body)
+        self.assertEqual(nb_parts.body_lines, ())
+        self.assertEqual(nb_parts.footer_lines, ((3, "Bug:123"),))
+        res_nb = audit_commit_message(no_body)
+        self.assertIn("MISSING_BODY", [i.code for i in res_nb.errors])
+
+        multi_para = "feat: Add widget\n\nBody.\n\nBug: 123\n\nTest:unit\n"
+        mp_parts = parse_commit_message(multi_para)
+        self.assertEqual(mp_parts.body_lines, ((3, "Body."),))
+        self.assertEqual(mp_parts.footer_lines,
+                         ((5, "Bug: 123"), (7, "Test:unit")))
+        self.assertEqual(validate_commit_message(multi_para), [])
+
+        mixed_last = "feat: Add widget\n\nBody.\n\nCustom: val\nBug:123\n"
+        ml_parts = parse_commit_message(mixed_last)
+        self.assertEqual(ml_parts.body_lines, ((3, "Body."),))
+        self.assertEqual(ml_parts.footer_lines,
+                         ((5, "Custom: val"), (6, "Bug:123")))
+
+        inline_body = "feat: Add widget\n\nBody line.\nBug:123\nTest:unit\n"
+        ib_parts = parse_commit_message(inline_body)
+        self.assertEqual(ib_parts.body_lines, ((3, "Body line."),))
+        self.assertEqual(ib_parts.footer_lines,
+                         ((4, "Bug:123"), (5, "Test:unit")))
+
+        indented = "feat: Add widget\n\n    Bug:123\n"
+        in_parts = parse_commit_message(indented)
+        self.assertEqual(in_parts.body_lines, ((3, "    Bug:123"),))
+        self.assertEqual(in_parts.footer_lines, ())
+
+        fenced = "feat: Add widget\n\n```\nBug:123\n```\n"
+        fn_parts = parse_commit_message(fenced)
+        self.assertEqual(fn_parts.footer_lines, ())
+
 
 if __name__ == "__main__":
     unittest.main()
