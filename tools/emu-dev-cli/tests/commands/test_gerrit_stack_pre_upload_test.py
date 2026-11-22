@@ -15,6 +15,7 @@
 """Hermetic tests for `gerrit stack pre-upload` over FakeGitService (zero @patch)."""
 
 import argparse
+from collections.abc import Mapping
 import difflib
 from io import StringIO
 import json
@@ -33,27 +34,48 @@ if SRC_DIR not in sys.path:
 
 from commands.gerrit import register_parser
 from commands.gerrit.stack import PreUploadArgs, PreUploadReport, Severity, StackPreUploadCommand
+from commands.gerrit.stack.diff_lines import parse_tolerant_diff_spans
 from commands.gerrit.stack.error_message_check import (
     is_secret_identifier,
     leaked_cpp_secrets,
 )
-from commands.gerrit.stack.pre_upload import TargetCollector, render_pre_upload_report
-from commands.gerrit.stack.pre_upload_checks import (
-    CommitMessageCheck,
-    cc_binary_calls,
+from commands.gerrit.stack.formal_spec_adapter import span_to_tree_diff_entry
+from commands.gerrit.stack.pre_upload import (
+    MAX_FILE_CONTENT_BYTES,
+    TargetCollector,
+    render_pre_upload_report,
 )
-from commands.gerrit.stack.pre_upload_types import PreUploadTarget
+from commands.gerrit.stack import pre_upload_checks
+from commands.gerrit.stack.pre_upload_checks import (
+    CHECK_NAMES,
+    CommitMessageCheck,
+    ErrorMessageCheck,
+    FormalSpecSyncCheck,
+    cc_binary_calls,
+    default_pre_upload_checks,
+)
+from commands.gerrit.stack.pre_upload_types import (
+    CHECK_FORMAL_SPEC_HYGIENE,
+    ChangedFile,
+    PreUploadTarget,
+)
 from lib.commit_dialects import (
     CommitDialect,
     DialectSpec,
     get_dialect_spec,
     non_imperative_lead_word,
 )
+from lib.commit_file_provider import (
+    EMPTY_TREE_SHA1,
+    EMPTY_TREE_SHA256,
+    TreeDiffEntry,
+)
+from lib.formal.manifest import VERIFICATION_MANIFEST_PATH
 from testlib.git_repo import TempGitRepo
 from core.context import ExecutionContext
 from core.dispatcher import CliDispatcher, OutputRenderer
 from core.errors import ExecutionError, ExitCode, UsageError
-from core.git import FakeGitService
+from core.git import FakeGitService, ProdGitService
 from core.process import FakeProcessCall, ProcessResult
 
 GOLDFISH_ROOT = "/work/hardware/generic/goldfish"
@@ -67,12 +89,42 @@ GOOD_MESSAGE = (
 )
 
 
-def unified_diff(path: str, old: str, new: str) -> str:
-    old_name = f"a/{path}" if old else "/dev/null"
-    lines = difflib.unified_diff(
-        old.splitlines(keepends=True), new.splitlines(keepends=True), old_name, f"b/{path}", n=3
+_DIFF_CONFIG = (
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "diff.noprefix=false",
+)
+
+
+def unified_diff(path: str, old: str | None, new: str | None) -> str:
+    header = f"diff --git a/{path} b/{path}\n"
+    if old is None:
+        if new == "":
+            return f"{header}new file mode 100644\nindex 0000000..e69de29\n"
+        old_lines: list[str] = []
+        old_name = "/dev/null"
+        mode_line = "new file mode 100644\n"
+    else:
+        old_lines = old.splitlines(keepends=True)
+        old_name = f"a/{path}"
+        mode_line = ""
+    if new is None:
+        if old == "":
+            return f"{header}deleted file mode 100644\nindex e69de29..0000000\n"
+        new_lines: list[str] = []
+        new_name = "/dev/null"
+        mode_line = "deleted file mode 100644\n"
+    else:
+        new_lines = new.splitlines(keepends=True)
+        new_name = f"b/{path}"
+    body = "".join(
+        line if line.endswith("\n") else f"{line}\n"
+        for line in difflib.unified_diff(old_lines, new_lines, old_name, new_name, n=3)
     )
-    return f"diff --git a/{path} b/{path}\n" + "".join(lines)
+    return f"{header}{mode_line}{body}"
 
 
 class FakeRepo:
@@ -85,7 +137,7 @@ class FakeRepo:
         self.local: list[str] = []
         self.show_returncode = 0
         runner = self.git.process_runner
-        runner.register_prefix(("git", "-c", "core.quotePath=false", "show"), self._show_diff)
+        runner.register_prefix(("git", *_DIFF_CONFIG, "show"), self._show_diff)
         runner.register_prefix(("git", "show"), self._show_blob)
         runner.register_prefix(("git", "rev-list", "--reverse"), self._rev_list)
 
@@ -96,7 +148,8 @@ class FakeRepo:
     def commit(self, sha: str, message: str, new: dict[str, str], old: dict[str, str] | None = None) -> None:
         self.git.seed_commit(sha, message)
         old = old or {}
-        self.diffs[sha] = "".join(unified_diff(p, old.get(p, ""), content) for p, content in new.items())
+        all_paths = list(dict.fromkeys([*new.keys(), *old.keys()]))
+        self.diffs[sha] = "".join(unified_diff(p, old.get(p), new.get(p)) for p in all_paths)
         for path, content in new.items():
             self.blobs[f"{sha}:{path}"] = content
         self.local.append(sha)
@@ -121,8 +174,63 @@ class FakeRepo:
         )
 
 
-def _run(repo: FakeRepo, **kwargs) -> tuple[PreUploadReport, int]:
-    result = StackPreUploadCommand().execute(PreUploadArgs(repo=str(repo.git.repo_root), **kwargs), repo.context())
+class _FakeFormalHygieneProvider:
+    """Test-double `FormalHygieneProvider` backed by `FakeRepo` diffs and blobs."""
+
+    def __init__(
+        self,
+        repo: FakeRepo,
+        *,
+        old_blobs: Mapping[str, str] | None = None,
+    ) -> None:
+        self._repo = repo
+        self._old_blobs = dict(old_blobs or {})
+        self._base_ref: str | None = None
+
+    def diff_trees(
+        self,
+        tree_a: str,
+        tree_b: str,
+        *,
+        detect_renames: bool = True,
+        detect_copies: bool = False,
+    ) -> tuple[TreeDiffEntry, ...]:
+        del detect_renames, detect_copies
+        self._base_ref = tree_a
+        diff_text = self._repo.diffs.get(tree_b, "")
+        return tuple(
+            span_to_tree_diff_entry(s)
+            for s in parse_tolerant_diff_spans(diff_text)
+        )
+
+    def read_blob_text(
+        self,
+        commit_sha: str,
+        rel_path: str,
+        *,
+        max_bytes: int | None = None,
+        encoding_errors: str = "replace",
+    ) -> str | None:
+        del max_bytes, encoding_errors
+        if commit_sha == self._base_ref:
+            return self._old_blobs.get(rel_path)
+        return self._repo.blobs.get(f"{commit_sha}:{rel_path}")
+
+
+def _run(
+    repo: FakeRepo,
+    *,
+    old_blobs: Mapping[str, str] | None = None,
+    **kwargs,
+) -> tuple[PreUploadReport, int]:
+    provider = _FakeFormalHygieneProvider(repo, old_blobs=old_blobs)
+    checks = tuple(
+        FormalSpecSyncCheck(provider=provider) if isinstance(c, FormalSpecSyncCheck) else c
+        for c in default_pre_upload_checks()
+    )
+    result = StackPreUploadCommand(checks=checks).execute(
+        PreUploadArgs(repo=str(repo.git.repo_root), **kwargs), repo.context()
+    )
     return result.data, int(result)
 
 
@@ -400,7 +508,7 @@ class StackPreUploadCommandTest(unittest.TestCase):
                              encoding="utf-8")
             repo = FakeRepo(str(root))
             repo.git.process_runner.register_prefix(
-                ("git", "-c", "core.quotePath=false", "diff"),
+                ("git", *_DIFF_CONFIG, "diff"),
                 ProcessResult(args=(), stdout=unified_diff("emulator/foo.cc", "int a;\n",
                                                             'int a;\nconst char* p = getenv("X");\n')),
             )
@@ -470,7 +578,7 @@ class StackPreUploadCommandTest(unittest.TestCase):
         repo.commit("c" * 40, "fix: Fixed it\n\nBody.\n", {"tools/a.py": "x = 1\n"})
         report, _ = _run(repo, commit="HEAD")
         text = render_pre_upload_report(report)
-        self.assertIn("Checks: commit-message, cc-binary-manifest, error-messages, library-reuse", text)
+        self.assertIn("Checks: commit-message, cc-binary-manifest, error-messages, library-reuse, formal-spec-hygiene", text)
         self.assertIn("cccccc fix: Fixed it", text)
         self.assertIn("✗ [commit-message] /COMMIT_MSG:", text)
         self.assertIn("⚠ [commit-message] /COMMIT_MSG:1: The subject description starts with 'Fixed'", text)
@@ -515,11 +623,11 @@ class StackPreUploadCommandTest(unittest.TestCase):
                 fake.git.seed_commit("a" * 40, GOOD_MESSAGE)
                 fake.git.seed_commit("b" * 40, GOOD_MESSAGE)
                 fake.git.process_runner.register_prefix(
-                    ("git", "-c", "core.quotePath=false", "show"),
+                    ("git", *_DIFF_CONFIG, "show"),
                     ProcessResult(args=(), stdout=""),
                 )
                 fake.git.process_runner.register_prefix(
-                    ("git", "-c", "core.quotePath=false", "diff"),
+                    ("git", *_DIFF_CONFIG, "diff"),
                     ProcessResult(args=(), stdout=""),
                 )
                 fake.git.process_runner.register_prefix(
@@ -684,17 +792,28 @@ class StackPreUploadCommandTest(unittest.TestCase):
 
 class PreUploadCliTest(unittest.TestCase):
     def test_json_cli_run_returns_failure_exit_code_and_structured_findings(self) -> None:
-        repo = FakeRepo()
-        repo.commit("e" * 40, "feat: no capital\n", {"emulator/x.cc": 'auto v = std::getenv("A");\n'})
-        parser = argparse.ArgumentParser(prog="emu-dev-cli")
-        parser.add_argument("--json", action="store_true")
-        register_parser(parser.add_subparsers(dest="subcommand"))
-        args = parser.parse_args(["gerrit", "stack", "pre-upload", "--commit", "HEAD", "--json",
-                                  "--repo", GOLDFISH_ROOT])
-        out = StringIO()
-        exit_code = CliDispatcher(renderer=OutputRenderer(stdout=out, stderr=out)).dispatch(
-            args, ctx=repo.context()
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            goldfish_dir = Path(tmp) / "goldfish"
+            with TempGitRepo(goldfish_dir) as repo:
+                repo.commit_file(
+                    "emulator/x.cc",
+                    'auto v = std::getenv("A");\n',
+                    "feat: no capital\n",
+                )
+                parser = argparse.ArgumentParser(prog="emu-dev-cli")
+                parser.add_argument("--json", action="store_true")
+                register_parser(parser.add_subparsers(dest="subcommand"))
+                args = parser.parse_args(
+                    ["gerrit", "stack", "pre-upload", "--commit", "HEAD", "--json", "--repo", str(goldfish_dir)]
+                )
+                out = StringIO()
+                ctx = ExecutionContext.for_testing(
+                    "/tmp/emu-pre-upload-cli",
+                    services={"git_service": ProdGitService()},
+                )
+                exit_code = CliDispatcher(renderer=OutputRenderer(stdout=out, stderr=out)).dispatch(
+                    args, ctx=ctx
+                )
         self.assertEqual(exit_code, int(ExitCode.FAILURE))
         payload = json.loads(out.getvalue())
         self.assertEqual(payload["status"], "error")
@@ -704,6 +823,248 @@ class PreUploadCliTest(unittest.TestCase):
         checks = {f["check"] for f in payload["targets"][0]["findings"]}
         self.assertEqual(checks, {"commit-message", "library-reuse"})
 
+
+
+class TargetCollectorAndPreUploadIntegrationTest(unittest.TestCase):
+    """Tests `TargetCollector` edge cases and `FakeRepo` formal pre-upload checks."""
+
+    def test_changed_file_and_target_backwards_compatible_defaults(self) -> None:
+        self.assertIn(CHECK_FORMAL_SPEC_HYGIENE, CHECK_NAMES)
+        self.assertIn("ErrorMessageCheck", pre_upload_checks.__all__)
+        changed = ChangedFile("a.py", {1: "x = 1"}, "x = 1\n")
+        self.assertEqual(changed.removed_lines, {})
+        self.assertFalse(changed.is_deleted)
+        target = PreUploadTarget("abc1234", "1" * 40, GOOD_MESSAGE, (changed,), False)
+        self.assertEqual(target.diff_text, "")
+        self.assertEqual(FormalSpecSyncCheck().title, "Formal spec hygiene")
+
+    def test_content_lines_uses_git_newline_splitting(self) -> None:
+        err_line = 'absl::Status f() { return absl::UnknownError("bad"); }'
+        source = (
+            'const char* kSep = "\\u2028\\x0c";\n'
+            'const char* kLiteralSep = "before\u2028\x0cafter";\n'
+            f"{err_line}\n"
+        )
+        changed = ChangedFile("emulator/sep.cc", {3: err_line}, source)
+        self.assertEqual(len(changed.content_lines()), 3)
+        findings = ErrorMessageCheck().run(
+            PreUploadTarget("abc", "1" * 40, GOOD_MESSAGE, (changed,), is_goldfish=False)
+        )
+        self.assertEqual(len(findings), 2)
+        self.assertTrue(all(f.line == 3 for f in findings))
+
+    def test_untracked_files_use_git_newline_splitting(self) -> None:
+        source = (
+            'const char* kSep = "\\u2028\\x0c";\n'
+            'const char* kLiteralSep = "before\u2028\x0cafter";\n'
+            'absl::Status f() { return absl::UnknownError("bad"); }\n'
+        )
+        with TempGitRepo() as repo:
+            repo.write_file("emulator/untracked_sep.cc", source)
+            collector = TargetCollector(ProdGitService(), repo.path)
+            wt_target = collector.working_tree_target(None)
+            untracked = next(f for f in wt_target.files if f.path == "emulator/untracked_sep.cc")
+            self.assertEqual(sorted(untracked.added_lines), [1, 2, 3])
+
+    def test_target_collector_commit_target_populates_diff_text_and_removed_lines(self) -> None:
+        with TempGitRepo() as repo:
+            repo.commit_file("docs/old.txt", "alpha\nbeta\n", GOOD_MESSAGE)
+            sha_mod = repo.commit_file("docs/old.txt", "alpha\ngamma\n", GOOD_MESSAGE)
+            collector = TargetCollector(ProdGitService(), repo.path)
+            mod_target = collector.commit_target(sha_mod)
+            self.assertIn("diff --git a/docs/old.txt b/docs/old.txt", mod_target.diff_text)
+            self.assertEqual(mod_target.files[0].added_lines, {2: "gamma"})
+            self.assertEqual(mod_target.files[0].removed_lines, {2: "beta"})
+
+    def test_target_collector_commit_target_handles_deleted_and_zero_byte_files(self) -> None:
+        with TempGitRepo() as repo:
+            repo.commit_file("docs/old.txt", "alpha\ngamma\n", GOOD_MESSAGE)
+            repo.git.run_git(["rm", "docs/old.txt"], cwd=repo.path, check=True)
+            repo.commit_file("empty_commit.tla", "", GOOD_MESSAGE)
+            sha_del_and_zero = repo.head_sha()
+
+            collector = TargetCollector(ProdGitService(), repo.path)
+            del_target = collector.commit_target(sha_del_and_zero)
+            by_path = {f.path: f for f in del_target.files}
+            self.assertIn("docs/old.txt", by_path)
+            self.assertEqual(by_path["docs/old.txt"].added_lines, {})
+            self.assertEqual(by_path["docs/old.txt"].removed_lines, {1: "alpha", 2: "gamma"})
+            self.assertEqual(by_path["docs/old.txt"].content, "")
+            self.assertIn("empty_commit.tla", by_path)
+            self.assertEqual(by_path["empty_commit.tla"].added_lines, {})
+            self.assertEqual(by_path["empty_commit.tla"].content, "")
+
+    def test_target_collector_working_tree_target_handles_deleted_and_untracked_zero_byte_files(self) -> None:
+        with TempGitRepo() as repo:
+            repo.commit_file("empty_commit.tla", "", GOOD_MESSAGE)
+            repo.write_file("untracked_zero.lean", "")
+            repo.git.run_git(["rm", "empty_commit.tla"], cwd=repo.path, check=True)
+            wt_target = TargetCollector(ProdGitService(), repo.path).working_tree_target(None)
+            self.assertIn("deleted file mode", wt_target.diff_text)
+            wt_by_path = {f.path: f for f in wt_target.files}
+            self.assertIn("empty_commit.tla", wt_by_path)
+            self.assertIn("untracked_zero.lean", wt_by_path)
+            self.assertEqual(wt_by_path["untracked_zero.lean"].content, "")
+
+    def test_zero_byte_non_formal_files_pass_all_default_checks(self) -> None:
+        ctx = ExecutionContext.for_testing(
+            "/tmp/emu-formal-pre-upload", services={"git_service": ProdGitService()}
+        )
+        with TempGitRepo() as repo:
+            repo.write_file("src/empty.py", "")
+            repo.write_file("src/empty.cc", "")
+            repo.write_file("BUILD.bazel", "")
+            repo.write_file("notes.txt", "")
+            repo.git.add(["src", "BUILD.bazel", "notes.txt"], cwd=repo.path, check=True)
+            repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
+            add_res = StackPreUploadCommand().execute(PreUploadArgs(repo=str(repo.path), commit="HEAD"), ctx)
+            self.assertEqual(int(add_res), 0, add_res.data.targets[0].findings)
+            self.assertEqual(add_res.data.targets[0].findings, ())
+            self.assertEqual(len(default_pre_upload_checks()), 5)
+
+    def test_truncated_and_deleted_non_formal_files_pass_all_default_checks(self) -> None:
+        ctx = ExecutionContext.for_testing(
+            "/tmp/emu-formal-pre-upload", services={"git_service": ProdGitService()}
+        )
+        with TempGitRepo() as repo:
+            repo.write_file("notes.txt", "keep\n")
+            repo.write_file("src/trunc.py", "def keep() -> int:\n    return 1\n")
+            repo.git.add(["src", "notes.txt"], cwd=repo.path, check=True)
+            repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
+
+            repo.write_file("src/trunc.py", "")
+            repo.git.add(["src/trunc.py"], cwd=repo.path, check=True)
+            repo.git.run_git(["rm", "notes.txt"], cwd=repo.path, check=True)
+            repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
+            del_res = StackPreUploadCommand().execute(PreUploadArgs(repo=str(repo.path), commit="HEAD"), ctx)
+            self.assertEqual(int(del_res), 0, del_res.data.targets[0].findings)
+            self.assertEqual(del_res.data.targets[0].findings, ())
+
+    def test_formal_spec_sync_synthetic_fake_repo_stray_spec_blocked(self) -> None:
+        repo = FakeRepo(AEMU_ROOT)
+        repo.commit("a" * 40, GOOD_MESSAGE, {"stray/Empty.tla": ""})
+        report, code = _run(repo, commit="HEAD", checks=(CHECK_FORMAL_SPEC_HYGIENE,))
+        self.assertEqual(code, int(ExitCode.FAILURE))
+        findings = _by_check(report, CHECK_FORMAL_SPEC_HYGIENE)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, Severity.ERROR)
+        self.assertEqual(findings[0].path, "stray/Empty.tla")
+        self.assertIn("0-byte", findings[0].message)
+
+    def test_formal_spec_sync_synthetic_fake_repo_weakened_manifest_blocked(self) -> None:
+        repo = FakeRepo(AEMU_ROOT)
+        old_mf = (
+            '{"obligations":[{"obligation_id":"ob1",'
+            '"spec_path":"docs/verification/Spec.tla","required":true}]}'
+        )
+        new_mf = (
+            '{"obligations":[{"obligation_id":"ob1",'
+            '"spec_path":"docs/verification/Spec.tla","required":false}]}'
+        )
+        spec_txt = "---- MODULE Spec ----\n====\n"
+        repo.commit(
+            "c" * 40,
+            GOOD_MESSAGE,
+            {VERIFICATION_MANIFEST_PATH: new_mf, "docs/verification/Spec.tla": spec_txt},
+            old={VERIFICATION_MANIFEST_PATH: old_mf, "docs/verification/Spec.tla": spec_txt},
+        )
+        old_blobs = {
+            VERIFICATION_MANIFEST_PATH: old_mf,
+            "docs/verification/Spec.tla": spec_txt,
+        }
+        report, code = _run(
+            repo,
+            commit="HEAD",
+            checks=(CHECK_FORMAL_SPEC_HYGIENE,),
+            old_blobs=old_blobs,
+        )
+        self.assertEqual(code, int(ExitCode.FAILURE))
+        findings = _by_check(report, CHECK_FORMAL_SPEC_HYGIENE)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, Severity.ERROR)
+        self.assertEqual(findings[0].path, VERIFICATION_MANIFEST_PATH)
+        self.assertIn("weakened", findings[0].message)
+
+    def test_target_collector_commit_target_skips_git_show_for_deleted_files(self) -> None:
+        repo = FakeRepo(AEMU_ROOT)
+        repo.commit("d" * 40, GOOD_MESSAGE, {"trunc.txt": ""}, old={"zero_del.txt": "", "trunc.txt": "abc\n"})
+        target = TargetCollector(repo.git, repo.git.repo_root).commit_target("d" * 40)
+        parsed_files = {f.path: f for f in target.files}
+        self.assertTrue(parsed_files["zero_del.txt"].is_deleted)
+        self.assertEqual(parsed_files["zero_del.txt"].content, "")
+        self.assertFalse(parsed_files["trunc.txt"].is_deleted)
+        blob_lookups = [
+            c.args[2] for c in repo.git.process_runner.calls if c.args[:2] == ("git", "show")
+        ]
+        self.assertEqual(blob_lookups, [f"{'d' * 40}:trunc.txt"])
+
+    def test_working_tree_read_working_file_rejects_escaping_and_internal_symlinks(self) -> None:
+        ctx = ExecutionContext.for_testing(
+            "/tmp/emu-formal-pre-upload", services={"git_service": ProdGitService()}
+        )
+        with tempfile.TemporaryDirectory() as ext_dir:
+            secret_cc = Path(ext_dir) / "secret.cc"
+            secret_cc.write_text('absl::Status Leak() { return absl::UnknownError("bad"); }\n', encoding="utf-8")
+            secret_py = Path(ext_dir) / "secret.py"
+            secret_py.write_text('def leak(api_key):\n    raise UsageError(f"bad {api_key}")\n', encoding="utf-8")
+            with TempGitRepo() as repo:
+                repo.write_file("src/real.py", "def ok() -> int:\n    return 1\n")
+                repo.git.add(["src/real.py"], cwd=repo.path, check=True)
+                repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
+                os.symlink(secret_cc, repo.path / "src" / "evil.cc")
+                os.symlink(secret_py, repo.path / "src" / "evil.py")
+                os.symlink("real.py", repo.path / "src" / "internal_link.py")
+                repo.write_file("src/huge.py", "x" * (MAX_FILE_CONTENT_BYTES + 64))
+
+                collector = TargetCollector(ProdGitService(), repo.path)
+                target = collector.working_tree_target(None)
+                by_path = {f.path: f for f in target.files}
+                self.assertEqual(by_path["src/evil.cc"].content, "")
+                self.assertEqual(by_path["src/evil.py"].content, "")
+                self.assertEqual(by_path["src/internal_link.py"].content, "")
+                self.assertEqual(by_path["src/huge.py"].content, "")
+
+                res = StackPreUploadCommand().execute(PreUploadArgs(repo=str(repo.path), working_tree=True), ctx)
+                self.assertEqual(int(res), 0, res.data.targets[0].findings)
+                self.assertEqual(_by_check(res.data, "error-messages"), [])
+
+    def test_default_mode_unborn_head_raises_usage_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unborn = TempGitRepo(Path(tmp) / "unborn").init(initial_commit_msg=None)
+            ctx = ExecutionContext.for_testing(
+                "/tmp/emu-unborn-pre-upload",
+                services={"git_service": ProdGitService()},
+            )
+            with self.assertRaises(UsageError) as err:
+                StackPreUploadCommand().execute(PreUploadArgs(repo=str(unborn.path)), ctx)
+            self.assertIn("unborn HEAD", err.exception.message)
+            self.assertIn("--working-tree", err.exception.remediation)
+
+    def test_working_tree_target_unborn_head_uses_object_format_empty_tree_oid(self) -> None:
+        for config_values, expected_oid in (
+            (None, EMPTY_TREE_SHA1),
+            ({"extensions.objectformat": "sha256"}, EMPTY_TREE_SHA256),
+        ):
+            with self.subTest(expected_oid=expected_oid):
+                fake = FakeGitService(
+                    repo_root=Path(AEMU_ROOT),
+                    config_values=config_values or {},
+                )
+                fake.process_runner.register_prefix(
+                    ("git", *_DIFF_CONFIG, "diff"),
+                    ProcessResult(args=(), stdout=""),
+                )
+                fake.process_runner.register_prefix(
+                    ("git", "ls-files"),
+                    ProcessResult(args=(), stdout=""),
+                )
+                TargetCollector(fake, Path(AEMU_ROOT)).working_tree_target(None)
+                diff_calls = [
+                    c.args for c in fake.process_runner.calls
+                    if "diff" in c.args
+                ]
+                self.assertEqual(len(diff_calls), 1)
+                self.assertIn(expected_oid, diff_calls[0])
 
 if __name__ == "__main__":
     unittest.main()

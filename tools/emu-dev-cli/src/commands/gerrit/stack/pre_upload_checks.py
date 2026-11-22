@@ -28,9 +28,11 @@ from pathlib import PurePosixPath
 import re
 
 from commands.gerrit.stack.error_message_check import ErrorMessageCheck
+from commands.gerrit.stack.formal_spec_adapter import run_formal_spec_hygiene
 from commands.gerrit.stack.pre_upload_types import (
     CHECK_CC_BINARY_MANIFEST,
     CHECK_COMMIT_MESSAGE,
+    CHECK_FORMAL_SPEC_HYGIENE,
     CHECK_LIBRARY_REUSE,
     COMMIT_MSG_PATH,
     ChangedFile,
@@ -46,10 +48,12 @@ from commands.harness.constants import (
     RAW_CC_BINARY_BLOCK_PATTERN,
     RAW_FSTREAM_PATTERN,
 )
+from core.git import GitService
 from lib.commit_dialects import (
     audit_commit_message,
     resolve_commit_dialect,
 )
+from lib.formal.manifest import FormalHygieneProvider
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 CC_BINARY_MANIFEST_BUG = "b/572839247"
@@ -301,23 +305,72 @@ class LibraryReuseCheck(PreUploadCheck):
                 )
 
 
-DEFAULT_CHECKS: tuple[PreUploadCheck, ...] = (
-    CommitMessageCheck(),
-    CcBinaryManifestCheck(),
-    ErrorMessageCheck(),
-    LibraryReuseCheck(),
-)
-CHECK_NAMES: tuple[str, ...] = tuple(check.name for check in DEFAULT_CHECKS)
+class FormalSpecSyncCheck(PreUploadCheck):
+    """Screens stray/0-byte formal specs and enforces monotonic verification manifests."""
+
+    name = CHECK_FORMAL_SPEC_HYGIENE
+    title = "Formal spec hygiene"
+
+    def __init__(
+        self,
+        provider: FormalHygieneProvider | None = None,
+        *,
+        git_service: GitService | None = None,
+    ) -> None:
+        self._provider = provider
+        self._git_service = git_service
+
+    def run(self, target: PreUploadTarget) -> list[Finding]:
+        res = run_formal_spec_hygiene(
+            commit=target.commit,
+            repo_root=target.repo_root,
+            diff_text=target.diff_text,
+            files=target.files,
+            diff_spans=target.diff_spans,
+            provider=self._provider,
+            git_service=self._git_service,
+        )
+        default_fix = (
+            f"Register non-empty formal specs in {res.resolved_manifest_path} "
+            "and keep manifest obligations monotonic.")
+        return [
+            Finding(
+                self.name,
+                Severity.ERROR,
+                v.message,
+                v.remediation or default_fix,
+                v.path,
+            ) for v in res.violation_details
+        ]
+
+
+def default_pre_upload_checks(
+    *,
+    git_service: GitService | None = None,
+) -> tuple[PreUploadCheck, ...]:
+    """Builds the default pre-upload checks scoped to `git_service`."""
+    return (
+        CommitMessageCheck(),
+        CcBinaryManifestCheck(),
+        ErrorMessageCheck(),
+        LibraryReuseCheck(),
+        FormalSpecSyncCheck(git_service=git_service),
+    )
+
+
+CHECK_NAMES: tuple[str, ...] = tuple(
+    check.name for check in default_pre_upload_checks())
 
 __all__ = [
     "CC_BINARY_MANIFEST_BUG",
     "CHECK_NAMES",
     "CcBinaryManifestCheck",
     "CommitMessageCheck",
-    "DEFAULT_CHECKS",
     "ErrorMessageCheck",
+    "FormalSpecSyncCheck",
     "LibraryReuseCheck",
     "REUSE_RULES",
     "ReuseRule",
     "cc_binary_calls",
+    "default_pre_upload_checks",
 ]
