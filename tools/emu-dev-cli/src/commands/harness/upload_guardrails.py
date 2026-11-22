@@ -64,27 +64,10 @@ from core.shell_segments import (
 
 _PRE_UPLOAD_GATE_PREFIX = PRE_UPLOAD_GATE_PREFIX
 
-REPO_UPLOAD_VALUE_FLAGS = frozenset({
-    "-j",
-    "--jobs",
-    "--topic",
-    "--hashtag",
-    "--ht",
-    "-l",
-    "--label",
-    "--pd",
-    "--patchset-description",
-    "--re",
-    "--reviewers",
-    "--cc",
-    "--br",
-    "--branch",
-    "-o",
-    "--push-option",
-    "-D",
-    "--destination",
-    "--dest",
-})
+REPO_UPLOAD_VALUE_FLAGS = frozenset(
+    "-j --jobs --topic --hashtag --ht -l --label --pd "
+    "--patchset-description --re --reviewers --cc --br --branch "
+    "-o --push-option -D --destination --dest".split())
 
 
 def first_regex_group(match: Optional[re.Match[str]]) -> Optional[str]:
@@ -139,7 +122,10 @@ def resolve_command_cwd(
     default_cwd: Optional[Path] = None,
 ) -> Path:
     """Returns cwd after a leading `cd <dir>` and `git -C <dir>`."""
-    base_dir = (default_cwd or Path.cwd()).expanduser().resolve()
+    try:
+        base_dir = (default_cwd or Path.cwd()).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        base_dir = default_cwd or Path(".")
     for raw_dir in (
             first_regex_group(REPO_DIR_CD_PATTERN.search(command)),
             first_regex_group(GIT_C_FLAG_PATTERN.search(git_c_text)),
@@ -368,7 +354,10 @@ def evaluate_upload_command(
         return None
     policy = actor_policy if actor_policy is not None else resolve_actor_policy(
     )
-    base_dir = (default_cwd or Path.cwd()).expanduser().resolve()
+    try:
+        base_dir = (default_cwd or Path.cwd()).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        base_dir = default_cwd or Path(".")
     segs = (tuple(segments) if segments is not None else tuple(
         iter_normalized_shell_segments(command, initial_cwd=str(base_dir))))
     if not segs:

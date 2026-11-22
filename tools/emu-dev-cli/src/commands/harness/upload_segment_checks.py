@@ -11,22 +11,25 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Pure segment validators for `upload_guardrails.py` and `guardrails.py`."""
+"""Segment validators for `upload_guardrails.py` and `commit_guardrails.py`."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Final, Optional
 
+from commands.harness.git_global_scan import scan_git_global_tokens
 from commands.harness.upload_sibling_policy import (
     UploadSegmentKind,
     contains_actor_policy_flag,
     extract_windows_cd_slash_d_target,
     is_absolute_path_literal,
     is_static_cd_builtin,
+    is_static_git_help,
     is_sudo_protected_executable,
     normalize_exe_base,
     strip_emu_cli_globals,
+    token_has_word_expansion,
     token_is_dynamic,
 )
 from core.actor_policy import (
@@ -34,71 +37,64 @@ from core.actor_policy import (
     is_role_agent_principal,
     resolve_actor_policy,
 )
-from core.git_argv import DEFAULT_PUSH_OPTION_POLICY, resolve_pure_path
-from core.shell_lexer import QuoteKind, ShellToken
+from core.git_argv import (
+    DEFAULT_PUSH_OPTION_POLICY,
+    REPO_EARLY_EXIT_GLOBALS,
+    REPO_VALUE_GLOBALS,
+    resolve_pure_path,
+)
 from core.shell_segments import (
     ScannedShellSegment,
-    iter_normalized_shell_segments,
+    scan_normalized_shell_segments,
 )
 
 PRE_UPLOAD_GATE_PREFIX: Final[str] = (
     "Blocked by AEMU Harness Pre-Upload Review-Swarm Gate")
-
-
-def _unquoted_git_token_prefix(tok: ShellToken) -> str:
-    """Extracts static unquoted prefix of `tok` before first dynamic part."""
-    if not tok.parts:
-        return tok.raw_text.lstrip("\"'")
-    chunks: list[str] = []
-    for part in tok.parts:
-        if part.kind in (QuoteKind.UNQUOTED, QuoteKind.SINGLE,
-                         QuoteKind.ANSI_C, QuoteKind.BACKSLASH):
-            if part.literal_value is None:
-                break
-            chunks.append(part.literal_value)
-        elif part.kind == QuoteKind.DOUBLE:
-            if part.literal_value is not None:
-                chunks.append(part.literal_value)
-                continue
-            if part.raw_text.startswith('"'):
-                body = part.raw_text[1:]
-                stops = [len(body)]
-                for marker in ("$", "`", "\\"):
-                    pos = body.find(marker)
-                    if pos >= 0:
-                        stops.append(pos)
-                chunks.append(body[:min(stops)])
-            break
-        else:
-            break
-    return "".join(chunks)
+_COND_PREFIX_KWS: Final[frozenset[str]] = frozenset(
+    "case do elif else for if select then until while".split())
+_IN_PROCESS_WRAPPERS: Final[frozenset[str]] = frozenset(
+    {"builtin", "command", "time"})
 
 
 def check_git_global_dynamic_tokens(seg: ScannedShellSegment) -> str | None:
-    """Rejects dynamic expansions inside `git` `-c`/`--git-dir`/`-C` flags."""
+    """Rejects dynamic expansions in `git` global option or subcommand slots."""
     if seg.parsed_git is None:
         return None
-    val_flags = {"-c", "-C", "--git-dir", "--work-tree", "--config-env"}
-    args = seg.arg_tokens
+    if normalize_exe_base(seg.executable).startswith("git-"):
+        return None
+    return scan_git_global_tokens(seg.arg_tokens).dynamic_error
+
+
+def check_repo_global_dynamic_tokens(seg: ScannedShellSegment) -> str | None:
+    """Rejects dynamic expansions in `repo` global option or subcommand slots."""
+    if seg.parsed_repo is None:
+        return None
+    arg_tokens = seg.arg_tokens
     idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        lit = tok.unquoted_literal_value
-        raw = tok.raw_text
-        if lit == "--":
-            break
-        if tok.has_dynamic_expansion or lit is None:
-            if _unquoted_git_token_prefix(tok).startswith("-"):
-                return ("Dynamic expansion inside git global option "
-                        f"{raw!r} is prohibited.")
-            idx += 1
-            continue
-        if not lit.startswith("-"):
-            break
-        if lit in val_flags and idx + 1 < len(args):
-            nxt = args[idx + 1]
-            if token_is_dynamic(nxt):
-                return ("Dynamic expansion in operand for git option "
+    count = len(arg_tokens)
+    while idx < count:
+        tok = arg_tokens[idx]
+        if token_has_word_expansion(tok):
+            kind = ("Dynamic" if token_is_dynamic(tok) else
+                    "Unquoted glob or brace")
+            return (f"{kind} expansion in repo global option or subcommand "
+                    f"{tok.raw_text!r} is prohibited.")
+        lit = tok.unquoted_literal_value or ""
+        if not lit.startswith("-") or lit in ("-", "--"):
+            return None
+        if lit in REPO_EARLY_EXIT_GLOBALS:
+            return None
+        if (len(lit) > 2 and not lit.startswith("--") and
+                all(ch in ("h", "p") for ch in lit[1:]) and "h" in lit[1:]):
+            return None
+        if lit in REPO_VALUE_GLOBALS:
+            if idx + 1 >= count:
+                return None
+            nxt = arg_tokens[idx + 1]
+            if token_has_word_expansion(nxt):
+                kind = ("Dynamic" if token_is_dynamic(nxt) else
+                        "Unquoted glob or brace")
+                return (f"{kind} expansion in operand for repo global option "
                         f"{lit!r} ({nxt.raw_text!r}) is prohibited.")
             idx += 2
             continue
@@ -120,64 +116,100 @@ def check_git_role_email_override(
     return None
 
 
+def has_wrapper_chdir(seg: ScannedShellSegment) -> bool:
+    """True when `seg` wraps execution with `env -C/--chdir` or `sudo -D`."""
+    for w in seg.wrappers:
+        if w.wrapper == "env" and any(
+                f.startswith(("-C", "--chdir")) for f in w.flags):
+            return True
+        if w.wrapper == "sudo" and any(
+                f.startswith(("-D", "--chdir")) for f in w.flags):
+            return True
+    return False
+
+
+def git_segment_abs_repo_flags(seg: ScannedShellSegment) -> tuple[bool, bool]:
+    """Returns `(has_abs_repo, has_abs_dash_c)` matching `git.c` ordering."""
+    if seg.parsed_git is None:
+        return (False, False)
+    is_dashed = normalize_exe_base(seg.executable).startswith("git-")
+    scan = scan_git_global_tokens(seg.arg_tokens, is_dashed=is_dashed)
+    if scan.dynamic_error is not None:
+        return (False, False)
+    # A tilde-prefixed `--git-dir` or `GIT_DIR` expands against `$PWD`/`$HOME`
+    # before `git` runs and overrides `-C`, so fail closed even with abs `-C`.
+    if scan.cli_git_dir_token is not None:
+        if scan.cli_git_dir_token.has_tilde_prefix:
+            return (False, False)
+    elif scan.cli_git_dir is None:
+        env_gd = seg.env_overrides.get("GIT_DIR") or ""
+        if env_gd.startswith("~"):
+            return (False, False)
+    if scan.has_abs_dash_c:
+        return (True, True)
+    eff_gd = (scan.cli_git_dir if scan.cli_git_dir is not None else
+              seg.env_overrides.get("GIT_DIR"))
+    return (bool(eff_gd and is_absolute_path_literal(eff_gd)), False)
+
+
 def git_segment_has_explicit_abs_repo(seg: ScannedShellSegment) -> bool:
     """Returns True if `git` sets an explicit absolute `-C`/`--git-dir`."""
-    if seg.parsed_git is None:
-        return False
-    env_gd = seg.env_overrides.get("GIT_DIR")
-    if env_gd and is_absolute_path_literal(env_gd):
-        return True
-    args = seg.arg_tokens
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        lit = tok.unquoted_literal_value
-        if lit is None or not lit.startswith("-"):
-            break
-        if lit in ("-C", "--git-dir") and idx + 1 < len(args):
-            nxt = args[idx + 1]
-            if not token_is_dynamic(nxt) and is_absolute_path_literal(
-                    nxt.unquoted_literal_value or ""):
-                return True
-            idx += 2
-            continue
-        if lit.startswith("-C") and len(lit) > 2:
-            if is_absolute_path_literal(lit[2:]):
-                return True
-        if lit.startswith("--git-dir="):
-            if is_absolute_path_literal(lit.split("=", 1)[1]):
-                return True
-        idx += 1
-    return False
+    return git_segment_abs_repo_flags(seg)[0]
 
 
 def track_windows_cd_shadow(
     segs: Sequence[ScannedShellSegment],
     base_cwd: str,
+    conditional_indices: frozenset[int] | None = None,
+    *,
+    allow_amp_separator: bool = True,
 ) -> list[tuple[str, bool]]:
     """Computes `(effective_cwd, is_cwd_tainted)` handling `cmd.exe` `cd /d`."""
     win_cwd: str | None = None
     seen_real_taint = False
+    saw_ctrl_kw = False
     out: list[tuple[str, bool]] = []
     for seg in segs:
+        wrap_cd = has_wrapper_chdir(seg)
         if seg.cwd_is_tainted:
-            if win_cwd is not None and not seen_real_taint:
+            if win_cwd is not None and not seen_real_taint and not wrap_cd:
                 out.append((win_cwd, False))
             else:
+                if not wrap_cd:
+                    seen_real_taint = True
                 out.append((seg.command_cwd, True))
         else:
-            seen_real_taint = False
-            win_cwd = None
+            if not wrap_cd:
+                seen_real_taint = False
+                win_cwd = None
             out.append((seg.command_cwd, False))
+        has_cond_kw = (seg.is_compound_header or any(
+            kw in _COND_PREFIX_KWS for kw in seg.prefix_keywords))
+        if has_cond_kw:
+            saw_ctrl_kw = True
         if seg.depth == 0 and seg.subshell_depth == 0 and not seg.in_case_arm:
             win_target = extract_windows_cd_slash_d_target(seg)
             if win_target is not None:
-                if seg.separator_before in ("||", "&&"):
+                is_cond = (
+                    seg.separator_before in ("||", "&&") or
+                    seg.separator_after == "||" or
+                    (not allow_amp_separator and seg.separator_after == "&") or
+                    seg.brace_depth > 0 or seg.pipes_to_next or
+                    seg.piped_from_previous or
+                    seg.enclosing_function is not None or has_cond_kw or any(
+                        w.wrapper not in _IN_PROCESS_WRAPPERS
+                        for w in seg.wrappers) or
+                    (conditional_indices is None and saw_ctrl_kw) or
+                    (conditional_indices is not None and
+                     seg.source_span is not None and
+                     seg.source_span.index in conditional_indices))
+                if is_cond:
                     win_cwd = None
                     seen_real_taint = True
                 elif not seen_real_taint:
                     cur_base = win_cwd if win_cwd is not None else seg.command_cwd
-                    win_cwd = resolve_pure_path(cur_base or base_cwd, win_target)
+                    win_cwd = resolve_pure_path(cur_base or base_cwd,
+                                                win_target)
             elif normalize_exe_base(seg.executable) in ("cd", "pushd", "popd"):
                 ok, _ = is_static_cd_builtin(seg)
                 if not ok or seg.cwd_is_tainted:
@@ -208,12 +240,10 @@ def check_common_segment_security(
     if seg.command_head is not None and (
             seg.command_head.has_dynamic_expansion or
             seg.command_head.literal_value is None):
-        return (False,
-                f"{prefix}: Dynamic command-head expansion "
+        return (False, f"{prefix}: Dynamic command-head expansion "
                 f"{seg.command_head.raw_text!r} is prohibited.")
     if seg.wrapped_by_sudo and is_sudo_protected_executable(seg.executable):
-        return (False,
-                f"{prefix}: Wrapping {seg.executable!r} with 'sudo' is "
+        return (False, f"{prefix}: Wrapping {seg.executable!r} with 'sudo' is "
                 "prohibited.")
     if seg.is_indirect_exec:
         detail = (seg.indirect_exec_reasons[0] if seg.indirect_exec_reasons else
@@ -224,8 +254,7 @@ def check_common_segment_security(
                 f"{prefix}: Tainted or incomplete security environment state "
                 f"in {seg.raw_text.strip()!r}.")
     if contains_actor_policy_flag(seg.argv[1:]):
-        return (False,
-                f"{prefix}: Passing '--actor-policy' override flag is "
+        return (False, f"{prefix}: Passing '--actor-policy' override flag is "
                 "prohibited; actor policy is derived strictly from kernel UID "
                 "and active credentials.")
     return (True, None)
@@ -236,8 +265,8 @@ def check_global_segment_security(
     actor_policy: ActorPolicy,
 ) -> Optional[str]:
     """Fail-closed checks evaluated on EVERY segment even without an upload."""
-    should_eval, err = check_common_segment_security(
-        seg, PRE_UPLOAD_GATE_PREFIX)
+    should_eval, err = check_common_segment_security(seg,
+                                                     PRE_UPLOAD_GATE_PREFIX)
     if err is not None:
         return err
     if not should_eval:
@@ -257,11 +286,15 @@ def check_global_segment_security(
         role_err = check_git_role_email_override(seg, actor_policy)
         if role_err is not None:
             return f"{PRE_UPLOAD_GATE_PREFIX}: {role_err}"
-    if seg.parsed_repo is not None and seg.parsed_repo.has_unknown_flag_or_alias:
+    if seg.parsed_repo is not None:
         pr = seg.parsed_repo
-        msg = (pr.unknown_reasons[0]
-               if pr.unknown_reasons else "Unrecognized 'repo' flag or alias.")
-        return f"{PRE_UPLOAD_GATE_PREFIX}: {msg}"
+        if pr.has_unknown_flag_or_alias:
+            msg = (pr.unknown_reasons[0] if pr.unknown_reasons else
+                   "Unrecognized 'repo' flag or alias.")
+            return f"{PRE_UPLOAD_GATE_PREFIX}: {msg}"
+        dyn_repo_err = check_repo_global_dynamic_tokens(seg)
+        if dyn_repo_err is not None:
+            return f"{PRE_UPLOAD_GATE_PREFIX}: {dyn_repo_err}"
     return None
 
 
@@ -383,13 +416,21 @@ def check_commit_segment_security(
     initial_cwd: str,
     actor_policy: Optional[ActorPolicy] = None,
     segments: Optional[Sequence[ScannedShellSegment]] = None,
+    cwd_states: Optional[Sequence[tuple[str, bool]]] = None,
 ) -> Optional[tuple[bool, str]]:
     """Checks taint, unsafe config, dynamic flags, and role-email spoofing."""
-    segs = (tuple(segments) if segments is not None else tuple(
-        iter_normalized_shell_segments(command, initial_cwd=initial_cwd)))
+    if segments is not None:
+        segs = tuple(segments)
+        cond_indices: frozenset[int] | None = None
+    else:
+        scan = scan_normalized_shell_segments(command, initial_cwd=initial_cwd)
+        segs = scan.segments
+        cond_indices = (scan.scope_map.conditional_cmd_indices
+                        if scan.scope_map is not None else None)
     policy = actor_policy if actor_policy is not None else resolve_actor_policy(
     )
-    cwd_states = track_windows_cd_shadow(segs, initial_cwd)
+    states = (cwd_states if cwd_states is not None else track_windows_cd_shadow(
+        segs, initial_cwd, cond_indices, allow_amp_separator=False))
     for idx, seg in enumerate(segs):
         if seg.parsed_git is None:
             continue
@@ -397,7 +438,7 @@ def check_commit_segment_security(
         dyn_err = check_git_global_dynamic_tokens(seg)
         if dyn_err is not None:
             return (False, f"{block_prefix}: {dyn_err}")
-        if pg.subcommand.lower() != "commit" or pg.is_help_or_query:
+        if pg.subcommand.lower() != "commit" or is_static_git_help(seg):
             continue
         if seg.env_is_tainted:
             return (False,
@@ -410,7 +451,7 @@ def check_commit_segment_security(
         role_err = check_git_role_email_override(seg, policy)
         if role_err is not None:
             return (False, f"{block_prefix}: {role_err}")
-        _, is_tainted = cwd_states[idx]
+        _, is_tainted = states[idx]
         if is_tainted and not git_segment_has_explicit_abs_repo(seg):
             return (False,
                     f"{block_prefix}: Cannot verify relative or implicit "

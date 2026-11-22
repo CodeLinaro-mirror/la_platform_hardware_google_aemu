@@ -27,88 +27,41 @@ from enum import Enum
 import re
 from typing import Final
 
-from core.shell_lexer import ShellRedirect, ShellToken
+from core.shell_lexer import QuoteKind, ShellRedirect, ShellToken
 from core.shell_segments import ScannedShellSegment, SegmentOrigin
 
 __PURE_ZERO_IO__: Final[bool] = True
 
 # Pre-subcommand global flags accepted by `emu-dev-cli`.
-_EMU_GLOBAL_BOOL_FLAGS: Final[frozenset[str]] = frozenset({
-    "--enforce-formal-state-gate",
-    "--json",
-    "--no-color",
-    "--quiet",
-    "--verbose",
-    "--version",
-    "-q",
-    "-v",
-})
-_EMU_GLOBAL_VALUE_FLAGS: Final[frozenset[str]] = frozenset({
-    "--config",
-    "--log-file",
-})
+_EMU_GLOBAL_BOOL_FLAGS: Final[frozenset[str]] = frozenset(
+    "--enforce-formal-state-gate --json --no-color --quiet --verbose "
+    "--version -q -v".split())
+_EMU_GLOBAL_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--config", "--log-file"})
 HELP_FLAGS: Final[frozenset[str]] = frozenset({"-h", "--help", "--version"})
-_WRITE_REDIRECT_OPS: Final[frozenset[str]] = frozenset({
-    ">",
-    ">>",
-    ">|",
-    "&>",
-    "&>>",
-    "<>",
-})
+WRITE_REDIRECT_OPS: Final[frozenset[str]] = frozenset(
+    {">", ">>", ">|", "&>", "&>>", "<>"})
 _SAFE_SINK_TARGETS: Final[frozenset[str]] = frozenset({"/dev/null"})
-_SAFE_PURE_BUILTINS: Final[frozenset[str]] = frozenset({
-    ":",
-    "echo",
-    "true",
-})
+_SAFE_PURE_BUILTINS: Final[frozenset[str]] = frozenset({":", "echo", "true"})
 # Pure read-only text search utility with zero write or command-exec flags;
 # preserves `tests/review_swarm_test.py` (`grep -C 3 ... ; repo upload`).
 _SAFE_READONLY_UTILS: Final[frozenset[str]] = frozenset({"grep"})
-_SAFE_EMU_TOP_QUERY_CMDS: Final[frozenset[str]] = frozenset({
-    "status",
-    "version",
-})
-_SAFE_EMU_GERRIT_READONLY: Final[frozenset[str]] = frozenset({
-    "comments",
-    "diff",
-    "info",
-    "list",
-    "show",
-    "status",
-})
-_SAFE_EMU_WORKFLOW_READONLY: Final[frozenset[str]] = frozenset({
-    "list",
-    "show",
-    "status",
-})
-_SAFE_EMU_HARNESS_READONLY: Final[frozenset[str]] = frozenset({
-    "presets",
-    "status",
-})
+_SAFE_EMU_TOP_QUERY_CMDS: Final[frozenset[str]] = frozenset(
+    {"status", "version"})
+_SAFE_EMU_GERRIT_READONLY: Final[frozenset[str]] = frozenset(
+    {"comments", "diff", "info", "list", "show", "status"})
+_SAFE_EMU_WORKFLOW_READONLY: Final[frozenset[str]] = frozenset(
+    {"list", "show", "status"})
+_SAFE_EMU_HARNESS_READONLY: Final[frozenset[str]] = frozenset(
+    {"presets", "status"})
 _GLOB_CHARS: Final[frozenset[str]] = frozenset({"*", "?", "["})
 _WIN_ABS_RE: Final[re.Pattern[str]] = re.compile(r"\A(?:[A-Za-z]:[/\\]|\\\\)")
 
 # Executables guarded against `sudo` prefix execution.
-SUDO_PROTECTED_EXECUTABLES: Final[frozenset[str]] = frozenset({
-    "buganizer",
-    "critique",
-    "curl",
-    "emu-dev-cli",
-    "gchat",
-    "gemini-agents-critique",
-    "gemini-agents-gchat",
-    "gemini-agents-gerrit",
-    "gerrit",
-    "gerrilla",
-    "git",
-    "gob-curl",
-    "gob_curl",
-    "issues",
-    "issues-cli",
-    "mise",
-    "repo",
-})
+SUDO_PROTECTED_EXECUTABLES: Final[frozenset[str]] = frozenset(
+    "buganizer critique curl emu-dev-cli gchat gemini-agents-critique "
+    "gemini-agents-gchat gemini-agents-gerrit gerrit gerrilla git gob-curl "
+    "gob_curl issues issues-cli mise repo".split())
 
 
 class UploadSegmentKind(str, Enum):
@@ -150,29 +103,80 @@ def is_absolute_path_literal(raw: str) -> bool:
     return raw.startswith("/") or bool(_WIN_ABS_RE.match(raw))
 
 
+def is_write_redirect(redir: ShellRedirect) -> bool:
+    """Returns True when `redir` opens a target path for writing."""
+    if redir.operator in WRITE_REDIRECT_OPS:
+        return True
+    if redir.operator != ">&":
+        return False
+    tok = redir.target_token
+    if tok is None or token_is_dynamic(tok):
+        return True
+    lit = tok.unquoted_literal_value or ""
+    # Use ASCII digit check so Unicode digits (e.g. `²`) stay write targets.
+    if lit == "-" or (lit.isascii() and lit.isdigit()):
+        return False
+    # GNU Bash only moves `N-` when unquoted; `>&"2-"` writes literal file `2-`.
+    return not (not tok.is_quoted and lit.endswith("-") and len(lit) > 1 and
+                lit[:-1].isascii() and lit[:-1].isdigit())
+
+
 def has_file_writing_redirect(redirects: Sequence[ShellRedirect]) -> bool:
     """Returns True if any redirect writes to a non-`/dev/null` path."""
     for redir in redirects:
-        if redir.operator == ">&":
-            target = (redir.target_token.unquoted_literal_value
-                      if redir.target_token is not None else None)
-            if target and (target == "-" or target.isdigit()):
-                continue
-            return True
-        if redir.operator in _WRITE_REDIRECT_OPS:
-            target = (redir.target_token.unquoted_literal_value
-                      if redir.target_token is not None else None)
-            if target in _SAFE_SINK_TARGETS and not (
-                    redir.target_token is not None and
-                    redir.target_token.has_dynamic_expansion):
-                continue
+        if not is_write_redirect(redir):
+            continue
+        tok = redir.target_token
+        can_sink = (redir.operator in WRITE_REDIRECT_OPS or
+                    (redir.operator == ">&" and redir.fd is None and
+                     not redir.fd_is_var))
+        if (can_sink and tok is not None and not token_is_dynamic(tok) and
+                tok.unquoted_literal_value in _SAFE_SINK_TARGETS):
+            continue
+        return True
+    return False
+
+
+def has_unquoted_brace_expansion(tok: ShellToken) -> bool:
+    """True when unquoted word parts can trigger Bash brace expansion."""
+    # NUL separator prevents quoted fragments (`{1."".2}`) from creating `..`.
+    unq = "\x00".join(p.literal_value or ""
+                      for p in tok.parts
+                      if p.kind == QuoteKind.UNQUOTED)
+    opens: list[int] = []
+    for idx, ch in enumerate(unq):
+        if ch == "{":
+            opens.append(idx)
+        elif ch == "}" and opens and ("," in (inner := unq[opens.pop() + 1:idx])
+                                      or ".." in inner):
             return True
     return False
 
 
 def token_is_dynamic(tok: ShellToken) -> bool:
-    """Returns True when `tok` contains a dynamic shell expansion."""
-    return tok.has_dynamic_expansion or tok.unquoted_literal_value is None
+    """Returns True when `tok` is dynamic, unterminated, or contains NUL."""
+    return (tok.unterminated or tok.has_nul_byte or tok.has_dynamic_expansion or
+            tok.unquoted_literal_value is None)
+
+
+def token_has_word_expansion(tok: ShellToken) -> bool:
+    """True when `tok` triggers dynamic, unquoted glob, or brace expansion."""
+    return (token_is_dynamic(tok) or tok.has_unquoted_glob or
+            has_unquoted_brace_expansion(tok))
+
+
+def is_static_git_help(seg: ScannedShellSegment) -> bool:
+    """Returns True iff `seg` is a purely static `git` help/query segment."""
+    pg = seg.parsed_git
+    return bool(pg and pg.is_help_or_query and
+                not any(token_has_word_expansion(t) for t in seg.arg_tokens))
+
+
+def is_static_repo_help(seg: ScannedShellSegment) -> bool:
+    """Returns True iff `seg` is a purely static `repo` help/query segment."""
+    pr = seg.parsed_repo
+    return bool(pr and pr.is_help_or_query and
+                not any(token_has_word_expansion(t) for t in seg.arg_tokens))
 
 
 def extract_windows_cd_slash_d_target(seg: ScannedShellSegment) -> str | None:
@@ -294,12 +298,12 @@ def classify_upload_segment(
         return None
     if seg.parsed_git is not None:
         pg = seg.parsed_git
-        if pg.subcommand.lower() == "push" and not pg.is_help_or_query:
+        if pg.subcommand.lower() == "push" and not is_static_git_help(seg):
             return UploadSegmentKind.GIT_PUSH
         return None
     if seg.parsed_repo is not None:
         pr = seg.parsed_repo
-        if pr.subcommand == "upload" and not pr.is_help_or_query:
+        if pr.subcommand == "upload" and not is_static_repo_help(seg):
             return UploadSegmentKind.REPO_UPLOAD
         return None
     exe = normalize_exe_base(seg.executable)
@@ -337,12 +341,12 @@ def classify_upload_segment(
     return None
 
 
-def _is_safe_printf_builtin(seg: ScannedShellSegment) -> tuple[bool, str]:
+def is_safe_printf_builtin(seg: ScannedShellSegment) -> tuple[bool, str]:
     """Rejects `printf -v` / `-v<name>` variable mutation before `--`."""
     for tok in seg.arg_tokens:
-        if token_is_dynamic(tok):
-            return (False, f"Dynamic option {tok.raw_text!r} in 'printf' "
-                    "cannot be chained with an upload.")
+        if token_has_word_expansion(tok):
+            return (False, f"Dynamic/glob/brace option {tok.raw_text!r} in "
+                    "'printf' cannot be chained with an upload.")
         lit = tok.unquoted_literal_value or ""
         if lit == "--":
             break
@@ -360,32 +364,30 @@ def _is_readonly_emu_cli_segment(seg: ScannedShellSegment) -> bool:
     rem, saw_ap = strip_emu_cli_globals(seg.argv[1:])
     if saw_ap:
         return False
-    if not rem or rem[0] in HELP_FLAGS:
+    if not rem or rem[0] in HELP_FLAGS or is_pure_help_args(rem):
         return True
-    if is_pure_help_args(rem):
+    cmd, n = rem[0], len(rem)
+    if cmd in _SAFE_EMU_TOP_QUERY_CMDS:
         return True
-    if rem[0] in _SAFE_EMU_TOP_QUERY_CMDS:
-        return True
-    if rem[0] in ("gerrit", "cr") and len(rem) >= 2:
+    if cmd in ("gerrit", "cr") and n >= 2:
         if rem[1] in _SAFE_EMU_GERRIT_READONLY:
-            if rem[1] == "comments" and len(rem) >= 3 and rem[2] in (
-                    "publish", "post", "reply", "resolve", "delete"):
-                return False
-            return True
-        if rem[1] == "stack" and len(rem) >= 3 and rem[2] in ("status", "list"):
-            return True
-        return False
-    if rem[0] == "workflow" and len(rem) >= 2:
+            return not (rem[1] == "comments" and n >= 3 and rem[2]
+                        in ("publish", "post", "reply", "resolve", "delete"))
+        return rem[1] == "stack" and n >= 3 and rem[2] in ("status", "list")
+    if cmd == "workflow" and n >= 2:
         return rem[1] in _SAFE_EMU_WORKFLOW_READONLY
-    if rem[0] == "harness" and len(rem) >= 2:
+    if cmd == "harness" and n >= 2:
         return rem[1] in _SAFE_EMU_HARNESS_READONLY
-    if rem[0] == "docs" and len(rem) >= 2 and rem[1] == "lint":
+    if cmd == "docs" and n >= 2 and rem[1] == "lint":
         return "--fix" not in rem[2:]
-    if rem[0] == "tidy" and len(rem) >= 2 and rem[1] == "check":
+    if cmd == "tidy" and n >= 2 and rem[1] == "check":
         return True
-    if rem[0] == "source-directory" and len(rem) >= 2:
-        return rem[1] in ("list", "show", "get")
-    return False
+    return cmd == "source-directory" and n >= 2 and rem[1] in ("list", "show",
+                                                               "get")
+
+
+def _deny_sib(reason: str) -> tuple[bool, str]:
+    return (False, reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,72 +397,79 @@ class SiblingSegmentSafetyPolicy:
     def check_sibling(self, seg: ScannedShellSegment) -> tuple[bool, str]:
         """Returns `(True, '')` iff `seg` is in the side-effect-safe set."""
         if has_file_writing_redirect(seg.redirects):
-            return (False,
-                    f"Output redirection in sibling segment {seg.raw_text!r} "
-                    "is disallowed when chained with an upload.")
+            return _deny_sib(
+                f"Output redirection in sibling segment {seg.raw_text!r} is disallowed when chained with an upload."
+            )
         if seg.exceeded_max_depth:
-            return (False, "Shell nesting depth exceeded safety limit.")
+            return _deny_sib("Shell nesting depth exceeded safety limit.")
         if seg.is_indirect_exec:
-            reason = (seg.indirect_exec_reasons[0]
-                      if seg.indirect_exec_reasons else "Indirect execution")
-            return (False, f"Indirect execution in sibling segment: {reason}")
+            r = seg.indirect_exec_reasons[
+                0] if seg.indirect_exec_reasons else "Indirect execution"
+            return _deny_sib(f"Indirect execution in sibling segment: {r}")
         if seg.wrapped_by_sudo:
-            return (False, f"'sudo' wrapper is disallowed alongside an upload: "
-                    f"{seg.raw_text!r}.")
+            return _deny_sib(
+                f"'sudo' wrapper is disallowed alongside an upload: {seg.raw_text!r}."
+            )
         if seg.env_is_tainted:
-            return (False, "Tainted security environment variable alongside "
-                    "an upload.")
+            return _deny_sib(
+                "Tainted security environment variable alongside an upload.")
         if seg.is_compound_header:
-            return (False,
-                    f"Compound control-flow header {seg.raw_text!r} cannot be "
-                    "chained with an upload.")
-        if seg.is_assignment_only:
-            return (True, "")
-        if seg.is_lookup_query:
+            return _deny_sib(
+                f"Compound control-flow header {seg.raw_text!r} cannot be chained with an upload."
+            )
+        if seg.is_assignment_only or seg.is_lookup_query:
             return (True, "")
         if seg.command_head is not None and (
                 seg.command_head.has_dynamic_expansion or
                 seg.command_head.literal_value is None):
-            return (False, f"Dynamic command head {seg.raw_text!r} cannot be "
-                    "chained with an upload.")
+            return _deny_sib(
+                f"Dynamic command head {seg.raw_text!r} cannot be chained with an upload."
+            )
         exe = normalize_exe_base(seg.executable)
         if exe in _SAFE_PURE_BUILTINS or exe in _SAFE_READONLY_UTILS:
             return (True, "")
         if exe == "printf":
-            return _is_safe_printf_builtin(seg)
+            return is_safe_printf_builtin(seg)
         if exe in ("cd", "pushd", "popd"):
             return is_static_cd_builtin(seg)
+        raw = seg.raw_text.strip()
         if seg.parsed_git is not None:
             pg = seg.parsed_git
             if pg.is_prohibited_remote_plumbing:
-                return (
-                    False,
+                return _deny_sib(
                     f"Prohibited git plumbing subcommand {pg.subcommand!r}.")
             if pg.has_unsafe_config_override:
-                return (False,
-                        pg.unsafe_config_reasons[0] if pg.unsafe_config_reasons
-                        else "Unsafe git config override.")
+                return _deny_sib(
+                    pg.unsafe_config_reasons[0] if pg.
+                    unsafe_config_reasons else "Unsafe git config override.")
             if pg.mutates_head_or_refs:
-                return (False, f"Potentially HEAD/ref-mutating git command "
-                        f"{seg.raw_text.strip()!r}.")
+                return _deny_sib(
+                    f"Potentially HEAD/ref-mutating git command {raw!r}.")
+            if pg.is_help_or_query and not is_static_git_help(seg):
+                return _deny_sib(
+                    f"Dynamic expansion before help flag in git command {raw!r}."
+                )
             return (True, "")
         if seg.parsed_repo is not None:
             pr = seg.parsed_repo
             if pr.has_unknown_flag_or_alias:
-                return (False, pr.unknown_reasons[0] if pr.unknown_reasons else
-                        "Unrecognized repo flag/alias.")
+                return _deny_sib(pr.unknown_reasons[0] if pr.unknown_reasons
+                                 else "Unrecognized repo flag/alias.")
             if pr.mutates_head_or_refs:
-                return (False, f"Potentially state-mutating repo command "
-                        f"{seg.raw_text.strip()!r}.")
+                return _deny_sib(
+                    f"Potentially state-mutating repo command {raw!r}.")
+            if pr.is_help_or_query and not is_static_repo_help(seg):
+                return _deny_sib(
+                    f"Dynamic expansion before help flag in repo command {raw!r}."
+                )
             return (True, "")
         if exe == "emu-dev-cli":
             if _is_readonly_emu_cli_segment(seg):
                 return (True, "")
-            return (False, f"Non-read-only emu-dev-cli command "
-                    f"{seg.raw_text.strip()!r}.")
-        return (False,
-                f"Unallowlisted sibling command {seg.raw_text.strip()!r} "
-                "cannot be chained with an upload.")
+            return _deny_sib(f"Non-read-only emu-dev-cli command {raw!r}.")
+        return _deny_sib(
+            f"Unallowlisted sibling command {raw!r} cannot be chained with an upload."
+        )
 
 
 DEFAULT_SIBLING_POLICY: Final[SiblingSegmentSafetyPolicy] = (
