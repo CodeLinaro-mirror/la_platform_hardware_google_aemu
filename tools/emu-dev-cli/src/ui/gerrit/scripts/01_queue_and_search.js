@@ -745,15 +745,30 @@
     state.changes.forEach(c => {
       const cNum = Number(c.number);
       const nextPs = Number(c.patch_set || 1);
-      if (cNum && state.lastKnownPatchSetByCl[cNum] && state.lastKnownPatchSetByCl[cNum] !== nextPs) {
+      const nextRev = c.current_revision ? String(c.current_revision).trim() : "";
+      const prevPs = cNum ? state.lastKnownPatchSetByCl[cNum] : undefined;
+      const revMap = state.lastKnownRevisionByCl || (state.lastKnownRevisionByCl = {});
+      const prevRev = cNum ? revMap[cNum] : undefined;
+      const revisionChanged = Boolean(
+        cNum && ((prevPs && prevPs !== nextPs) || (prevRev && nextRev && prevRev !== nextRev))
+      );
+      if (revisionChanged) {
         delete state.diffsByCl[cNum];
         delete state.aiAnalysisByCl[cNum];
+        delete state.swarmByCl[cNum];
       }
       if (cNum) {
         state.lastKnownPatchSetByCl[cNum] = nextPs;
+        if (nextRev) revMap[cNum] = nextRev;
       }
       if (c.swarm_status) {
         mergePolledSwarmStatus(c.number, c.swarm_status, { silentToast: true });
+      } else if (
+        cNum &&
+        state.swarmByCl[cNum] &&
+        state.swarmByCl[cNum].state === "formal_receipt"
+      ) {
+        delete state.swarmByCl[cNum];
       }
     });
     if (Array.isArray(data.prefetched_diffs)) {

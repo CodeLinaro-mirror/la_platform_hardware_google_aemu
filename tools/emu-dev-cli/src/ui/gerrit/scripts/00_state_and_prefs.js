@@ -245,6 +245,7 @@
     sidebarHydrating: false,
     inFlightDiffPromises: {},
     lastKnownPatchSetByCl: {},
+    lastKnownRevisionByCl: {},
     lastRenderedDiffSignature: "",
     editingQaItemById: {},
     openFollowupByItemId: {},

@@ -111,35 +111,10 @@ def _authed_get(url: str) -> urllib.request.Request:
 
 
 def _resolve_node_bin(test_case: unittest.TestCase | None = None) -> str | None:
-    """Resolves the hermetic Bazel Node binary (or host `node` when run outside Bazel).
+    """Resolves the hermetic Bazel Node binary (or host `node` outside Bazel)."""
+    from testlib.node_runner import resolve_node_bin
 
-    When running under Bazel (`TEST_SRCDIR` set), fails loudly instead of allowing
-    JavaScript unit tests to silently skip.
-    """
-    node_env = os.environ.get("NODE_BIN", "").strip()
-    test_srcdir = os.environ.get("TEST_SRCDIR", "").strip()
-    if node_env:
-        candidates = [node_env]
-        if test_srcdir:
-            rel = node_env[len("external/") :] if node_env.startswith("external/") else node_env
-            candidates.insert(0, os.path.join(test_srcdir, rel))
-            candidates.append(os.path.join(test_srcdir, "_main", node_env))
-        for cand in candidates:
-            if os.path.isfile(cand):
-                return os.path.abspath(cand)
-        if test_case is not None:
-            test_case.fail(
-                f"Failed to resolve hermetic Node binary from NODE_BIN={node_env!r} "
-                f"(TEST_SRCDIR={test_srcdir!r}). Configure toolchains/data with "
-                "`@rules_nodejs//nodejs:current_node_toolchain` in tools/emu-dev-cli/BUILD.bazel."
-            )
-    found = shutil.which("node") or ("/usr/bin/node" if os.path.exists("/usr/bin/node") else None)
-    if not found and test_srcdir and test_case is not None:
-        test_case.fail(
-            "Node binary missing inside Bazel test sandbox; JS tests must not silently skip. "
-            "Ensure `NODE_BIN` is set from `@rules_nodejs//nodejs:current_node_toolchain`."
-        )
-    return found
+    return resolve_node_bin(test_case, fail_under_bazel=True)
 
 
 class GerritUIServerTest(unittest.TestCase):
@@ -44116,9 +44091,12 @@ const htmlFile = {
 state.selectedClNumber = 43741371;
 state.diffsByCl[43741371] = { patch_set: 2, files: [htmlFile] };
 const blockHtml = renderFileDiffBlock(htmlFile, 43741371, 2);
-for (const expected of ['class="pg-html-viewer"', 'class="pg-html-preview-iframe"', 'sandbox="allow-same-origin"', "🌐 Writing End-to-End (E2E) Tests for Android Device Hub 测试_🚀_é", "2 sections · 1 table · 1 code block · 4 lines"]) {
+for (const expected of ['class="pg-html-viewer"', 'class="pg-html-preview-iframe"', 'sandbox=""', 'Content-Security-Policy', "🌐 Writing End-to-End (E2E) Tests for Android Device Hub 测试_🚀_é", "2 sections · 1 table · 1 code block · 4 lines"]) {
   assert.equal(blockHtml.includes(expected), true, `Missing: ${expected}`);
 }
+assert.equal(blockHtml.includes("allow-same-origin"), false, "HTML preview iframe must not grant allow-same-origin");
+assert.equal(blockHtml.includes("openPgHtmlPreviewInNewTab"), false, "Must not render unsandboxed New Tab blob button");
+assert.equal(typeof openPgHtmlPreviewInNewTab, "undefined", "openPgHtmlPreviewInNewTab must be removed");
 const safeId = "cli_android-device-hub_electron_e2e_e2e-test_html";
 setPgHtmlViewportPreset(null, 43741371, safeId, "tablet");
 assert.equal(domMap[`pgHtmlStage-43741371-${safeId}`].classList.contains("viewport-tablet"), true);

@@ -2897,6 +2897,10 @@
     const hashtagsLen = Array.isArray(c.hashtags) ? c.hashtags.length : 0;
     const firstHashtag = hashtagsLen > 0 ? c.hashtags[0] : "";
     const dlScheme = state.downloadScheme || "repo";
+    const sw = state.swarmByCl && state.swarmByCl[clNum] ? state.swarmByCl[clNum] : null;
+    const formalGateSig = typeof getFormalGateCacheKey === "function"
+      ? getFormalGateCacheKey(sw)
+      : "";
     const hdrSub = c._hdrSub;
     if (
       hdrSub &&
@@ -2921,14 +2925,15 @@
       hdrSub.status === c.status &&
       hdrSub.hashtagsLen === hashtagsLen &&
       hdrSub.firstHashtag === firstHashtag &&
-      hdrSub.dlScheme === dlScheme
+      hdrSub.dlScheme === dlScheme &&
+      hdrSub.formalGateSig === formalGateSig
     ) {
       return c._cachedFullChangeHeaderHtml;
     }
     const hashtagsSig = hashtagsLen > 0 ? c.hashtags.join(",") : "";
     const titleBarCacheKey = `${clNum}|${c.subject || ""}|${c.topic || ""}|${c.branch || ""}|${c.project || ""}|${c.author || ""}|${c.owner_name || ""}|${c.updated || ""}|${st.cls}|${st.label}|${st.tip}|${st.secondaryCls || ""}|${srSummary.total}:${srSummary.satisfied}:${srSummary.unsatisfied}:${srSummary.isReady ? 1 : 0}|${c._cachedReferenceInfoKey || refInfo.commitSha || ""}|${isCopyMenuOpen ? 1 : 0}|${isStarred ? 1 : 0}|${isViewerTurn ? 1 : 0}|${expandSidebarVisible ? 1 : 0}|${visCommitCount}|${hashtagsSig}|${dlScheme}`;
     const stickyCacheKey = `${clNum}|${draftCount}`;
-    const fullHeaderCacheKey = `${titleBarCacheKey}|${stickyCacheKey}|${submitTarget.visible ? 1 : 0}:${submitTarget.disabled ? 1 : 0}:${submitTarget.label || ""}:${submitTarget.title || ""}|${isBusy ? 1 : 0}|${hasActiveEdit ? 1 : 0}|${c.status || ""}|${c.work_in_progress ? 1 : 0}|${aemuMapUrl}|${canNav ? 1 : 0}|${cvActive ? 1 : 0}:${cvHeaderFileCount}`;
+    const fullHeaderCacheKey = `${titleBarCacheKey}|${stickyCacheKey}|${submitTarget.visible ? 1 : 0}:${submitTarget.disabled ? 1 : 0}:${submitTarget.label || ""}:${submitTarget.title || ""}|${isBusy ? 1 : 0}|${hasActiveEdit ? 1 : 0}|${c.status || ""}|${c.work_in_progress ? 1 : 0}|${aemuMapUrl}|${canNav ? 1 : 0}|${cvActive ? 1 : 0}:${cvHeaderFileCount}|${formalGateSig}`;
     if (c._cachedFullChangeHeaderKey === fullHeaderCacheKey && typeof c._cachedFullChangeHeaderHtml === "string") {
       return c._cachedFullChangeHeaderHtml;
     }
@@ -2959,9 +2964,13 @@
     c._loopSubmitTarget = submitTarget;
     c._loopAemuMapBundle = bForMap;
     c._loopAemuMapUrl = aemuMapUrl;
+    const formalGateBadgeHtml = (typeof renderClFormalGateBadgeHtml === "function")
+      ? renderClFormalGateBadgeHtml(c.number)
+      : "";
     const fullHeaderHtml = `<header id="pgChangeHeader-${c.number}" class="pg-change-header commit-sec-header ${st.cls}">
       ${titleBarHtml}
       <div class="pg-commit-actions commit-sec-actions">
+        <span class="pg-formal-gate-slot" data-formal-gate-cl="${c.number}">${formalGateBadgeHtml}</span>
         ${stickyScrollActionsHtml}
         ${renderCommitSubmitButtonHtml(c)}
         ${renderPgHeaderActionButtonsHtml(c)}
@@ -2983,6 +2992,7 @@
     wHdr.draftCount = draftCount;
     wHdr.visCommitCount = visCommitCount;
     wHdr.cvFileCount = cvHeaderFileCount;
+    wHdr.formalGateSig = formalGateSig;
     wHdr.flagsMask = flagsMask;
     wHdr.subject = c.subject;
     wHdr.topic = c.topic;
