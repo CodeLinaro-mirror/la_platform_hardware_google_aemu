@@ -33,6 +33,9 @@ const GUEST_TIME_SERIES_METRICS: &[&str] = &[
     "qemu_gpu",
 ];
 
+const EXTRA_GUEST_TIME_SERIES_METRICS: &[&str] =
+    &["qemu_threads", "qemu_cs_opt", "qemu_gpu_opt", "qemu_gpu_mem"];
+
 const HOST_AND_NETSIM_CHARTS: &[(&str, &str)] = &[
     ("host_cpu", "HOST CPU HISTORY CHART"),
     ("host_ram", "HOST RAM HISTORY CHART"),
@@ -131,21 +134,66 @@ pub(crate) fn get_val(s: &str, for_ts: bool) -> f32 {
     if for_ts { f32::NAN } else { 0.0 }
 }
 
+/// Per-emulator identity and boot metadata accumulated for structured summaries.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct DeviceSummaryMeta {
+    pub(crate) serial: String,
+    pub(crate) avd_name: Option<String>,
+    pub(crate) avd_display_name: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) pid: Option<u32>,
+    pub(crate) boot_state_known: bool,
+    pub(crate) boot_observed_booting: bool,
+    pub(crate) boot_completed: bool,
+    pub(crate) boot_duration_secs: Option<f64>,
+}
+
 pub(crate) struct SessionSummary {
     pub(crate) start_time: SystemTime,
     pub(crate) iterations: u64,
     pub(crate) host_cpu_max: f32,
     pub(crate) host_ram_max: f32,
+    pub(crate) host_ram_total_gb: f64,
     pub(crate) time_series: Vec<HashMap<String, f32>>,
+    /// Parallel per-tick numeric series for structured JSON summaries (never exported to CSV).
+    pub(crate) extra_series: Vec<HashMap<String, f32>>,
     pub(crate) time_series_str: Vec<BTreeMap<String, String>>,
     pub(crate) boot_logs: HashMap<String, Vec<(String, String)>>,
     pub(crate) device_names: HashMap<String, String>,
     pub(crate) netsim_summary_lines: Vec<String>,
+    pub(crate) netsim_summary: Option<crate::netsim::NetsimSummarySnapshot>,
+    pub(crate) exit_reason: crate::cli::ExitReason,
+    pub(crate) host_timeout_ticks: u64,
+    pub(crate) guest_timeout_ticks: HashMap<String, u64>,
+    pub(crate) device_metadata: HashMap<String, DeviceSummaryMeta>,
 }
 
 impl Default for SessionSummary {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn migrate_f32_series(
+    series: &mut [HashMap<String, f32>],
+    metrics: &[&str],
+    old_key: &str,
+    new_key: &str,
+    start_idx: usize,
+) {
+    let pairs: Vec<(String, String)> = metrics
+        .iter()
+        .map(|metric| (format!("{metric}_{old_key}"), format!("{metric}_{new_key}")))
+        .collect();
+    let start = start_idx.min(series.len());
+    for entry in &mut series[start..] {
+        for (old_full_key, new_full_key) in &pairs {
+            if let Some(val) = entry.remove(old_full_key) {
+                if entry.get(new_full_key).is_none_or(|v| v.is_nan()) {
+                    entry.insert(new_full_key.clone(), val);
+                }
+            }
+        }
     }
 }
 
@@ -156,17 +204,24 @@ impl SessionSummary {
             iterations: 0,
             host_cpu_max: 0.0,
             host_ram_max: 0.0,
+            host_ram_total_gb: 0.0,
             time_series: Vec::new(),
+            extra_series: Vec::new(),
             time_series_str: Vec::new(),
             boot_logs: HashMap::new(),
             device_names: HashMap::new(),
             netsim_summary_lines: Vec::new(),
+            netsim_summary: None,
+            exit_reason: crate::cli::ExitReason::Interrupted,
+            host_timeout_ticks: 0,
+            guest_timeout_ticks: HashMap::new(),
+            device_metadata: HashMap::new(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn migrate_keys(&mut self, old_key: &str, new_key: &str) {
-        self.migrate_keys_from(old_key, new_key, 0, 0);
+        let _ = self.migrate_keys_from(old_key, new_key, 0, 0, 0);
     }
 
     pub(crate) fn migrate_keys_from(
@@ -175,21 +230,22 @@ impl SessionSummary {
         new_key: &str,
         start_ts_idx: usize,
         start_boot_log_idx: usize,
-    ) {
-        let column_pairs: Vec<(String, String)> = GUEST_TIME_SERIES_METRICS
-            .iter()
-            .map(|metric| (format!("{metric}_{old_key}"), format!("{metric}_{new_key}")))
-            .collect();
-        let ts_start = start_ts_idx.min(self.time_series.len());
-        for entry in &mut self.time_series[ts_start..] {
-            for (old_full_key, new_full_key) in &column_pairs {
-                if let Some(val) = entry.remove(old_full_key) {
-                    if entry.get(new_full_key).is_none_or(|v| v.is_nan()) {
-                        entry.insert(new_full_key.clone(), val);
-                    }
-                }
-            }
-        }
+        start_guest_timeouts: u64,
+    ) -> bool {
+        migrate_f32_series(
+            &mut self.time_series,
+            GUEST_TIME_SERIES_METRICS,
+            old_key,
+            new_key,
+            start_ts_idx,
+        );
+        migrate_f32_series(
+            &mut self.extra_series,
+            EXTRA_GUEST_TIME_SERIES_METRICS,
+            old_key,
+            new_key,
+            start_ts_idx,
+        );
         let old_ns_key = format!("netsim_state_{old_key}");
         let new_ns_key = format!("netsim_state_{new_key}");
         let str_start = start_ts_idx.min(self.time_series_str.len());
@@ -210,7 +266,22 @@ impl SessionSummary {
                 self.boot_logs.entry(new_key.to_string()).or_default().extend(migrated);
             }
         }
-        if !has_unmigrated_entries(self, old_key) {
+        let has_remaining = has_unmigrated_entries(self, old_key);
+        if let Some(total_timeouts) = self.guest_timeout_ticks.remove(old_key) {
+            let prior_timeouts = start_guest_timeouts.min(total_timeouts);
+            let migrated_timeouts = total_timeouts.saturating_sub(prior_timeouts);
+            if migrated_timeouts > 0 {
+                *self.guest_timeout_ticks.entry(new_key.to_string()).or_insert(0) +=
+                    migrated_timeouts;
+            }
+            if prior_timeouts > 0 && has_remaining {
+                self.guest_timeout_ticks.insert(old_key.to_string(), prior_timeouts);
+            }
+        }
+        if !has_remaining {
+            if let Some(meta) = self.device_metadata.remove(old_key) {
+                self.device_metadata.entry(new_key.to_string()).or_insert(meta);
+            }
             if let Some(name) = self.device_names.remove(old_key) {
                 let keep_for_new = (start_ts_idx == 0 && start_boot_log_idx == 0)
                     || (!name.contains("Unknown") && name != old_key);
@@ -224,6 +295,7 @@ impl SessionSummary {
                 }
             }
         }
+        has_remaining
     }
 }
 
@@ -286,7 +358,7 @@ fn csv_column_sort_key(key: &str) -> (u8, &str, usize, &str) {
     (5, "", 0, key)
 }
 
-fn system_time_to_local_datetime(st: SystemTime) -> Option<DateTime<Local>> {
+pub(crate) fn system_time_to_local_datetime(st: SystemTime) -> Option<DateTime<Local>> {
     let (secs, nsecs) = match st.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(dur) => (i64::try_from(dur.as_secs()).ok()?, dur.subsec_nanos()),
         Err(err) => {
@@ -438,7 +510,7 @@ fn has_unmigrated_entries(summary: &SessionSummary, key: &str) -> bool {
 /// Returns sorted device keys, dropping bare-serial keys only when an
 /// AVD-qualified `<avd>_<serial>` key exists and the bare key has no
 /// unmigrated data of its own.
-fn deduplicated_emulators(summary: &SessionSummary) -> Vec<String> {
+pub(crate) fn deduplicated_emulators(summary: &SessionSummary) -> Vec<String> {
     let is_bare_serial = |key: &str| {
         summary.device_names.get(key).is_some_and(|name| {
             name.strip_prefix(key).is_some_and(|rest| rest.is_empty() || rest.starts_with(" | "))
@@ -536,6 +608,38 @@ fn mac_hv_vmm_present() -> bool {
         .is_some_and(|out| parse_hv_vmm_present(&String::from_utf8_lossy(&out.stdout)))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostEnvironmentInfo {
+    pub(crate) host_os: String,
+    pub(crate) host_specs: String,
+    pub(crate) host_cores: usize,
+    pub(crate) host_virtualization: bool,
+    pub(crate) adb_version: String,
+}
+
+pub(crate) fn collect_host_environment(
+    hardware_specs: &str,
+    cpu_cores: usize,
+    adb_path: Option<&std::path::Path>,
+) -> HostEnvironmentInfo {
+    let host_os = format_host_os_info(
+        System::name().as_deref().map(crate::ui::display_os_name),
+        System::os_version().as_deref(),
+        System::kernel_version().as_deref(),
+    );
+    let adb_version = resolve_adb_version(adb_path);
+    let host_virtualization =
+        std::fs::read_to_string("/proc/cpuinfo").map(|c| c.contains("hypervisor")).unwrap_or(false)
+            || mac_hv_vmm_present();
+    HostEnvironmentInfo {
+        host_os,
+        host_specs: hardware_specs.to_string(),
+        host_cores: cpu_cores,
+        host_virtualization,
+        adb_version,
+    }
+}
+
 fn build_header_section(
     summary: &SessionSummary,
     end_time: SystemTime,
@@ -550,18 +654,7 @@ fn build_header_section(
     };
     let start_chrono = to_local(summary.start_time);
     let end_chrono = to_local(end_time);
-
-    let os_info = format_host_os_info(
-        System::name().as_deref().map(crate::ui::display_os_name),
-        System::os_version().as_deref(),
-        System::kernel_version().as_deref(),
-    );
-
-    let adb_ver = resolve_adb_version(adb_path);
-
-    let is_vm =
-        std::fs::read_to_string("/proc/cpuinfo").map(|c| c.contains("hypervisor")).unwrap_or(false)
-            || mac_hv_vmm_present();
+    let env = collect_host_environment(hardware_specs, cpu_cores, adb_path);
 
     vec![
         "Android Emulator & Device Resource Monitor Session Summary".to_string(),
@@ -570,11 +663,11 @@ fn build_header_section(
         format!("End Time:    {}", end_chrono.format("%Y-%m-%d %H:%M:%S")),
         format!("Duration:    {duration:.1} seconds"),
         format!("Total Loops: {}", summary.iterations),
-        format!("Host OS:      {os_info}"),
-        format!("Host Specs:   {hardware_specs}"),
-        format!("Host Cores:   {cpu_cores}"),
-        format!("Host Virtual: {is_vm}"),
-        format!("ADB Version:  {adb_ver}"),
+        format!("Host OS:      {}", env.host_os),
+        format!("Host Specs:   {}", env.host_specs),
+        format!("Host Cores:   {}", env.host_cores),
+        format!("Host Virtual: {}", env.host_virtualization),
+        format!("ADB Version:  {}", env.adb_version),
         String::new(),
     ]
 }

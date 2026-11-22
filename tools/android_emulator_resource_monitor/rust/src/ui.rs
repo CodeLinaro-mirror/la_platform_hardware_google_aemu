@@ -682,7 +682,7 @@ fn render_single_guest_section(
         .host_stats
         .emulators
         .iter()
-        .find(|emu| crate::serial_matches_emu_port(serial, emu.port));
+        .find(|emu| crate::host::serial_matches_emu_port(serial, emu.port));
     let matched_emu = if guest.is_disconnected { None } else { port_emu };
     render_guest_header(buf, serial, guest, matched_emu, input.online_indicator_until, width);
 
