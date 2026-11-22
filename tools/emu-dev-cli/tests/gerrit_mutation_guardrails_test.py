@@ -82,14 +82,19 @@ from commands.harness.ledger import SessionLedgerStore
 from commands.harness.upload_guardrails import (
     evaluate_upload_command,
     first_regex_group,
+    resolve_command_cwd,
     resolve_command_repo_dir,
 )
+from commands.harness import git_global_scan
+from commands.harness.git_global_scan import scan_git_global_tokens
 from commands.harness.upload_segment_checks import (
     check_commit_segment_security,
     check_git_global_dynamic_tokens,
     check_git_role_email_override,
     check_global_segment_security,
+    check_repo_global_dynamic_tokens,
     extract_emu_repo_arg,
+    git_segment_abs_repo_flags,
     git_segment_has_explicit_abs_repo,
     track_windows_cd_shadow,
     validate_upload_segment,
@@ -102,12 +107,18 @@ from commands.harness.upload_sibling_policy import (
     extract_windows_cd_slash_d_target,
     has_file_writing_redirect,
     is_absolute_path_literal,
+    is_safe_printf_builtin,
     is_static_cd_builtin,
+    is_static_git_help,
+    is_static_repo_help,
     is_sudo_protected_executable,
+    is_write_redirect,
     normalize_exe_base,
     strip_emu_cli_globals,
 )
+from core import architecture_policies as ap
 from core.actor_policy import ActorKind, ActorPolicy, StateGateMode
+from core.shell_lexer import lex_shell_command
 from core.shell_segments import ScannedShellSegment, iter_normalized_shell_segments
 
 _HUMAN = ActorPolicy.for_testing(
@@ -1869,9 +1880,13 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             with self.subTest(gdyn=gdyn):
                 s = list(iter_normalized_shell_segments(gdyn))[0]
                 self.assertIsNotNone(check_git_global_dynamic_tokens(s))
-        s_no_dyn_flag = list(
+        # Dynamic tokens in the pre-subcommand/subcommand slot must fail closed,
+        # while post-subcommand dynamic operands remain untouched.
+        s_dyn_subcmd = list(
             iter_normalized_shell_segments('git "$FOO" status'))[0]
-        self.assertIsNone(check_git_global_dynamic_tokens(s_no_dyn_flag))
+        self.assertIsNotNone(check_git_global_dynamic_tokens(s_dyn_subcmd))
+        s_dyn_arg = list(iter_normalized_shell_segments('git status "$FOO"'))[0]
+        self.assertIsNone(check_git_global_dynamic_tokens(s_dyn_arg))
         # `git_segment_has_explicit_abs_repo` edge cases.
         self.assertFalse(
             git_segment_has_explicit_abs_repo(
@@ -2700,6 +2715,461 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             vc = evaluate_git_commit_command(dyn_git_cmd, actor_policy=_HUMAN)
             self.assertIsNotNone(vc, msg=dyn_git_cmd)
             self.assertFalse(vc[0], msg=dyn_git_cmd)  # type: ignore[index]
+
+    def test_shared_upload_policy_and_global_scan_helpers(self) -> None:
+        # Unicode digits (e.g. superscript `²`) must NOT look like safe fds.
+        cmds = lex_shell_command(
+            "cmd > a >> b >| c >& d >&2 >&- >&$FD >&² < r").commands[0]
+        self.assertEqual(
+            [is_write_redirect(r) for r in cmds.redirects],
+            [True, True, True, True, False, False, True, True, False],
+        )
+
+        # `is_safe_printf_builtin` rejects dynamic flags and `-v`.
+        p_dyn = list(iter_normalized_shell_segments('printf "$F" X ok'))[0]
+        self.assertFalse(is_safe_printf_builtin(p_dyn)[0])
+        p_safe = list(iter_normalized_shell_segments('printf "%s" "-v"'))[0]
+        self.assertTrue(is_safe_printf_builtin(p_safe)[0])
+
+        # `scan_git_global_tokens` stops early on query flags and tracks `-C`.
+        for q_cmd in (
+                'git --version "$X"',
+                'git -v "$X"',
+                'git --help "$X"',
+                'git --list-cmds=main "$X"',
+        ):
+            with self.subTest(q_cmd=q_cmd):
+                q_seg = list(iter_normalized_shell_segments(q_cmd))[0]
+                self.assertIsNone(check_git_global_dynamic_tokens(q_seg))
+        for dyn_cmd in (
+                'git $X commit -m "wip"',
+                'git "$SUB" commit -m "wip"',
+                'git --namespace $DYN commit -m "wip"',
+        ):
+            with self.subTest(dyn_cmd=dyn_cmd):
+                seg = list(iter_normalized_shell_segments(dyn_cmd))[0]
+                self.assertIsNotNone(check_git_global_dynamic_tokens(seg))
+        dv_seg = list(
+            iter_normalized_shell_segments(
+                "git -C ~/r --git-dir ~/g --work-tree ~/w status"))[0]
+        dv_scan = scan_git_global_tokens(dv_seg.arg_tokens)
+        self.assertEqual([f for f, _, _ in dv_scan.dir_value_tokens],
+                         ["-C", "--git-dir", "--work-tree"])
+
+        # `git_segment_abs_repo_flags` preserves `git.c` ordering.
+        def flags_for(cmd: str) -> tuple[bool, bool]:
+            segs = list(iter_normalized_shell_segments(cmd,
+                                                       initial_cwd="/base"))
+            return git_segment_abs_repo_flags(segs[0])
+
+        self.assertEqual(flags_for("git -C /abs/repo commit -m hi"),
+                         (True, True))
+        self.assertEqual(flags_for("git -C /abs/repo -C rel commit -m hi"),
+                         (True, True))
+        self.assertEqual(
+            flags_for("git --git-dir=rel -C /abs/repo commit -m hi"),
+            (True, True))
+        self.assertEqual(
+            flags_for("git -C rel --git-dir=/abs/.git commit -m hi"),
+            (True, False))
+        self.assertEqual(
+            flags_for("git --git-dir=/abs/.git --git-dir=rel commit -m hi"),
+            (False, False))
+        self.assertEqual(
+            flags_for("GIT_DIR=/abs/.git git --git-dir=rel commit -m hi"),
+            (False, False))
+        self.assertEqual(flags_for("git --work-tree=/abs/wt commit -m hi"),
+                         (False, False))
+        self.assertEqual(
+            flags_for(
+                "git --shallow-file /tmp/s --namespace n -C /abs commit -m hi"),
+            (True, True),
+        )
+        self.assertEqual(flags_for("GIT_DIR=/abs/.git git-commit -m hi"),
+                         (True, False))
+
+        # Dynamic expansion after a value-flag operand `"--"` must NOT pass
+        # `is_static_git_help` (for sibling commit or `git push`).
+        for dyn_help in (
+                'X=""; git commit -m "wip" -m $X -h',
+                'X=""; git commit -m "wip" -m -- -m $X -h',
+                'X=""; git --namespace -- commit -m "wip" -m $X -h',
+        ):
+            with self.subTest(dyn_help=dyn_help):
+                h_segs = list(iter_normalized_shell_segments(dyn_help))
+                self.assertFalse(is_static_git_help(h_segs[1]))
+                ok, why = DEFAULT_SIBLING_POLICY.check_sibling(h_segs[1])
+                self.assertFalse(ok)
+                self.assertIn("help flag", why)
+
+        for dyn_push in (
+                'X=""; git push origin HEAD:refs/for/main%submit -o $X -h',
+                'X=""; git push origin HEAD:refs/for/main%submit -o -- -o $X -h',
+        ):
+            with self.subTest(dyn_push=dyn_push):
+                p_segs = list(iter_normalized_shell_segments(dyn_push))
+                self.assertEqual(
+                    classify_upload_segment(p_segs[1]),
+                    UploadSegmentKind.GIT_PUSH,
+                )
+                verdict = evaluate_upload_command(dyn_push, actor_policy=_HUMAN)
+                self.assertIsNotNone(verdict)
+                assert verdict is not None
+                self.assertFalse(verdict[0])
+
+    def test_git_global_scan_is_pure_zero_io_and_tracks_work_tree(self) -> None:
+        self.assertTrue(git_global_scan.__PURE_ZERO_IO__)
+        src = Path(
+            git_global_scan.__file__).resolve().read_text(encoding="utf-8")
+        self.assertEqual(
+            ap.validate_pure_zero_io_module(
+                src, "src/commands/harness/git_global_scan.py"),
+            [],
+        )
+        s_sep = list(
+            iter_normalized_shell_segments(
+                "git --work-tree ~/wt --work-tree=rel commit -m ok"))[0]
+        sc_sep = scan_git_global_tokens(s_sep.arg_tokens)
+        self.assertEqual(sc_sep.cli_work_tree, "rel")
+        self.assertIsNone(sc_sep.cli_work_tree_token)
+        s_tok = list(
+            iter_normalized_shell_segments(
+                "git --work-tree=rel --work-tree ~/wt commit -m ok"))[0]
+        sc_tok = scan_git_global_tokens(s_tok.arg_tokens)
+        self.assertEqual(sc_tok.cli_work_tree, "~/wt")
+        self.assertIsNotNone(sc_tok.cli_work_tree_token)
+
+    def test_repo_dynamic_help_and_global_option_bypass_blocked(self) -> None:
+        # `repo upload` value options carrying a dynamic operand before `-h`
+        # must still classify as REPO_UPLOAD and fail closed.
+        for cmd in (
+                'X=""; repo upload --cbr -y -o submit --topic $X -h .',
+                'X=""; repo upload --cbr -y --push-option $X -h .',
+                'X=""; repo upload --cbr -y -o $X -h .',
+                'X=""; repo upload --cbr -y --cc $X -h .',
+                'X=""; repo upload --cbr -y --re $X -h .',
+                'X=""; repo upload --cbr -y --br $X -h .',
+                'X=""; repo upload --cbr -y -l $X -h .',
+                'X=""; repo upload --cbr -y --pd $X -h .',
+        ):
+            with self.subTest(cmd=cmd):
+                segs = list(iter_normalized_shell_segments(cmd))
+                self.assertFalse(is_static_repo_help(segs[1]))
+                self.assertEqual(
+                    classify_upload_segment(segs[1]),
+                    UploadSegmentKind.REPO_UPLOAD,
+                )
+                ok, why = DEFAULT_SIBLING_POLICY.check_sibling(segs[1])
+                self.assertFalse(ok)
+                self.assertIn("help flag", why)
+                verdict = evaluate_upload_command(cmd, actor_policy=_HUMAN)
+                self.assertIsNotNone(verdict)
+                assert verdict is not None
+                self.assertFalse(verdict[0], msg=cmd)
+
+        # Pre-subcommand `repo` global value options with dynamic operands must
+        # fail closed even when followed by `-h`, `-ph`, or `status upload`.
+        for cmd in (
+                'X=""; repo --event-log $X -h upload --cbr -y .',
+                'X=""; repo --event-log $X -ph upload --cbr -y .',
+                'X=""; repo --event-log=$X -h upload --cbr -y .',
+                'X=""; repo --submanifest-path $X -h upload --cbr -y .',
+                'X=""; repo --git-trace2-event-log $X -h upload --cbr -y .',
+                'X=""; repo --color $X -h upload --cbr -y .',
+                'X=""; repo --event-log $X status upload --cbr -y .',
+        ):
+            with self.subTest(cmd=cmd):
+                segs = list(iter_normalized_shell_segments(cmd))
+                self.assertIsNotNone(check_repo_global_dynamic_tokens(segs[1]))
+                verdict = evaluate_upload_command(cmd, actor_policy=_HUMAN)
+                self.assertIsNotNone(verdict)
+                assert verdict is not None
+                self.assertFalse(verdict[0], msg=cmd)
+
+        # Sibling check rejects dynamic global before `-h` when chained.
+        dyn_glob_seg = list(
+            iter_normalized_shell_segments(
+                'repo --event-log $X -h upload --cbr -y .'))[0]
+        self.assertFalse(is_static_repo_help(dyn_glob_seg))
+        ok, why = DEFAULT_SIBLING_POLICY.check_sibling(dyn_glob_seg)
+        self.assertFalse(ok)
+        self.assertIn("help flag", why)
+
+        # Pure static help/query invocations and post-early-exit args stay allowed.
+        for ok_cmd in (
+                'repo -h "$X"',
+                'repo --help "$X"',
+                'repo --version "$X"',
+                'repo -ph "$X"',
+                'repo upload --help',
+                'repo status "$DIR"',
+                'repo --event-log=/tmp/ev.log status "$DIR"',
+        ):
+            with self.subTest(ok_cmd=ok_cmd):
+                seg = list(iter_normalized_shell_segments(ok_cmd))[0]
+                self.assertIsNone(check_repo_global_dynamic_tokens(seg))
+                self.assertIsNone(
+                    evaluate_upload_command(ok_cmd, actor_policy=_HUMAN))
+
+    def test_conditional_cd_slash_d_tilde_dash_c_and_amp_gt_sink(self) -> None:
+        # Subsequent tilde `-C` clears `has_abs_dash_c` because Bash expands
+        # `~+` / `~-` / `~/` against `$PWD`/`$OLDPWD`/`$HOME`.
+        for cmd, expected in (
+            ("git -C /tmp/neutral -C ~+ push origin HEAD:refs/for/main", False),
+            ("git -C /tmp/neutral -C ~- push origin HEAD:refs/for/main", False),
+            ("git -C /tmp/neutral -C ~/r push origin HEAD:refs/for/main", False),
+            ("git -C /tmp/neutral -C '~+' push origin HEAD:refs/for/main", True),
+            ("git -C /tmp/neutral -C ~+ -C /tmp/final push", True),
+        ):
+            seg = list(iter_normalized_shell_segments(cmd))[0]
+            self.assertEqual(
+                scan_git_global_tokens(seg.arg_tokens).has_abs_dash_c,
+                expected,
+                msg=cmd,
+            )
+            self.assertEqual(
+                git_segment_has_explicit_abs_repo(seg),
+                expected,
+                msg=cmd,
+            )
+
+        # Conditional `-C /tmp/neutral -C ~+` stays blocked as tainted cwd.
+        tilde_v = evaluate_upload_command(
+            "true || cd /tmp/target; git -C /tmp/neutral -C ~+ "
+            "push origin HEAD:refs/for/main",
+            actor_policy=_HUMAN,
+        )
+        self.assertIsNotNone(tilde_v)
+        assert tilde_v is not None
+        self.assertFalse(tilde_v[0])
+        self.assertIn("tainted directory change", tilde_v[1])
+
+        # Conditional or compound `cd /d` preserves taint instead of setting CWD.
+        for cond_cmd in (
+            "true || { :; cd /d /tmp/other; }; "
+            "git push origin HEAD:refs/for/main",
+            "if true; then :; cd /d /tmp/other; fi; "
+            "git push origin HEAD:refs/for/main",
+            "while true; do cd /d /tmp/other; done; "
+            "git push origin HEAD:refs/for/main",
+        ):
+            segs = list(iter_normalized_shell_segments(cond_cmd, "/base"))
+            shadow = track_windows_cd_shadow(segs, "/base")
+            self.assertTrue(shadow[-1][1], msg=cond_cmd)
+            v = evaluate_upload_command(
+                cond_cmd, default_cwd=Path("/base"), actor_policy=_HUMAN)
+            self.assertIsNotNone(v)
+            assert v is not None
+            self.assertFalse(v[0])
+            self.assertIn("tainted directory change", v[1])
+
+        # `>&N-` fd-move and `>&/dev/null` shorthand are non-file-writing.
+        move_r = lex_shell_command(
+            "cmd 2>&1- >&/dev/null 2>&/dev/null >&-- >&out.txt").commands[0]
+        self.assertEqual(
+            [is_write_redirect(r) for r in move_r.redirects],
+            [False, True, True, True, True],
+        )
+        self.assertFalse(has_file_writing_redirect([move_r.redirects[0]]))
+        self.assertFalse(has_file_writing_redirect([move_r.redirects[1]]))
+        self.assertTrue(has_file_writing_redirect([move_r.redirects[2]]))
+        self.assertTrue(has_file_writing_redirect([move_r.redirects[3]]))
+        self.assertTrue(has_file_writing_redirect([move_r.redirects[4]]))
+        for safe_sib in (
+            "grep foo bar >&/dev/null",
+            "echo ok 2>&1-",
+        ):
+            seg = list(iter_normalized_shell_segments(safe_sib))[0]
+            self.assertTrue(DEFAULT_SIBLING_POLICY.check_sibling(seg)[0],
+                            msg=safe_sib)
+
+    def test_a2_word_expansion_quoted_fd_move_tilde_git_dir_and_cwd_fallback(
+            self) -> None:
+        # Unquoted Bash brace/glob expansions in `git` global/subcommand slots
+        # must fail closed across `scan_git_global_tokens` and upload gating.
+        for gcmd in (
+                "git {commit,--allow-empty,-m,wip}",
+                "git {-c,core.hooksPath=/tmp/h} commit -m wip",
+                "git {push,origin,HEAD:refs/for/studio-main}",
+                "git c*mmit -m wip",
+                "git -C /abs/{a,b} commit -m wip",
+                "git -C /abs/* commit -m wip",
+        ):
+            with self.subTest(gcmd=gcmd):
+                seg = list(iter_normalized_shell_segments(gcmd))[0]
+                scan = scan_git_global_tokens(seg.arg_tokens)
+                self.assertIsNotNone(scan.dynamic_error, msg=gcmd)
+                self.assertIsNotNone(check_git_global_dynamic_tokens(seg),
+                                     msg=gcmd)
+                verdict = evaluate_upload_command(gcmd, actor_policy=_HUMAN)
+                self.assertIsNotNone(verdict, msg=gcmd)
+                assert verdict is not None
+                self.assertFalse(verdict[0], msg=gcmd)
+
+        # Unquoted brace/glob expansions in `repo` global/subcommand slots fail.
+        for rcmd in (
+                "repo --event-log {/tmp/a,upload,--cbr,-y,.} status",
+                "repo --submanifest-path {/tmp/a,upload,-y,.} status",
+                "repo --event-log /tmp/* status",
+                "repo {upload,-y} .",
+        ):
+            with self.subTest(rcmd=rcmd):
+                seg = list(iter_normalized_shell_segments(rcmd))[0]
+                self.assertIsNotNone(check_repo_global_dynamic_tokens(seg),
+                                     msg=rcmd)
+                verdict = evaluate_upload_command(rcmd, actor_policy=_HUMAN)
+                self.assertIsNotNone(verdict, msg=rcmd)
+                assert verdict is not None
+                self.assertFalse(verdict[0], msg=rcmd)
+
+        # Tilde-prefixed `--git-dir` / `GIT_DIR` overrides `-C <abs>`.
+        for gd_cmd in (
+                "git -C /audited --git-dir ~+/.git commit -m wip",
+                "git -C /audited --git-dir ~/secret/.git commit -m wip",
+                "GIT_DIR=~+/.git git -C /audited commit -m wip",
+                "GIT_DIR=~/secret/.git git -C /audited commit -m wip",
+        ):
+            with self.subTest(gd_cmd=gd_cmd):
+                seg = list(iter_normalized_shell_segments(gd_cmd))[0]
+                self.assertEqual(git_segment_abs_repo_flags(seg),
+                                 (False, False))
+                v = check_commit_segment_security(
+                    f"true || cd /secret; {gd_cmd}",
+                    block_prefix="Blocked",
+                    initial_cwd="/base",
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(v, msg=gd_cmd)
+                assert v is not None
+                self.assertFalse(v[0], msg=gd_cmd)
+
+        # Explicit literal `--git-dir` after `-C <abs>` records token cleanly.
+        gd_seg = list(
+            iter_normalized_shell_segments(
+                "git -C /audited --git-dir /audited/.git status"))[0]
+        self.assertEqual(git_segment_abs_repo_flags(gd_seg), (True, True))
+        self.assertIsNotNone(
+            scan_git_global_tokens(gd_seg.arg_tokens).cli_git_dir_token)
+
+        # `track_windows_cd_shadow` preserves taint across pre-existing taint,
+        # `env -C`/`sudo -D` wrappers, and `cd /d ... || true`.
+        for tainted_cmd in (
+                "true || cd /tmp/secret; cd /d /tmp/audited && "
+                "git push origin HEAD:refs/for/main",
+                "if true; then cd /tmp/secret; fi; cd /d rel_sub && "
+                "git push origin HEAD:refs/for/main",
+                'cd /d /tmp/audited && env -C "$DYN" '
+                "git push origin HEAD:refs/for/main",
+                "cd /d /tmp/audited && env --chdir=sub "
+                "git push origin HEAD:refs/for/main",
+                'cd /d /tmp/audited && sudo -D "$DYN" '
+                "git push origin HEAD:refs/for/main",
+                "cd /d /tmp/audited || true; "
+                "git push origin HEAD:refs/for/main",
+        ):
+            with self.subTest(tainted_cmd=tainted_cmd):
+                segs = list(
+                    iter_normalized_shell_segments(tainted_cmd, "/base"))
+                shadow = track_windows_cd_shadow(segs, "/base")
+                self.assertTrue(shadow[-1][1], msg=tainted_cmd)
+
+        # Quoted trailing `-` in `>&"2-"` / `1>&"2-"` writes a literal file.
+        for wr_redir_cmd in (
+                'echo hi >&"2-"',
+                "echo hi >&'2-'",
+                'echo hi >&2"-"',
+                'echo hi 1>&"2-"',
+        ):
+            with self.subTest(wr_redir_cmd=wr_redir_cmd):
+                seg = list(iter_normalized_shell_segments(wr_redir_cmd))[0]
+                self.assertTrue(is_write_redirect(seg.redirects[0]),
+                                msg=wr_redir_cmd)
+                self.assertTrue(has_file_writing_redirect(seg.redirects),
+                                msg=wr_redir_cmd)
+                self.assertFalse(
+                    DEFAULT_SIBLING_POLICY.check_sibling(seg)[0],
+                    msg=wr_redir_cmd,
+                )
+
+        # `printf` brace/glob expansions (e.g. `printf {-v,GIT_DIR}`) denied.
+        for pf_cmd in (
+                "printf {-v,GIT_DIR} /tmp/evil",
+                "printf -* x",
+        ):
+            with self.subTest(pf_cmd=pf_cmd):
+                seg = list(iter_normalized_shell_segments(pf_cmd))[0]
+                self.assertFalse(
+                    DEFAULT_SIBLING_POLICY.check_sibling(seg)[0],
+                    msg=pf_cmd,
+                )
+
+        # Unquoted brace/glob before `--help` must NOT classify as static help.
+        for bad_help_upload in (
+                "git push {-v,-o} --help origin HEAD:refs/heads/pwned",
+                "git push -? --help origin HEAD:refs/heads/pwned",
+                "repo upload {-q,--topic} --help .",
+                "repo upload -? --help .",
+        ):
+            with self.subTest(bad_help_upload=bad_help_upload):
+                seg = list(iter_normalized_shell_segments(bad_help_upload))[0]
+                self.assertIsNotNone(classify_upload_segment(seg),
+                                     msg=bad_help_upload)
+                verdict = evaluate_upload_command(bad_help_upload,
+                                                  actor_policy=_HUMAN)
+                self.assertIsNotNone(verdict, msg=bad_help_upload)
+                assert verdict is not None
+                self.assertFalse(verdict[0], msg=bad_help_upload)
+        for bad_help_commit in (
+                "git commit --allow-empty {-v,-m} --help",
+                "git commit --allow-empty -? --help",
+        ):
+            with self.subTest(bad_help_commit=bad_help_commit):
+                seg = list(iter_normalized_shell_segments(bad_help_commit))[0]
+                self.assertFalse(DEFAULT_SIBLING_POLICY.check_sibling(seg)[0],
+                                 msg=bad_help_commit)
+                cv = check_commit_segment_security(
+                    f"true || cd /tmp/secret; {bad_help_commit}",
+                    block_prefix="Blocked",
+                    initial_cwd="/base",
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(cv, msg=bad_help_commit)
+                assert cv is not None
+                self.assertFalse(cv[0], msg=bad_help_commit)
+        self.assertIsNone(
+            evaluate_upload_command("git push --help", actor_policy=_HUMAN))
+        self.assertIsNone(
+            evaluate_upload_command("repo upload --help", actor_policy=_HUMAN))
+
+        # `resolve_command_cwd` and `evaluate_upload_command` tolerate cwd
+        # `OSError`/`RuntimeError`/`ValueError` while uploads still fail closed.
+        for exc_cls in (FileNotFoundError, RuntimeError, ValueError):
+            with self.subTest(exc_cls=exc_cls.__name__):
+                with mock.patch.object(Path, "cwd", side_effect=exc_cls("bad")):
+                    self.assertEqual(resolve_command_cwd("echo ok"), Path("."))
+                    self.assertIsNone(
+                        evaluate_upload_command("echo ok",
+                                                actor_policy=_HUMAN))
+                    up_v = evaluate_upload_command(
+                        "git push origin HEAD:refs/for/main",
+                        actor_policy=_HUMAN,
+                    )
+                    self.assertIsNotNone(up_v)
+                    assert up_v is not None
+                    self.assertFalse(up_v[0])
+                with mock.patch.object(
+                        Path, "expanduser", side_effect=exc_cls("bad")):
+                    self.assertEqual(
+                        resolve_command_cwd("echo ok",
+                                            default_cwd=Path("/base")),
+                        Path("/base"),
+                    )
+                    self.assertIsNone(
+                        evaluate_upload_command(
+                            "echo ok",
+                            default_cwd=Path("/base"),
+                            actor_policy=_HUMAN,
+                        ))
 
 
 if __name__ == "__main__":
