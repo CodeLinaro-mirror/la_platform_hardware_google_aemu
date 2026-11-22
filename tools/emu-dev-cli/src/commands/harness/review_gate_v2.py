@@ -33,10 +33,23 @@ from collections.abc import Mapping, Sequence
 import json
 import os
 from pathlib import Path, PurePosixPath
-import re
-from typing import Any
+from typing import Any, Final
 
 from commands.harness.review_targets import parse_unified_diff_hunk_entries
+from lib.commit_dialect_inputs import (
+    expand_repo_path,
+    first_repo_path,
+    normalize_optional_dialect,
+    optional_nonblank_str,
+    resolve_dialect_input,
+    select_target_repo_path,
+)
+from lib.commit_dialects import (
+    CommitDialect,
+    DEFAULT_COMMIT_DIALECT,
+    DialectSpec,
+    audit_commit_message,
+)
 from lib.commit_file_provider import CommitFileProvider
 from lib.formal.stage0_tree_checks import (
     append_companion_headers,
@@ -131,15 +144,73 @@ VERIFIER_SCHEMA: dict[str, Any] = {
     "required": ["decisions"],
 }
 
-_FORBIDDEN_TAG_RE: re.Pattern[str] = re.compile(
-    r"^\s*(?:CONV|TAG)\s*=", re.IGNORECASE | re.MULTILINE
-)
-_BUG_FOOTER_RE: re.Pattern[str] = re.compile(
-    r"^\s*Bug:\s*\S+", re.IGNORECASE | re.MULTILINE
-)
-_TEST_FOOTER_RE: re.Pattern[str] = re.compile(
-    r"^\s*Test:\s*\S+", re.IGNORECASE | re.MULTILINE
-)
+_STAGE0_BLOCKING_COMMIT_CODES: Final[frozenset[str]] = frozenset({
+    "FORBIDDEN_TRAILER",
+    "FORBIDDEN_COLON_TRAILER",
+    "BANNED_CODENAME",
+})
+
+
+def resolve_manifest_commit_dialect(
+    target_manifest: Mapping[str, Any],
+    repo_dir: str | Path = ".",
+) -> DialectSpec:
+    """Resolves the target's `DialectSpec` from manifest metadata and repo path.
+
+    Precedence: explicit `commit_dialect` or `dialect` (blank strings are
+    ignored), `project_name` (or `project` unless bare local `git_commit` folder
+    basename), `rel_path`, `repo_dir` (remote `gerrit_cl` targets ignore
+    relative current-dir `repo_dir` fallbacks to avoid leaking shell CWD), then
+    `DEFAULT_COMMIT_DIALECT`.
+
+    Raises:
+        TypeError: If an explicit `commit_dialect`/`dialect` has an invalid type.
+        ValueError: If an explicit dialect string is unknown, or if a consulted
+            repository path cannot be expanded or resolved.
+    """
+    explicit_dialect = next(
+        (
+            norm
+            for key in ("commit_dialect", "dialect")
+            if (norm := normalize_optional_dialect(target_manifest.get(key)))
+            is not None
+        ),
+        None,
+    )
+    project_name = optional_nonblank_str(target_manifest.get("project_name"))
+    if project_name is None:
+        raw_proj = optional_nonblank_str(target_manifest.get("project"))
+        # `fetch_git_commit_target` stores bare folder basename in `project`.
+        if raw_proj is not None and (
+            target_manifest.get("target_type") != "git_commit" or "/" in raw_proj
+        ):
+            project_name = raw_proj
+
+    # Never leak the caller's shell CWD onto remote `gerrit_cl` manifests
+    # when no explicit repository directory was provided.
+    repo_root = select_target_repo_path(
+        target_manifest.get("repo_dir"),
+        repo_dir,
+        isolate_cwd=(target_manifest.get("target_type") == "gerrit_cl"),
+    )
+
+    spec, _ = resolve_dialect_input(
+        explicit_dialect,
+        repo_root=repo_root,
+        project_name=project_name,
+        rel_path=target_manifest.get("rel_path"),
+    )
+    return spec
+
+
+def _resolve_manifest_repo_root(
+    target_manifest: Mapping[str, Any],
+    repo_dir: str | Path = ".",
+) -> Path:
+    """Resolves effective local repo root (`manifest.repo_dir`, `repo_dir`, or `.`)."""
+    cand = first_repo_path(target_manifest.get("repo_dir"), repo_dir) or "."
+    return expand_repo_path(cand, resolve=True)
+
 
 def _resolve_provider_commit_sha(
     target_manifest: Mapping[str, Any],
@@ -160,33 +231,39 @@ def _resolve_provider_commit_sha(
     return require_commit_sha(commit_file_provider, raw_sha)
 
 
-def _check_commit_message_stage0(commit_message: str) -> list[dict[str, Any]]:
-    """Checks `commit_message` for forbidden tracking tags and missing footers."""
+def _check_commit_message_stage0(
+    commit_message: str,
+    *,
+    dialect: CommitDialect | DialectSpec | str = DEFAULT_COMMIT_DIALECT,
+) -> list[dict[str, Any]]:
+    """Checks `commit_message` via `lib.commit_dialects`.
+
+    Blank/whitespace string `dialect` values fall back to `DEFAULT_COMMIT_DIALECT`.
+    """
     if not commit_message.strip():
         return []
-    findings: list[dict[str, Any]] = []
-    if _FORBIDDEN_TAG_RE.search(commit_message):
-        findings.append({
+    spec, _ = resolve_dialect_input(dialect)
+    result = audit_commit_message(
+        commit_message,
+        dialect=spec,
+        check_imperative=False,
+    )
+    return [
+        {
             "file": "COMMIT_MSG",
-            "line": 1,
-            "severity": "blocking",
-            "category": "commit",
-            "message": (
-                "Commit message contains forbidden tracking tag (`CONV=` or `TAG=`), "
-                "which violates the repository commit policy."
+            "line": issue.line or 1,
+            "severity": (
+                "blocking"
+                if issue.code in _STAGE0_BLOCKING_COMMIT_CODES
+                else "warning"
             ),
-            "suggested_fix": "Remove `CONV=` and `TAG=` lines from the commit message.",
-        })
-    if not _BUG_FOOTER_RE.search(commit_message) or not _TEST_FOOTER_RE.search(commit_message):
-        findings.append({
-            "file": "COMMIT_MSG",
-            "line": 1,
-            "severity": "warning",
             "category": "commit",
-            "message": "Commit message is missing required `Bug:` or `Test:` footer.",
-            "suggested_fix": "Add `Bug: <id|N/A>` and `Test: <command>` footers.",
-        })
-    return findings
+            "code": issue.code,
+            "message": issue.message,
+            "suggested_fix": issue.remediation,
+        }
+        for issue in result.issues
+    ]
 
 
 def _extract_diff_text(target_manifest: dict[str, Any]) -> str:
@@ -196,7 +273,7 @@ def _extract_diff_text(target_manifest: dict[str, Any]) -> str:
 
 def run_deterministic_stage0(
     target_manifest: dict[str, Any],
-    repo_dir: str = ".",
+    repo_dir: str | Path = ".",
     *,
     commit_file_provider: CommitFileProvider | None = None,
     commit_sha: str | None = None,
@@ -205,13 +282,13 @@ def run_deterministic_stage0(
     effective_sha = _resolve_provider_commit_sha(
         target_manifest, commit_file_provider, commit_sha
     )
-    effective_repo = str(target_manifest.get("repo_dir") or repo_dir or ".")
-    repo_root = Path(effective_repo).resolve()
+    repo_root = _resolve_manifest_repo_root(target_manifest, repo_dir)
     commit_msg = str(target_manifest.get("commit_message") or "")
+    commit_spec = resolve_manifest_commit_dialect(target_manifest, repo_dir=repo_dir)
     diff_text = _extract_diff_text(target_manifest)
     hunk_entries = parse_unified_diff_hunk_entries(diff_text)
 
-    findings = _check_commit_message_stage0(commit_msg)
+    findings = _check_commit_message_stage0(commit_msg, dialect=commit_spec)
     for file_path, entries in hunk_entries.items():
         if file_path.endswith(("BUILD.bazel", "BUILD")):
             findings.extend(
@@ -267,7 +344,7 @@ def _merge_line_windows(
 
 def build_enclosing_file_context(
     target_manifest: dict[str, Any],
-    repo_dir: str = ".",
+    repo_dir: str | Path = ".",
     *,
     commit_file_provider: CommitFileProvider | None = None,
     commit_sha: str | None = None,
@@ -276,8 +353,7 @@ def build_enclosing_file_context(
     effective_sha = _resolve_provider_commit_sha(
         target_manifest, commit_file_provider, commit_sha
     )
-    effective_repo = str(target_manifest.get("repo_dir") or repo_dir or ".")
-    repo_root = Path(effective_repo).resolve()
+    repo_root = _resolve_manifest_repo_root(target_manifest, repo_dir)
     diff_text = _extract_diff_text(target_manifest)
     hunk_entries = parse_unified_diff_hunk_entries(diff_text)
     if not hunk_entries:
@@ -488,7 +564,7 @@ def apply_verifier_to_specialist_outputs(
 
 def classify_review_risk_tier(
     target_manifest: dict[str, Any],
-    repo_dir: str = ".",
+    repo_dir: str | Path = ".",
     force_full: bool = False,
     *,
     commit_file_provider: CommitFileProvider | None = None,

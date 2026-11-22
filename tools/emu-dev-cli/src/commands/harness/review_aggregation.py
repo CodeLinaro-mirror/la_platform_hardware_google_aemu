@@ -21,6 +21,10 @@ from commands.harness.review_targets import COMMIT_MSG_FILE
 REUSE_SPECIALIST_NAME: str = "duplication-and-reuse-auditor"
 ERROR_SPECIALIST_NAME: str = "error-messages-and-statusor-auditor"
 SHORT_ID_DISPLAY_LEN: int = 12
+# Single-parent Gerrit `/COMMIT_MSG` prefixes 6 virtual header lines
+# (Parent, Author, AuthorDate, Commit, CommitDate, blank), putting the
+# commit subject on line 7.
+GERRIT_COMMIT_MSG_HEADER_LINES: int = 6
 
 SPECIALIST_FINDING_ITEM_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -86,6 +90,8 @@ def _normalize_raw_finding(
         "file": norm_file,
         "line": line_num,
         "category": str(raw_finding.get("category") or spec_name or "review").strip(),
+        # Preserved optional rule/check code (e.g. Stage 0 commit check codes).
+        "code": str(raw_finding.get("code") or "").strip(),
         "severity": str(raw_finding.get("severity") or "warning").strip().lower(),
         "specialist": spec_name,
         "message": message,
@@ -184,6 +190,8 @@ def filter_and_aggregate_findings(
     specialist_outputs: List[Dict[str, Any]],
     changed_lines_by_file: Dict[str, Any],
     metrics: Optional[Dict[str, Any]] = None,
+    *,
+    commit_msg_header_lines: int = GERRIT_COMMIT_MSG_HEADER_LINES,
 ) -> Dict[str, Any]:
     """Deterministically filters specialist findings to modified diff lines and deduplicates."""
     allowed_lines = {
@@ -191,7 +199,7 @@ def filter_and_aggregate_findings(
         for path, lines in (changed_lines_by_file or {}).items()
     }
     accepted_findings: List[Dict[str, Any]] = []
-    seen_index_by_key: Dict[Tuple[str, int, str], int] = {}
+    seen_index_by_key: Dict[Tuple[str, int, str, str], int] = {}
     severity_rank = {"blocking": 0, "warning": 1, "nit": 2}
     dropped_out_of_bounds, dropped_duplicates = 0, 0
 
@@ -200,7 +208,9 @@ def filter_and_aggregate_findings(
         if norm_file != COMMIT_MSG_FILE and line_num not in allowed_lines.get(norm_file, set()):
             dropped_out_of_bounds += 1
             continue
-        dedupe_key = (norm_file, line_num, candidate["category"].lower())
+        # Include `code` so distinct Stage 0 issues on the same line are not collapsed.
+        code_tag = str(candidate.get("code") or "").lower()
+        dedupe_key = (norm_file, line_num, candidate["category"].lower(), code_tag)
         if dedupe_key in seen_index_by_key:
             dropped_duplicates += 1
             existing_idx = seen_index_by_key[dedupe_key]
@@ -212,7 +222,14 @@ def filter_and_aggregate_findings(
         seen_index_by_key[dedupe_key] = len(accepted_findings)
         accepted_findings.append(candidate)
 
-    accepted_findings.sort(key=lambda item: (item["file"], item["line"], item["category"]))
+    accepted_findings.sort(
+        key=lambda item: (
+            item["file"],
+            item["line"],
+            item["category"].lower(),
+            str(item.get("code") or "").lower(),
+        )
+    )
     blocking_count = sum(1 for item in accepted_findings if item.get("severity") == "blocking")
     reuse_audit_line, error_audit_line = _summarize_audit_counts(specialist_outputs, accepted_findings)
     markdown_report = render_review_swarm_markdown(
@@ -225,7 +242,12 @@ def filter_and_aggregate_findings(
         "dropped_out_of_bounds": dropped_out_of_bounds, "dropped_duplicates": dropped_duplicates,
         "reuse_audit_line": reuse_audit_line, "error_audit_line": error_audit_line,
         "markdown_report": markdown_report,
-        "gerrit_review_payload": build_gerrit_review_payload(accepted_findings, reuse_audit_line, error_audit_line),
+        "gerrit_review_payload": build_gerrit_review_payload(
+            accepted_findings,
+            reuse_audit_line,
+            error_audit_line,
+            commit_msg_header_lines=commit_msg_header_lines,
+        ),
     }
 
 
@@ -269,8 +291,11 @@ def build_gerrit_review_payload(
     findings: List[Dict[str, Any]],
     reuse_audit_line: str,
     error_audit_line: str,
+    *,
+    commit_msg_header_lines: int = GERRIT_COMMIT_MSG_HEADER_LINES,
 ) -> Dict[str, Any]:
     """Builds a Gerrit Revision ReviewInput JSON payload with `notify: OWNER` and severity-gated `unresolved`."""
+    header_offset = max(0, int(commit_msg_header_lines))
     comments_by_file: Dict[str, List[Dict[str, Any]]] = {}
     blocking_count = 0
     for item in findings:
@@ -280,8 +305,11 @@ def build_gerrit_review_payload(
         body = f"[{item['category']}] {item['message']}"
         if item.get("suggested_fix"):
             body += f"\n\nSuggested fix:\n{item['suggested_fix']}"
+        gerrit_line = int(item["line"])
+        if item["file"] == COMMIT_MSG_FILE:
+            gerrit_line += header_offset
         comments_by_file.setdefault(item["file"], []).append({
-            "line": int(item["line"]),
+            "line": gerrit_line,
             "message": body,
             "unresolved": is_blocking,
         })

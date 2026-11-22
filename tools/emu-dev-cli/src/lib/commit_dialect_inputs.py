@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import os
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from lib.commit_dialects import (
     DEFAULT_COMMIT_DIALECT,
     DIALECT_SPECS,
     DialectSpec,
+    UNIVERSAL_FORBIDDEN_EQ_TRAILERS,
     coerce_commit_dialect,
     resolve_commit_dialect,
 )
@@ -34,6 +36,15 @@ def optional_nonblank_str(value: object) -> str | None:
         cleaned = value.strip()
         return cleaned or None
     return None
+
+
+def require_optional_str(value: object, field_name: str) -> str | None:
+    """Returns `value` if it is `str` or `None`, else raises `TypeError`."""
+    if value is not None and not isinstance(value, str):
+        raise TypeError(
+            f"Expected str for '{field_name}'; got {type(value).__name__}."
+        )
+    return value
 
 
 def normalize_optional_dialect(dialect: object) -> object:
@@ -58,6 +69,78 @@ def optional_repo_path(value: object) -> Path | str | None:
         if isinstance(raw, str) and raw.strip():
             return Path(raw)
     return None
+
+
+def first_repo_path(*candidates: object) -> Path | str | None:
+    """Returns the first non-blank `str`/`PathLike` entry in `candidates`."""
+    for raw in candidates:
+        cand = optional_repo_path(raw)
+        if cand is not None:
+            return cand
+    return None
+
+
+def _has_dialect_identity(
+    project_name: object = None,
+    rel_path: object = None,
+) -> bool:
+    """Returns True if `project_name` or `rel_path` is a non-blank `str`."""
+    return (
+        optional_nonblank_str(project_name) is not None
+        or optional_nonblank_str(rel_path) is not None
+    )
+
+
+def pick_workspace_repo_path(
+    *candidates: object,
+    project_name: object = None,
+    rel_path: object = None,
+    env_var: str = "WORKSPACE_DIR",
+) -> Path | str | None:
+    """Returns first non-blank repo path, falling back to `env_var` only without identity."""
+    env_repo = (
+        None
+        if _has_dialect_identity(project_name, rel_path)
+        else os.environ.get(env_var)
+    )
+    return first_repo_path(*candidates, env_repo)
+
+
+def _is_current_dir_path(raw: os.PathLike[str] | str) -> bool:
+    """Returns True only for relative current-dir forms (`.`, `./`, `.\\`, `.//`, `./.`)."""
+    raw_str = os.fspath(raw)
+    if not isinstance(raw_str, str) or not raw_str:
+        return False
+    norm = raw_str.replace("\\", "/")
+    if norm.startswith("/"):
+        return False
+    parts = norm.split("/")
+    return "." in parts and all(part in ("", ".") for part in parts)
+
+
+def select_target_repo_path(
+    manifest_repo: object,
+    caller_repo: object = None,
+    *,
+    isolate_cwd: bool = False,
+) -> Path | str | None:
+    """Selects effective repo path, dropping relative CWD forms if isolated.
+
+    Prefers a non-blank `manifest_repo`, then `caller_repo`. When `isolate_cwd`
+    is True (e.g. remote `gerrit_cl` targets), relative current-directory
+    `caller_repo` values (`.`, `./`, etc.) are ignored and `None` is returned
+    instead of falling back to `"."`. When `isolate_cwd` is False and neither
+    candidate is set, falls back to `"."`.
+    """
+    chosen_manifest = optional_repo_path(manifest_repo)
+    if chosen_manifest is not None:
+        return chosen_manifest
+    chosen_caller = optional_repo_path(caller_repo)
+    if chosen_caller is not None and not (
+        isolate_cwd and _is_current_dir_path(chosen_caller)
+    ):
+        return chosen_caller
+    return None if isolate_cwd else "."
 
 
 def expand_repo_path(
@@ -155,11 +238,41 @@ def format_dialect_names(*, backticks: bool = False) -> str:
     return ", ".join(member.value for member in CommitDialect)
 
 
+def format_forbidden_eq_trailers(
+    trailers: Iterable[str] = UNIVERSAL_FORBIDDEN_EQ_TRAILERS,
+    *,
+    backticks: bool = True,
+) -> str:
+    """Formats sorted `KEY=` forbidden trailer names from a dialect set."""
+    items = sorted({t.strip().upper() for t in trailers if t.strip()})
+    if backticks:
+        return ", ".join(f"`{name}=`" for name in items)
+    return ", ".join(f"{name}=" for name in items)
+
+
+def format_forbidden_colon_trailers(
+    trailers: Iterable[str],
+    *,
+    backticks: bool = True,
+) -> str:
+    """Formats sorted `Key:` forbidden colon-trailer names."""
+    items = sorted({t.strip().title() for t in trailers if t.strip()})
+    if backticks:
+        return ", ".join(f"`{name}:`" for name in items)
+    return ", ".join(f"{name}:" for name in items)
+
+
 __all__ = [
     "expand_repo_path",
+    "first_repo_path",
     "format_dialect_names",
+    "format_forbidden_colon_trailers",
+    "format_forbidden_eq_trailers",
     "normalize_optional_dialect",
     "optional_nonblank_str",
     "optional_repo_path",
+    "pick_workspace_repo_path",
+    "require_optional_str",
     "resolve_dialect_input",
+    "select_target_repo_path",
 ]

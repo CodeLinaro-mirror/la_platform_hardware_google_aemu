@@ -253,7 +253,7 @@ LEGACY_UNRATCHETED_LIB_MODULES: Final[frozenset[str]] = frozenset({
 # pre-existing > 480-LOC non-test `.py` files (including parallel Lane A caps).
 # Unlisted non-test `.py` files must stay <= `DEFAULT_MAX_FILE_LOC` (480).
 OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
-    "harness/plugin/sidecars/aemu_harness_ui/server.py": 922,
+    "harness/plugin/sidecars/aemu_harness_ui/server.py": 919,
     "src/clients/agent_runtime_service.py": 712,
     "src/clients/artifact_service.py": 1475,
     "src/clients/buganizer_service.py": 1082,
@@ -280,8 +280,8 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/harness/__init__.py": 710,
     "src/commands/harness/code_guardrails.py": 587,
     "src/commands/harness/guardrails.py": 790,
-    "src/commands/harness/review_gate_v2.py": 780,
-    "src/commands/harness/review_swarm.py": 635,
+    "src/commands/harness/review_gate_v2.py": 623,
+    "src/commands/harness/review_swarm.py": 573,
     "src/commands/harness/terminal_title.py": 833,
     "src/commands/launch.py": 540,
     "src/commands/perf/__init__.py": 587,

@@ -1,0 +1,282 @@
+# Copyright 2026 The Android Open Source Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Prompt formatting and `run_workflow` script template for `review_swarm.py`."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from types import MappingProxyType
+
+from lib.commit_dialect_inputs import (
+    format_dialect_names,
+    format_forbidden_colon_trailers,
+    format_forbidden_eq_trailers,
+)
+from lib.commit_dialects import (
+    ALLOWED_SEMANTIC_TYPES,
+    CommitDialect,
+    DIALECT_SPECS,
+    DialectSpec,
+    UNIVERSAL_FORBIDDEN_EQ_TRAILERS,
+)
+
+_BRACKET_TAG_LABELS: Mapping[CommitDialect, str] = MappingProxyType({
+    CommitDialect.STUDIO_BRACKET: "Feature",
+    CommitDialect.ANDROID_PLATFORM: "Subsystem",
+})
+_FORBIDDEN_EQ_TRAILERS_TEXT: str = format_forbidden_eq_trailers()
+_STUDIO_FORBIDDEN_COLON: str = format_forbidden_colon_trailers(
+    DIALECT_SPECS[CommitDialect.STUDIO_BRACKET].forbidden_colon_trailers
+)
+_STUDIO_FORBIDDEN_COLON_CLAUSE: str = (
+    f" with no {_STUDIO_FORBIDDEN_COLON}" if _STUDIO_FORBIDDEN_COLON else ""
+)
+_DIALECT_FOCUS_SUMMARY: str = (
+    f"`{CommitDialect.AEMU_SEMANTIC.value}` "
+    f"<={DIALECT_SPECS[CommitDialect.AEMU_SEMANTIC].max_subject_len} chars, "
+    f"`{CommitDialect.STUDIO_BRACKET.value}` "
+    f"`[{_BRACKET_TAG_LABELS[CommitDialect.STUDIO_BRACKET]}] Summary` "
+    f"<={DIALECT_SPECS[CommitDialect.STUDIO_BRACKET].max_subject_len} chars"
+    f"{_STUDIO_FORBIDDEN_COLON_CLAUSE}, "
+    f"`{CommitDialect.ANDROID_PLATFORM.value}` "
+    f"`[{_BRACKET_TAG_LABELS[CommitDialect.ANDROID_PLATFORM]}] Summary` "
+    "with no `go/xr-banned-word` codenames, or "
+    f"`{CommitDialect.GENERIC.value}` freeform "
+    f"(all dialects: {format_dialect_names(backticks=True)})"
+)
+COMMIT_AUDITOR_FOCUS: str = (
+    "Audit `/COMMIT_MSG` using `aemu_validate_commit_message` against the repository's "
+    f"resolved commit dialect (`lib.commit_dialects`: {_DIALECT_FOCUS_SUMMARY}). "
+    f"Reject forbidden agent trailers ({_FORBIDDEN_EQ_TRAILERS_TEXT}). "
+    "Cross-check the referenced `Bug:` ID in Buganizer to verify the "
+    'issue exists and matches the diff. Report findings on `file: "/COMMIT_MSG"`.'
+)
+
+
+def format_commit_auditor_guidance(spec: DialectSpec) -> str:
+    """Formats dialect-specific guidance appended to `COMMIT_AUDITOR_FOCUS`.
+
+    Universal forbidden `KEY=` trailers are listed once in
+    `COMMIT_AUDITOR_FOCUS`; this helper adds only extra `spec.forbidden_trailers`
+    beyond `UNIVERSAL_FORBIDDEN_EQ_TRAILERS`.
+    """
+    if spec.subject_format == "semantic":
+        allowed = tuple(t.strip() for t in spec.allowed_types if t.strip())
+        types = "|".join(allowed or ALLOWED_SEMANTIC_TYPES)
+        fmt = f"`<type>[optional scope]: <Description>` (allowed types: {types})"
+    elif spec.subject_format == "bracket":
+        tag = _BRACKET_TAG_LABELS.get(spec.dialect, "Feature")
+        fmt = f"`[{tag}] <Summary>`"
+    else:
+        fmt = "freeform summary line"
+    extras: list[str] = []
+    optional_parts: list[str] = []
+    if not spec.require_body:
+        optional_parts.append("body")
+    if not spec.require_bug_footer:
+        optional_parts.append("`Bug:`")
+    if not spec.require_test_footer:
+        optional_parts.append("`Test:`")
+    if optional_parts:
+        extras.append(f"optional {' / '.join(optional_parts)}")
+    if not spec.require_capitalized_description:
+        extras.append("leading capitalization optional")
+    if spec.forbidden_colon_trailers:
+        cols = format_forbidden_colon_trailers(spec.forbidden_colon_trailers)
+        if cols:
+            extras.append(f"forbid {cols} trailer(s)")
+    if spec.check_banned_codenames:
+        extras.append(
+            "reject confidential hardware codenames (go/xr-banned-word)"
+        )
+    tail = f"; {'; '.join(extras)}" if extras else ""
+    extra_eq = set(spec.forbidden_trailers) - set(
+        UNIVERSAL_FORBIDDEN_EQ_TRAILERS
+    )
+    extra_eq_text = format_forbidden_eq_trailers(extra_eq) if extra_eq else ""
+    trailer_note = (
+        f" Also reject {extra_eq_text} trailers." if extra_eq_text else ""
+    )
+    return (
+        f"Active commit dialect: `{spec.dialect.value}` ({spec.display_name}). "
+        f"Call `aemu_validate_commit_message` with `dialect=\"{spec.dialect.value}\"`. "
+        f"Subject format: {fmt}; preferred <= {spec.preferred_subject_len} chars "
+        f"(hard max {spec.max_subject_len}); body wrap <= {spec.max_line_len} "
+        f"chars{tail}.{trailer_note}"
+    )
+
+
+WORKFLOW_SCRIPT_TEMPLATE: str = '''# Auto-generated 8-Specialist Single-Wave Parallel Code-Review Workflow
+import json
+from pathlib import Path
+import sys
+import time
+
+REPO_SRC_DIR = {repo_src_dir}
+if REPO_SRC_DIR not in sys.path:
+    sys.path.insert(0, REPO_SRC_DIR)
+
+from commands.harness.review_history import (
+    build_wave_metrics,
+    persist_iteration_and_metrics,
+)
+from commands.harness.review_swarm_status import (
+    record_specialist_completion,
+    write_auditing_swarm_status,
+    write_completed_swarm_status,
+)
+from commands.harness.review_swarm import (
+    MAX_SWARM_CONCURRENCY,
+    SPECIALIST_OUTPUT_SCHEMA,
+    VERIFIER_SCHEMA,
+    apply_verifier_to_specialist_outputs,
+    atomic_write_text,
+    build_enclosing_file_context,
+    build_refutation_verifier_prompt,
+    build_specialist_prompts,
+    collect_blocking_candidates,
+    filter_and_aggregate_findings,
+    normalize_stage1_outputs,
+    run_deterministic_stage0,
+)
+from lib.output import ensure_utf8_stdio
+
+try:
+    from advanced import parallel as _adv_parallel
+except ImportError:
+    _adv_parallel = None
+
+MANIFEST_PATH = Path({manifest_path})
+OUTPUT_DIR = Path({output_dir})
+CACHE_ROOT = Path({cache_root})
+
+manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+specialists = build_specialist_prompts(manifest)
+wave_t0 = time.monotonic()
+status_doc = write_auditing_swarm_status(OUTPUT_DIR, manifest, specialists)
+
+phase("Stage 0: Deterministic Pre-Upload Checks")
+stage0_outputs = run_deterministic_stage0(manifest)
+
+phase("Wave 1: 8-Specialist Parallel Code Review")
+log(
+    f"Launching {{len(specialists)}} specialist(s) "
+    f"(round={{manifest.get('round_number', 1)}}, scope={{manifest.get('review_scope', 'full')}})..."
+)
+
+async def _launch_specialist(spec):
+    t0 = time.monotonic()
+    effective_model = spec["model"]
+    try:
+        res = await agent(
+            prompt=spec["prompt"],
+            schema=SPECIALIST_OUTPUT_SCHEMA,
+            role=spec["role"],
+            model=effective_model,
+        )
+    except Exception:
+        if effective_model != "flash":
+            effective_model = "flash"
+            res = await agent(
+                prompt=spec["prompt"],
+                schema=SPECIALIST_OUTPUT_SCHEMA,
+                role=spec["role"],
+                model=effective_model,
+            )
+        else:
+            res = {{"findings": []}}
+    elapsed = round(time.monotonic() - t0, 3)
+    out = dict(res) if isinstance(res, dict) else {{"findings": []}}
+    out["specialist"] = spec["name"]
+    out["role"] = spec["role"]
+    out["model"] = effective_model
+    out["duration_sec"] = elapsed
+    record_specialist_completion(OUTPUT_DIR, status_doc, out)
+    log(f"[{{spec['name']}}] completed in {{elapsed:.2f}}s (model={{effective_model}})")
+    return out
+
+if not specialists:
+    log("Incremental pass has 0 changed diff lines and 0 unresolved findings; skipping launches.")
+    raw_results = []
+elif _adv_parallel is not None:
+    raw_results = await _adv_parallel(
+        specialists,
+        _launch_specialist,
+        max_concurrency=MAX_SWARM_CONCURRENCY,
+    )
+else:
+    raw_results = await parallel(specialists, _launch_specialist)
+
+changed_lines_map = {{
+    k: set(v) for k, v in (manifest.get("changed_lines_by_file") or {{}}).items()
+}}
+normalized_outputs = normalize_stage1_outputs(stage0_outputs + list(raw_results), changed_lines_map)
+flat_stage1 = [
+    {{**f, "specialist": out.get("specialist", "")}}
+    for out in normalized_outputs
+    for f in (out.get("findings") or [])
+    if isinstance(f, dict)
+]
+blocking_candidates = collect_blocking_candidates(flat_stage1)
+if blocking_candidates:
+    phase("Stage 2: Refutation Verifier on Candidate Blocking Findings")
+    enclosing_ctx = build_enclosing_file_context(manifest)
+    v_prompt = build_refutation_verifier_prompt(manifest, blocking_candidates, enclosing_ctx)
+    try:
+        v_res = await agent(
+            prompt=v_prompt,
+            schema=VERIFIER_SCHEMA,
+            role="Stage 2 Refutation Verifier",
+            model="flash",
+        )
+    except Exception:
+        v_res = {{"decisions": []}}
+    verified_outputs = apply_verifier_to_specialist_outputs(normalized_outputs, v_res)
+else:
+    verified_outputs = normalized_outputs
+
+wall_clock_sec = time.monotonic() - wave_t0
+phase("Wave 2: Deterministic Python Diff-Boundary Filter & Telemetry Persistence")
+metrics = build_wave_metrics(manifest, raw_results, wall_clock_sec)
+aggregated = filter_and_aggregate_findings(
+    verified_outputs,
+    manifest.get("changed_lines_by_file") or {{}},
+    metrics=metrics,
+)
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+report_md_path = OUTPUT_DIR / "review_swarm_report.md"
+gerrit_json_path = OUTPUT_DIR / "gerrit_review_payload.json"
+atomic_write_text(report_md_path, aggregated["markdown_report"])
+atomic_write_text(
+    gerrit_json_path,
+    json.dumps(aggregated["gerrit_review_payload"], indent=2, ensure_ascii=False) + "\\n",
+)
+metrics_path = persist_iteration_and_metrics(
+    OUTPUT_DIR, CACHE_ROOT, manifest, raw_results, aggregated, metrics
+)
+write_completed_swarm_status(OUTPUT_DIR, status_doc, aggregated, metrics)
+
+log(aggregated["reuse_audit_line"])
+log(aggregated["error_audit_line"])
+log(f"Saved report={{report_md_path}}, metrics={{metrics_path}} ({{wall_clock_sec:.2f}}s)")
+ensure_utf8_stdio()
+print(aggregated["markdown_report"])
+'''
+
+__all__ = [
+    "COMMIT_AUDITOR_FOCUS",
+    "WORKFLOW_SCRIPT_TEMPLATE",
+    "format_commit_auditor_guidance",
+]

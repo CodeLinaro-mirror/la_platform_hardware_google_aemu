@@ -20,6 +20,7 @@ bundle preparation atop `review_targets` (diff/Gerrit/Git target discovery) and
 """
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -43,20 +44,24 @@ from commands.harness.review_gate_v2 import (
     classify_review_risk_tier,
     collect_blocking_candidates,
     normalize_stage1_outputs,
+    resolve_manifest_commit_dialect,
     run_deterministic_stage0,
 )
 from commands.harness.review_history import (
     INCREMENTAL_PASS_MODEL,
     apply_incremental_history,
     build_wave_metrics,
-    load_iteration_history,
-    load_recent_swarm_metrics,
     persist_iteration_and_metrics,
 )
 from commands.harness.review_swarm_status import (
     REVIEW_SWARM_SUBDIR,
     write_completed_swarm_status,
     write_initial_swarm_status,
+)
+from commands.harness.review_swarm_template import (
+    COMMIT_AUDITOR_FOCUS,
+    WORKFLOW_SCRIPT_TEMPLATE as WORKFLOW_SCRIPT_TEMPLATE,
+    format_commit_auditor_guidance as format_commit_auditor_guidance,
 )
 from commands.harness.review_targets import (
     COMMIT_MSG_FILE,
@@ -70,6 +75,11 @@ from commands.harness.review_targets import (
     resolve_git_repo_dir,
     sanitize_target_id,
     serialize_changed_lines,
+)
+from lib.commit_dialect_inputs import (
+    expand_repo_path,
+    optional_repo_path,
+    select_target_repo_path,
 )
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
@@ -100,15 +110,7 @@ REVIEW_SWARM_SPECIALISTS: List[Dict[str, str]] = [
         "role": "Commit & Bug Auditor",
         "model": "flash",
         "workflow_mapping": "create-commit / amend-commit",
-        "focus": (
-            "Audit `/COMMIT_MSG` using `aemu_validate_commit_message` against Erwin Jansen's "
-            "Semantic Commit Message rules (`<type>[optional scope]: <Description>`, <=50 chars, "
-            "allowed types feat|fix|build|docs|chore|test|refactor|perf|style, capitalized "
-            "imperative description, no trailing period, blank line, explanatory body <=72 chars/line "
-            "covering what and why, required `Bug:` and `Test:` footers, no `CONVERSATION=`/`Tag=` tags). "
-            "Cross-check the referenced `Bug:` ID in Buganizer to verify the issue exists and the "
-            "diff addresses the reported problem. Report `/COMMIT_MSG` findings on `file: \"/COMMIT_MSG\"`."
-        ),
+        "focus": COMMIT_AUDITOR_FOCUS,
     },
     {
         "name": "duplication-and-reuse-auditor",
@@ -225,7 +227,10 @@ def _build_prior_context_section(
     )
 
 
-def build_specialist_prompts(target_manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
+def build_specialist_prompts(
+    target_manifest: Dict[str, Any],
+    repo_dir: Optional[str | Path] = None,
+) -> List[Dict[str, Any]]:
     """Constructs the non-overlapping specialist definitions with embedded diff context."""
     is_incremental = target_manifest.get("review_scope") == "incremental"
     risk_tier = str(target_manifest.get("risk_tier") or "full")
@@ -241,27 +246,43 @@ def build_specialist_prompts(target_manifest: Dict[str, Any]) -> List[Dict[str, 
     commit_msg = (target_manifest.get("commit_message") or "").strip()
     bug_ids = ", ".join(target_manifest.get("bug_ids") or []) or "None"
     diff_text = target_manifest.get("diff_text") or ""
+    repo_dir_arg: str | Path = "." if repo_dir is None else repo_dir
     enclosing_context = build_enclosing_file_context(
         target_manifest,
-        repo_dir=str(target_manifest.get("repo_dir") or "."),
+        repo_dir=repo_dir_arg,
     )
     enclosing_section = (
         f"## Enclosing File Context\n```text\n{enclosing_context}\n```\n\n"
-        if enclosing_context and enclosing_context not in ("(no changed files)", "(enclosing file context unavailable)")
+        if enclosing_context
+        not in ("", "(no changed files)", "(enclosing file context unavailable)")
         else ""
     )
     use_fast_model = is_incremental or risk_tier == "lite"
+    commit_spec = resolve_manifest_commit_dialect(
+        target_manifest,
+        repo_dir=repo_dir_arg,
+    )
     prompts: List[Dict[str, Any]] = []
     for spec in REVIEW_SWARM_SPECIALISTS:
-        if is_incremental and spec["name"] == COMMIT_AUDITOR_NAME and not msg_changed and not prior_map.get(COMMIT_AUDITOR_NAME):
+        if (
+            is_incremental
+            and spec["name"] == COMMIT_AUDITOR_NAME
+            and not msg_changed
+            and not prior_map.get(COMMIT_AUDITOR_NAME)
+        ):
             continue
         prior_section = _build_prior_context_section(spec["name"], target_manifest)
+        focus_text = (
+            f"{spec['focus']}\n\n{format_commit_auditor_guidance(commit_spec)}"
+            if spec["name"] == COMMIT_AUDITOR_NAME
+            else spec["focus"]
+        )
         prompt_text = (
             f"# Role: {spec['role']} (`{spec['name']}`)\n"
             f"Target: {target_manifest.get('target_type')} `{target_manifest.get('target_id')}` "
             f"(project `{target_manifest.get('project')}`, branch `{target_manifest.get('branch')}`)\n"
             f"Referenced Bug IDs: {bug_ids}\n\n"
-            f"## Specialist Assignment (`{spec['workflow_mapping']}`)\n{spec['focus']}\n\n"
+            f"## Specialist Assignment (`{spec['workflow_mapping']}`)\n{focus_text}\n\n"
             f"{SHARED_SPECIALIST_RULES}\n{prior_section}"
             f"## Modified Line Allowlist (`changed_lines_by_file`)\n```json\n{changed_json}\n```\n\n"
             f"## `/COMMIT_MSG`\n```text\n{commit_msg}\n```\n\n"
@@ -276,165 +297,6 @@ def build_specialist_prompts(target_manifest: Dict[str, Any]) -> List[Dict[str, 
             "prompt": prompt_text,
         })
     return prompts
-
-
-WORKFLOW_SCRIPT_TEMPLATE: str = '''# Auto-generated 8-Specialist Single-Wave Parallel Code-Review Workflow
-import json
-from pathlib import Path
-import sys
-import time
-
-REPO_SRC_DIR = {repo_src_dir}
-if REPO_SRC_DIR not in sys.path:
-    sys.path.insert(0, REPO_SRC_DIR)
-
-from commands.harness.review_history import (
-    build_wave_metrics,
-    persist_iteration_and_metrics,
-)
-from commands.harness.review_swarm_status import (
-    record_specialist_completion,
-    write_auditing_swarm_status,
-    write_completed_swarm_status,
-)
-from commands.harness.review_swarm import (
-    MAX_SWARM_CONCURRENCY,
-    SPECIALIST_OUTPUT_SCHEMA,
-    VERIFIER_SCHEMA,
-    apply_verifier_to_specialist_outputs,
-    atomic_write_text,
-    build_enclosing_file_context,
-    build_refutation_verifier_prompt,
-    build_specialist_prompts,
-    collect_blocking_candidates,
-    filter_and_aggregate_findings,
-    normalize_stage1_outputs,
-    run_deterministic_stage0,
-)
-from lib.output import ensure_utf8_stdio
-
-try:
-    from advanced import parallel as _adv_parallel
-except ImportError:
-    _adv_parallel = None
-
-MANIFEST_PATH = Path({manifest_path})
-OUTPUT_DIR = Path({output_dir})
-CACHE_ROOT = Path({cache_root})
-
-manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-specialists = build_specialist_prompts(manifest)
-wave_t0 = time.monotonic()
-status_doc = write_auditing_swarm_status(OUTPUT_DIR, manifest, specialists)
-
-phase("Stage 0: Deterministic Pre-Upload Checks")
-stage0_outputs = run_deterministic_stage0(manifest, repo_dir=str(manifest.get("repo_dir") or "."))
-
-phase("Wave 1: 8-Specialist Parallel Code Review")
-log(
-    f"Launching {{len(specialists)}} specialist(s) "
-    f"(round={{manifest.get('round_number', 1)}}, scope={{manifest.get('review_scope', 'full')}})..."
-)
-
-async def _launch_specialist(spec):
-    t0 = time.monotonic()
-    effective_model = spec["model"]
-    try:
-        res = await agent(
-            prompt=spec["prompt"],
-            schema=SPECIALIST_OUTPUT_SCHEMA,
-            role=spec["role"],
-            model=effective_model,
-        )
-    except Exception:
-        if effective_model != "flash":
-            effective_model = "flash"
-            res = await agent(
-                prompt=spec["prompt"],
-                schema=SPECIALIST_OUTPUT_SCHEMA,
-                role=spec["role"],
-                model=effective_model,
-            )
-        else:
-            res = {{"findings": []}}
-    elapsed = round(time.monotonic() - t0, 3)
-    out = dict(res) if isinstance(res, dict) else {{"findings": []}}
-    out["specialist"] = spec["name"]
-    out["role"] = spec["role"]
-    out["model"] = effective_model
-    out["duration_sec"] = elapsed
-    record_specialist_completion(OUTPUT_DIR, status_doc, out)
-    log(f"[{{spec['name']}}] completed in {{elapsed:.2f}}s (model={{effective_model}})")
-    return out
-
-if not specialists:
-    log("Incremental pass has 0 changed diff lines and 0 unresolved findings; skipping launches.")
-    raw_results = []
-elif _adv_parallel is not None:
-    raw_results = await _adv_parallel(
-        specialists,
-        _launch_specialist,
-        max_concurrency=MAX_SWARM_CONCURRENCY,
-    )
-else:
-    raw_results = await parallel(specialists, _launch_specialist)
-
-changed_lines_map = {{
-    k: set(v) for k, v in (manifest.get("changed_lines_by_file") or {{}}).items()
-}}
-normalized_outputs = normalize_stage1_outputs(stage0_outputs + list(raw_results), changed_lines_map)
-flat_stage1 = [
-    {{**f, "specialist": out.get("specialist", "")}}
-    for out in normalized_outputs
-    for f in (out.get("findings") or [])
-    if isinstance(f, dict)
-]
-blocking_candidates = collect_blocking_candidates(flat_stage1)
-if blocking_candidates:
-    phase("Stage 2: Refutation Verifier on Candidate Blocking Findings")
-    enclosing_ctx = build_enclosing_file_context(manifest, repo_dir=str(manifest.get("repo_dir") or "."))
-    v_prompt = build_refutation_verifier_prompt(manifest, blocking_candidates, enclosing_ctx)
-    try:
-        v_res = await agent(
-            prompt=v_prompt,
-            schema=VERIFIER_SCHEMA,
-            role="Stage 2 Refutation Verifier",
-            model="flash",
-        )
-    except Exception:
-        v_res = {{"decisions": []}}
-    verified_outputs = apply_verifier_to_specialist_outputs(normalized_outputs, v_res)
-else:
-    verified_outputs = normalized_outputs
-
-wall_clock_sec = time.monotonic() - wave_t0
-phase("Wave 2: Deterministic Python Diff-Boundary Filter & Telemetry Persistence")
-metrics = build_wave_metrics(manifest, raw_results, wall_clock_sec)
-aggregated = filter_and_aggregate_findings(
-    verified_outputs,
-    manifest.get("changed_lines_by_file") or {{}},
-    metrics=metrics,
-)
-
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-report_md_path = OUTPUT_DIR / "review_swarm_report.md"
-gerrit_json_path = OUTPUT_DIR / "gerrit_review_payload.json"
-atomic_write_text(report_md_path, aggregated["markdown_report"])
-atomic_write_text(
-    gerrit_json_path,
-    json.dumps(aggregated["gerrit_review_payload"], indent=2, ensure_ascii=False) + "\\n",
-)
-metrics_path = persist_iteration_and_metrics(
-    OUTPUT_DIR, CACHE_ROOT, manifest, raw_results, aggregated, metrics
-)
-write_completed_swarm_status(OUTPUT_DIR, status_doc, aggregated, metrics)
-
-log(aggregated["reuse_audit_line"])
-log(aggregated["error_audit_line"])
-log(f"Saved report={{report_md_path}}, metrics={{metrics_path}} ({{wall_clock_sec:.2f}}s)")
-ensure_utf8_stdio()
-print(aggregated["markdown_report"])
-'''
 
 
 def generate_run_workflow_script(
@@ -526,7 +388,7 @@ def prepare_review_swarm_bundle(
     cl: Optional[str] = None,
     commit: Optional[str] = None,
     mode: str = "workflow",
-    repo_dir: Optional[Path] = None,
+    repo_dir: Optional[str | Path] = None,
     output_dir: Optional[Path] = None,
     cache_root: Optional[Path] = None,
     preloaded_target: Optional[Dict[str, Any]] = None,
@@ -535,9 +397,19 @@ def prepare_review_swarm_bundle(
     force_full: bool = False,
 ) -> Dict[str, Any]:
     """Prepares the diff manifest, specialist prompts, and `run_workflow` script."""
+    explicit_repo = optional_repo_path(repo_dir)
+    manifest_repo_arg = (
+        expand_repo_path(explicit_repo, resolve=False)
+        if explicit_repo is not None and preloaded_target is None
+        else None
+    )
     raw_manifest = _resolve_target_manifest(
-        cl=cl, commit=commit, target=target, repo_dir=repo_dir,
-        preloaded_target=preloaded_target, branch_hint=branch_hint,
+        cl=cl,
+        commit=commit,
+        target=target,
+        repo_dir=manifest_repo_arg,
+        preloaded_target=preloaded_target,
+        branch_hint=branch_hint,
     )
     target_id = str(raw_manifest.get("target_id") or "HEAD")
     rev_id = str(raw_manifest.get("current_revision") or "").strip()
@@ -548,9 +420,17 @@ def prepare_review_swarm_bundle(
     )
     effective_root = cache_root if cache_root is not None else (get_harness_base_dir() / REVIEW_SWARM_SUBDIR)
     target_manifest = apply_incremental_history(raw_manifest, effective_root, force_full=force_full)
+    manifest_repo = optional_repo_path(target_manifest.get("repo_dir"))
+    is_remote_cl = target_manifest.get("target_type") == "gerrit_cl"
+    anchored_repo = select_target_repo_path(
+        manifest_repo, explicit_repo, isolate_cwd=is_remote_cl
+    )
+    stage_repo_dir: str | Path = (
+        "." if anchored_repo is None else anchored_repo
+    )
     tier_info = classify_review_risk_tier(
         target_manifest,
-        repo_dir=str(repo_dir or target_manifest.get("repo_dir") or "."),
+        repo_dir=stage_repo_dir,
         force_full=force_full,
     )
     target_manifest["risk_tier"] = tier_info["risk_tier"]
@@ -559,7 +439,13 @@ def prepare_review_swarm_bundle(
     base_out = output_dir if output_dir is not None else (effective_root / safe_id)
     base_out.mkdir(parents=True, exist_ok=True)
 
-    specialists = build_specialist_prompts(target_manifest)
+    specialists = build_specialist_prompts(target_manifest, repo_dir=stage_repo_dir)
+    if anchored_repo is not None:
+        target_manifest["repo_dir"] = os.fspath(
+            expand_repo_path(anchored_repo, resolve=True)
+        )
+    else:
+        target_manifest.pop("repo_dir", None)
     paths = _write_bundle_artifacts(base_out, effective_root, target_manifest, specialists)
     if (
         tier_info["risk_tier"] in ("stage0_only", "stage0_blocked")
@@ -606,10 +492,12 @@ __all__ = [
     "LITE_SWARM_MAX_CODE_LINES",
     "MAX_SWARM_CONCURRENCY",
     "REVIEW_SWARM_SPECIALISTS",
+    "REVIEW_SWARM_SUBDIR",
     "SHARED_SPECIALIST_RULES",
     "SPECIALIST_FINDING_ITEM_SCHEMA",
     "SPECIALIST_OUTPUT_SCHEMA",
     "VERIFIER_SCHEMA",
+    "WORKFLOW_SCRIPT_TEMPLATE",
     "apply_verifier_decisions",
     "apply_verifier_to_specialist_outputs",
     "atomic_write_text",
@@ -623,6 +511,7 @@ __all__ = [
     "fetch_gerrit_cl_target",
     "fetch_git_commit_target",
     "filter_and_aggregate_findings",
+    "format_commit_auditor_guidance",
     "generate_run_workflow_script",
     "normalize_stage1_outputs",
     "parse_cl_identifier",

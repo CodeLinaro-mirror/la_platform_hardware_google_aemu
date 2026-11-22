@@ -199,8 +199,9 @@ def _probe_git_toplevel(candidate: Path) -> Optional[Path]:
     if not candidate.is_dir():
         return None
     check = _run_git(["rev-parse", "--show-toplevel"], candidate)
-    if check.returncode == 0 and check.stdout.strip():
-        return Path(check.stdout.strip()).resolve()
+    toplevel = check.stdout.rstrip("\r\n")
+    if check.returncode == 0 and toplevel.strip():
+        return Path(toplevel).resolve()
     return None
 
 

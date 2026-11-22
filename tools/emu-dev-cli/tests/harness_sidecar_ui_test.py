@@ -22,6 +22,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import threading
@@ -30,6 +31,11 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+
+from testlib.commit_fixtures import (
+    make_remote_git_dir,
+    sample_restricted_codename,
+)
 
 SIDECAR_SERVER = (
     Path(__file__).resolve().parents[1] / "harness" / "plugin" / "sidecars" / "aemu_harness_ui" / "server.py"
@@ -188,6 +194,367 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
 
         parsed = root_parser.parse_args(["--json", "harness", "status"])
         self.assertTrue(parsed.json)
+
+    def _studio_repo(self) -> Path:
+        return make_remote_git_dir(
+            self.temp_dir / "studio-main" / "tools" / "base",
+            "https://android.googlesource.com/platform/tools/base",
+        )
+
+    @staticmethod
+    def _studio_msg() -> str:
+        return (
+            "[Pairing] Allow sixty character Android Studio bracket subject\n\n"
+            "Explain the pairing fix briefly.\n\n"
+            "Bug: 485291270\n"
+            "Test: bazel test //tools/base/...\n"
+        )
+
+    def test_live_commit_validate_accepts_explicit_studio_dialect(self) -> None:
+        base = self.serve(TOKEN)
+        status, payload = self.request(
+            f"{base}/api/commit/validate",
+            TOKEN,
+            json.dumps({
+                "message": self._studio_msg(),
+                "dialect": "studio_bracket",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["valid"], payload)
+        self.assertEqual(payload["dialect"], "studio_bracket")
+        self.assertEqual(payload["max_subject_length"], 72)
+
+    def test_live_commit_validate_rejects_flag_trailer_by_project_name(self) -> None:
+        base = self.serve(TOKEN)
+        status, payload = self.request(
+            f"{base}/api/commit/validate",
+            TOKEN,
+            json.dumps({
+                "message": self._studio_msg() + "Flag: EXEMPT bugfix\n",
+                "project_name": "platform/tools/base",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["valid"])
+        self.assertTrue(any("Flag:" in e for e in payload["errors"]), payload)
+
+    def test_live_commit_validate_resolves_repo_dir_and_workspace_env(self) -> None:
+        base = self.serve(TOKEN)
+        studio_repo = self._studio_repo()
+        status, payload = self.request(
+            f"{base}/api/commit/validate",
+            TOKEN,
+            json.dumps({
+                "message": self._studio_msg(),
+                "repo_dir": str(studio_repo),
+            }).encode("utf-8"),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["valid"], payload)
+        self.assertEqual(payload["dialect"], "studio_bracket")
+
+        with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(studio_repo)}, clear=False):
+            env_res = self.module.validate_commit_message_live(self._studio_msg())
+        self.assertTrue(env_res["valid"], env_res)
+        self.assertEqual(env_res["dialect"], "studio_bracket")
+
+    def test_live_commit_validate_rejects_restricted_codename_in_platform_dialect(
+        self,
+    ) -> None:
+        codename = sample_restricted_codename()
+        res = self.module.validate_commit_message_live(
+            f"[XR] Route {codename} frame\n\nBody.\n\nBug: 1\nTest: unit\n",
+            dialect="android_platform",
+        )
+        self.assertFalse(res["valid"])
+
+    def test_live_commit_validate_handles_compact_trailers_without_crashing(
+        self,
+    ) -> None:
+        ok = self.module.validate_commit_message_live(
+            "feat: Add widget\n\nBody.\n\nBug:123\nTest:unit\n",
+            dialect="aemu_semantic",
+        )
+        self.assertTrue(ok["valid"], ok)
+        self.assertEqual(ok["errors"], [])
+
+        spaced = self.module.validate_commit_message_live(
+            "feat: Add widget\n\nBody.\n\nBug : 123\nTest:unit\n",
+            dialect="aemu_semantic",
+        )
+        self.assertFalse(spaced["valid"])
+        self.assertTrue(any("Bug:" in e for e in spaced["errors"]), spaced)
+
+    def test_live_commit_validate_skips_blank_repo_dir_and_blank_dialect(
+        self,
+    ) -> None:
+        base = self.serve(TOKEN)
+        studio_repo = self._studio_repo()
+        for label, body in (
+            (
+                "blank_repo_dir_falls_back_to_workspace_dir",
+                {
+                    "message": self._studio_msg(),
+                    "repo_dir": "   ",
+                    "workspace_dir": str(studio_repo),
+                },
+            ),
+            (
+                "blank_dialect_falls_back_to_repo_dir",
+                {
+                    "message": self._studio_msg(),
+                    "dialect": "   ",
+                    "repo_dir": str(studio_repo),
+                },
+            ),
+        ):
+            with self.subTest(case=label):
+                status, payload = self.request(
+                    f"{base}/api/commit/validate",
+                    TOKEN,
+                    json.dumps(body).encode("utf-8"),
+                )
+                self.assertEqual(status, 200, payload)
+                self.assertTrue(payload["valid"], payload)
+                self.assertEqual(payload["dialect"], "studio_bracket")
+
+    def test_live_commit_validate_returns_400_on_invalid_input(self) -> None:
+        base = self.serve(TOKEN)
+        for label, body in (
+            ("unknown_dialect", {"message": self._studio_msg(), "dialect": "unknown_dialect"}),
+            ("nul_in_repo_dir", {"message": self._studio_msg(), "repo_dir": "/tmp/bad\x00path"}),
+            ("bad_tilde_user", {"message": self._studio_msg(), "repo_dir": "~nosuchuser_999"}),
+        ):
+            with self.subTest(case=label):
+                status, payload = self.request(
+                    f"{base}/api/commit/validate",
+                    TOKEN,
+                    json.dumps(body).encode("utf-8"),
+                )
+                self.assertEqual(status, 400)
+                self.assertIn("error", payload)
+        with self.assertRaises(ValueError):
+            self.module.validate_commit_message_live(
+                self._studio_msg(), repo_dir="~nosuchuser_999"
+            )
+
+    def test_live_commit_validate_ignores_non_string_optional_args(self) -> None:
+        studio_repo = self._studio_repo()
+        res = self.module.validate_commit_message_live(
+            self._studio_msg(),
+            repo_dir=studio_repo,
+            project_name=123,
+            rel_path=["ignored"],
+        )
+        self.assertTrue(res["valid"], res)
+        self.assertEqual(res["dialect"], "studio_bracket")
+        non_str_repo = self.module.validate_commit_message_live(
+            self._studio_msg(),
+            dialect="studio_bracket",
+            repo_dir=123,
+        )
+        self.assertTrue(non_str_repo["valid"], non_str_repo)
+
+    def test_live_commit_validate_http_handles_non_string_json_fields(self) -> None:
+        base = self.serve(TOKEN)
+        studio_repo = self._studio_repo()
+        # Non-string optional metadata fields must fall back rather than stringify.
+        for label, bad_repo in (("int", 123), ("bool", False), ("list", []), ("dict", {})):
+            with self.subTest(fallback="workspace_dir", repo_dir=label):
+                status, payload = self.request(
+                    f"{base}/api/commit/validate",
+                    TOKEN,
+                    json.dumps({
+                        "message": self._studio_msg(),
+                        "repo_dir": bad_repo,
+                        "workspace_dir": str(studio_repo),
+                        "project_name": 42,
+                        "rel_path": ["ignored"],
+                    }).encode("utf-8"),
+                )
+                self.assertEqual(status, 200, payload)
+                self.assertTrue(payload["valid"], payload)
+                self.assertEqual(payload["dialect"], "studio_bracket")
+
+        with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(studio_repo)}, clear=False):
+            status, payload = self.request(
+                f"{base}/api/commit/validate",
+                TOKEN,
+                json.dumps({
+                    "message": self._studio_msg(),
+                    "repo_dir": False,
+                }).encode("utf-8"),
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["valid"], payload)
+        self.assertEqual(payload["dialect"], "studio_bracket")
+
+        # Non-string dialect or message must fail closed with HTTP 400 (TypeError).
+        for field_name in ("dialect", "message"):
+            for bad_val in (123, False, [], {}):
+                body: dict[str, object] = {"message": self._studio_msg(), field_name: bad_val}
+                with self.subTest(field=field_name, bad_val=bad_val):
+                    status, payload = self.request(
+                        f"{base}/api/commit/validate",
+                        TOKEN,
+                        json.dumps(body).encode("utf-8"),
+                    )
+                    self.assertEqual(status, 400, payload)
+                    self.assertIn("error", payload)
+                    self.assertIn("Expected", payload["error"])
+                    if field_name == "message":
+                        self.assertEqual(
+                            payload["error"],
+                            f"Expected str for 'message'; got {type(bad_val).__name__}.",
+                        )
+
+        # Direct Python callers of validate_commit_message_live share the same guard.
+        none_res = self.module.validate_commit_message_live(None)
+        self.assertFalse(none_res["valid"])
+        for bad_msg in (123, False, [], {}):
+            with self.subTest(direct_bad_msg=bad_msg):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    f"Expected str for 'message'; got {type(bad_msg).__name__}\\.",
+                ):
+                    self.module.validate_commit_message_live(bad_msg)
+
+    def test_live_commit_validate_handler_does_not_mask_server_errors_as_400(
+        self,
+    ) -> None:
+        base = self.serve(TOKEN)
+        for exc in (OSError("unexpected io failure"), RuntimeError("bug")):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(
+                    self.module, "validate_commit_message_live", side_effect=exc
+                ):
+                    status, _ = self.request(
+                        f"{base}/api/commit/validate",
+                        TOKEN,
+                        json.dumps({"message": self._studio_msg()}).encode("utf-8"),
+                    )
+                    self.assertNotEqual(status, 400)
+                    self.assertGreaterEqual(status, 500)
+
+    def test_embedded_commit_sandbox_script_renders_dialect_and_warnings_safely(
+        self,
+    ) -> None:
+        html = self.module.INDEX_HTML
+        self.assertIn("Live Commit Message Validator", html)
+        self.assertNotIn("Live Semantic Commit Validator", html)
+        self.assertNotIn("Semantic Commit", html)
+        self.assertIn("Create Verified Commit", html)
+        self.assertIn("create a verified commit", html)
+        self.assertIn("amend HEAD with a verified commit message", html)
+        self.assertNotIn("Subject: 0/50", html)
+        self.assertNotIn("Valid Semantic Commit message!", html)
+        match = re.search(
+            r"async function checkCommitLive\(\)\s*\{(?P<body>.*?)^\s*\}",
+            html,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(match, "checkCommitLive() helper missing from INDEX_HTML")
+        fn_body = match.group("body")
+        self.assertIn("display_name", fn_body)
+        self.assertIn("warnings", fn_body)
+        self.assertIn("createElement", fn_body)
+        self.assertIn("textContent", fn_body)
+        for unsafe_sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(unsafe_sink, fn_body)
+
+    def test_live_commit_validate_isolates_explicit_identity_from_workspace_env(
+        self,
+    ) -> None:
+        base = self.serve(TOKEN)
+        studio_repo = self._studio_repo()
+        aemu_msg = "feat: Add helper\n\nExplain why.\n\nBug: 1\nTest: unit\n"
+
+        # Unrecognized project_name / rel_path without explicit repo_dir/workspace_dir
+        # must NOT leak ambient WORKSPACE_DIR (neither valid studio repo nor bad ~user).
+        for env_val in (str(studio_repo), "~nosuchuser_999"):
+            with mock.patch.dict(os.environ, {"WORKSPACE_DIR": env_val}, clear=False):
+                for label, extra in (
+                    ("project_name", {"project_name": "vendor/custom/unlisted"}),
+                    ("rel_path", {"rel_path": "vendor/custom/unlisted"}),
+                ):
+                    with self.subTest(via="direct", env=env_val, case=label):
+                        res = self.module.validate_commit_message_live(aemu_msg, **extra)
+                        self.assertTrue(res["valid"], res)
+                        self.assertEqual(res["dialect"], "aemu_semantic")
+                        self.assertEqual(res["source"], "default")
+                    with self.subTest(via="http", env=env_val, case=label):
+                        status, payload = self.request(
+                            f"{base}/api/commit/validate",
+                            TOKEN,
+                            json.dumps({"message": aemu_msg, "repo_dir": "  ", **extra}).encode("utf-8"),
+                        )
+                        self.assertEqual(status, 200, payload)
+                        self.assertTrue(payload["valid"], payload)
+                        self.assertEqual(payload["dialect"], "aemu_semantic")
+                        self.assertEqual(payload["source"], "default")
+
+                # Unrecognized project_name + explicit repo_dir / workspace_dir falls through.
+                res_dir = self.module.validate_commit_message_live(
+                    self._studio_msg(),
+                    project_name="vendor/custom/unlisted",
+                    repo_dir=studio_repo,
+                )
+                self.assertTrue(res_dir["valid"], res_dir)
+                self.assertEqual(res_dir["dialect"], "studio_bracket")
+                status_ws, payload_ws = self.request(
+                    f"{base}/api/commit/validate",
+                    TOKEN,
+                    json.dumps({
+                        "message": self._studio_msg(),
+                        "project_name": "vendor/custom/unlisted",
+                        "workspace_dir": str(studio_repo),
+                    }).encode("utf-8"),
+                )
+                self.assertEqual(status_ws, 200, payload_ws)
+                self.assertEqual(payload_ws["dialect"], "studio_bracket")
+
+        # Blank or non-string identity falls back to WORKSPACE_DIR normally.
+        with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(studio_repo)}, clear=False):
+            res_blank = self.module.validate_commit_message_live(
+                self._studio_msg(), project_name="   ", rel_path=123
+            )
+            self.assertTrue(res_blank["valid"], res_blank)
+            self.assertEqual(res_blank["dialect"], "studio_bracket")
+
+    def test_live_commit_validate_resolves_relative_non_git_repo_dir(self) -> None:
+        non_git_base = self.temp_dir / "non_git_studio" / "tools" / "base"
+        non_git_base.mkdir(parents=True)
+        prev_cwd = os.getcwd()
+        os.chdir(non_git_base)
+        try:
+            res = self.module.validate_commit_message_live(
+                self._studio_msg(), repo_dir="."
+            )
+        finally:
+            os.chdir(prev_cwd)
+        self.assertTrue(res["valid"], res)
+        self.assertEqual(res["dialect"], "studio_bracket")
+        self.assertEqual(res["source"], "path_suffix")
+
+        # Directory names ending in whitespace are preserved through JSON `repo_dir`.
+        spaced_repo = make_remote_git_dir(
+            self.temp_dir / "sidecar_spaced ",
+            "https://android.googlesource.com/platform/tools/base",
+        )
+        base = self.serve(TOKEN)
+        status, payload = self.request(
+            f"{base}/api/commit/validate",
+            TOKEN,
+            json.dumps({
+                "message": self._studio_msg(),
+                "repo_dir": str(spaced_repo),
+            }).encode("utf-8"),
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["valid"], payload)
+        self.assertEqual(payload["dialect"], "studio_bracket")
+        self.assertEqual(payload["source"], "remote_config")
 
 
 class HarnessSidecarInstallTest(unittest.TestCase):

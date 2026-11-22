@@ -21,18 +21,28 @@ from pathlib import Path
 import tempfile
 from typing import Any
 import unittest
+from unittest import mock
 
 from lib.commit_dialect_inputs import (
+    _has_dialect_identity,
+    _is_current_dir_path,
     expand_repo_path,
+    first_repo_path,
     format_dialect_names,
+    format_forbidden_colon_trailers,
+    format_forbidden_eq_trailers,
     normalize_optional_dialect,
     optional_nonblank_str,
     optional_repo_path,
+    pick_workspace_repo_path,
+    require_optional_str,
     resolve_dialect_input,
+    select_target_repo_path,
 )
 from lib.commit_dialects import (
     CommitDialect,
     DIALECT_SPECS,
+    UNIVERSAL_FORBIDDEN_EQ_TRAILERS,
 )
 from testlib.commit_fixtures import make_remote_git_dir, pushd
 
@@ -80,6 +90,41 @@ class CommitDialectInputsTest(unittest.TestCase):
         for ignored in (None, "", "   ", Path("   "), 123, ["x"], _BytesPathLike()):
             with self.subTest(val=ignored):
                 self.assertIsNone(optional_repo_path(ignored))
+
+    def test_is_current_dir_path(self) -> None:
+        for cur in (".", "./", ".\\", ".//", "./.", ".\\.", "././", Path(".")):
+            with self.subTest(cur=cur):
+                self.assertTrue(_is_current_dir_path(cur))
+        for other in (
+            "",
+            "   ",
+            " . ",
+            ". ",
+            " .",
+            "..",
+            "/",
+            "//",
+            "/.",
+            "/./",
+            "/./.",
+            "//.",
+            " /. ",
+            "\\.",
+            "\\.\\",
+            "\\\\.",
+            "C:\\.",
+            "C:/.",
+            "C:.",
+            Path("/."),
+            Path(". "),
+            "./sub",
+            "../other",
+            "sub/..",
+            "/tmp",
+            _BytesPathLike(),
+        ):
+            with self.subTest(other=other):
+                self.assertFalse(_is_current_dir_path(other))
 
     def test_expand_repo_path_valid_and_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -188,6 +233,109 @@ class CommitDialectInputsTest(unittest.TestCase):
         for member in CommitDialect:
             self.assertIn(member.value, plain)
             self.assertIn(f"`{member.value}`", ticked)
+
+        trailers_ticked = format_forbidden_eq_trailers()
+        trailers_plain = format_forbidden_eq_trailers(backticks=False)
+        for name in UNIVERSAL_FORBIDDEN_EQ_TRAILERS:
+            self.assertIn(f"`{name}=`", trailers_ticked)
+            self.assertIn(f"{name}=", trailers_plain)
+        self.assertEqual(format_forbidden_eq_trailers(()), "")
+        self.assertEqual(
+            format_forbidden_eq_trailers(["tag", "TAG", "  ", "conv"]),
+            "`CONV=`, `TAG=`",
+        )
+        self.assertEqual(format_forbidden_colon_trailers(()), "")
+        self.assertEqual(
+            format_forbidden_colon_trailers(["flag", "FLAG", "  ", "change-id"]),
+            "`Change-Id:`, `Flag:`",
+        )
+        self.assertEqual(
+            format_forbidden_colon_trailers(["flag"], backticks=False),
+            "Flag:",
+        )
+
+    def test_first_repo_path_and_has_dialect_identity(self) -> None:
+        spaced = Path("/tmp/spaced ")
+        self.assertIsNone(first_repo_path())
+        self.assertIsNone(first_repo_path(None, "", "  ", Path(" "), 123, _BytesPathLike()))
+        self.assertEqual(first_repo_path(None, "   ", " /tmp/a ", "/tmp/b"), " /tmp/a ")
+        self.assertEqual(first_repo_path(123, spaced, "/tmp/b"), spaced)
+        self.assertEqual(os.fspath(first_repo_path(spaced) or ""), "/tmp/spaced ")
+
+        self.assertTrue(_has_dialect_identity("platform/tools/base", None))
+        self.assertTrue(_has_dialect_identity(None, "tools/base"))
+        self.assertTrue(_has_dialect_identity("  vendor/x  ", "  "))
+        self.assertFalse(_has_dialect_identity(None, None))
+        self.assertFalse(_has_dialect_identity("   ", "\t\n"))
+        self.assertFalse(_has_dialect_identity(123, ["tools/base"]))
+        self.assertFalse(_has_dialect_identity(Path("tools/base"), None))
+
+    def test_require_optional_str_and_pick_workspace_repo_path(self) -> None:
+        self.assertIsNone(require_optional_str(None, "message"))
+        self.assertEqual(require_optional_str("", "message"), "")
+        self.assertEqual(require_optional_str("ok", "message"), "ok")
+        for bad in (123, False, True, ["a"], {"k": "v"}):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    f"Expected str for 'message'; got {type(bad).__name__}\\.",
+                ):
+                    require_optional_str(bad, "message")
+
+        with mock.patch.dict(os.environ, {"WORKSPACE_DIR": "/env/repo"}, clear=False):
+            self.assertEqual(pick_workspace_repo_path(None, "   "), "/env/repo")
+            self.assertEqual(
+                pick_workspace_repo_path("/explicit", "   "), "/explicit"
+            )
+            self.assertIsNone(
+                pick_workspace_repo_path(
+                    None, "   ", project_name="vendor/custom"
+                )
+            )
+            self.assertIsNone(
+                pick_workspace_repo_path(None, rel_path="tools/custom")
+            )
+            self.assertEqual(
+                pick_workspace_repo_path(
+                    "/explicit ", project_name="vendor/custom"
+                ),
+                "/explicit ",
+            )
+            self.assertEqual(
+                pick_workspace_repo_path(
+                    None, project_name="   ", rel_path=123
+                ),
+                "/env/repo",
+            )
+            self.assertIsNone(
+                pick_workspace_repo_path(env_var="UNSET_CUSTOM_ENV_VAR_999")
+            )
+
+    def test_select_target_repo_path_isolation_matrix(self) -> None:
+        self.assertEqual(select_target_repo_path("/m", "/c"), "/m")
+        self.assertEqual(select_target_repo_path("/m", ".", isolate_cwd=True), "/m")
+        self.assertEqual(select_target_repo_path(None, "/c"), "/c")
+        self.assertEqual(select_target_repo_path(None, "/c", isolate_cwd=True), "/c")
+        self.assertEqual(select_target_repo_path(None, None), ".")
+        self.assertEqual(select_target_repo_path("   ", "   "), ".")
+        self.assertIsNone(select_target_repo_path(None, None, isolate_cwd=True))
+        for cur in (".", "./", ".\\", ".//", "./.", Path(".")):
+            with self.subTest(cur=cur):
+                self.assertEqual(select_target_repo_path(None, cur, isolate_cwd=False), cur)
+                self.assertIsNone(select_target_repo_path(None, cur, isolate_cwd=True))
+        for rooted in ("/.", "/./", ". "):
+            with self.subTest(rooted=rooted):
+                self.assertEqual(
+                    select_target_repo_path(None, rooted, isolate_cwd=True), rooted
+                )
+        spaced = Path("/tmp/studio_spaced ")
+        selected = select_target_repo_path(None, spaced, isolate_cwd=True)
+        self.assertEqual(selected, spaced)
+        self.assertEqual(os.fspath(selected or ""), "/tmp/studio_spaced ")
+        self.assertEqual(
+            select_target_repo_path(None, "/tmp/studio_spaced ", isolate_cwd=True),
+            "/tmp/studio_spaced ",
+        )
 
     def test_resolve_dialect_input_expands_and_resolves_relative_paths(self) -> None:
         # Unexpandable ~user and embedded NUL paths always raise ValueError.
