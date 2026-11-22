@@ -1173,6 +1173,12 @@ class UnifiedDiffParserTest(unittest.TestCase):
             ("--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n a\n"
              "\\ No newline at end of file\n\\ No newline at end of file\n",
              "MALFORMED_DIFF_HUNK"),
+            ("diff --git a/sample.py b/sample.py\n--- a/sample.py\n"
+             "+++ b/sample.py\n@@ -1,2 +1,2 @@\n-old\n\\\n+new\n tail\n",
+             "MALFORMED_DIFF_HUNK"),
+            ("diff --git a/sample.py b/sample.py\n--- a/sample.py\n"
+             "+++ b/sample.py\n@@ -1,2 +1,2 @@\n-old\n\\bogus\n+new\n tail\n",
+             "MALFORMED_DIFF_HUNK"),
             ("random garbage text\n", "MALFORMED_DIFF_HEADER"),
             # Cross-check diff --git paths/modes against ---/+++ and Binary (#5).
             ("diff --git a/ring1.py b/ring1.py\n--- a/docs.md\n"
@@ -1265,6 +1271,26 @@ class UnifiedDiffParserTest(unittest.TestCase):
         with self.assertRaises(FormalGateError) as ctx:
             parse_unified_diff(dup)
         self.assertEqual(ctx.exception.error_code, "DUPLICATE_DIFF_FILE")
+
+        for valid_marker in ("\\ No newline at end of file", "\\ "):
+            valid = ("diff --git a/sample.py b/sample.py\n"
+                     "--- a/sample.py\n+++ b/sample.py\n"
+                     f"@@ -1 +1 @@\n-old\n{valid_marker}\n+new\n")
+            for strict_flag in (True, False):
+                with self.subTest(valid_marker=valid_marker,
+                                  strict=strict_flag):
+                    spans = parse_unified_diff_list(valid, strict=strict_flag)
+                    self.assertTrue(spans[0].hunks[0].old_no_newline_at_eof)
+        for bad_marker in ("\\", "\\bogus"):
+            malformed = ("diff --git a/sample.py b/sample.py\n"
+                         "--- a/sample.py\n+++ b/sample.py\n"
+                         f"@@ -1,2 +1,2 @@\n-old\n{bad_marker}\n+new\n tail\n")
+            for strict_flag in (True, False):
+                with self.subTest(bad_marker=bad_marker, strict=strict_flag):
+                    with self.assertRaises(FormalGateError) as ctx:
+                        parse_unified_diff_list(malformed, strict=strict_flag)
+                    self.assertEqual(ctx.exception.error_code,
+                                     "MALFORMED_DIFF_HUNK")
 
     def test_git_binary_patch_followed_by_bare_diff_and_ambiguity(self) -> None:
         # Concatenated bare diff after GIT binary patch must NOT be dropped (#6).

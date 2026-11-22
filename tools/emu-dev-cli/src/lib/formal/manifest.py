@@ -21,14 +21,19 @@ from itertools import chain
 from typing import Final
 
 from lib.commit_file_provider import glob_match_posix
-from lib.formal.spec_hygiene import (
+from lib.formal.manifest_monotonic import (
     FORMAL_SPEC_EXTENSIONS,
     FORMAL_SPEC_FILENAMES,
-    FormalSpecHygieneResult,
     VERIFICATION_MANIFEST_PATH,
-    check_formal_spec_hygiene,
     merge_monotonic_manifests,
     normalize_manifest_path,
+)
+from lib.formal.spec_diff_scanner import stanza_mentions_formal_path
+from lib.formal.spec_hygiene import (
+    FormalHygieneProvider,
+    FormalHygieneViolation,
+    FormalSpecHygieneResult,
+    check_formal_spec_hygiene,
 )
 
 __PURE_ZERO_IO__: Final[bool] = True
@@ -267,6 +272,8 @@ __all__ = [
     "BASE_GATE_CLOSURE_ENTRYPOINTS",
     "FORMAL_SPEC_EXTENSIONS",
     "FORMAL_SPEC_FILENAMES",
+    "FormalHygieneProvider",
+    "FormalHygieneViolation",
     "FormalSpecHygieneResult",
     "GATE_BOUNDARY_STOP_NODES",
     "LANE_DEFERRED_GUARD_SURFACES",
@@ -282,4 +289,5 @@ __all__ = [
     "is_verifier_self_modification_path",
     "merge_monotonic_manifests",
     "normalize_manifest_path",
+    "stanza_mentions_formal_path",
 ]

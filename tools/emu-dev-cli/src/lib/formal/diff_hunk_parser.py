@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 import re
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal
 
 from lib.formal.anchor_primitives import DiffFileKind
 from lib.formal.diff_header_validator import (
@@ -330,19 +330,50 @@ def apply_no_newline_marker(
         )
 
 
+def classify_hunk_line(
+    line: str,
+    *,
+    old_rem: int = 0,
+    new_rem: int = 0,
+    allow_empty_context: bool = False,
+) -> Literal["\\ ", "-", "+", " ", ""]:
+    """Returns closed hunk tag (`'\\\\ '`, `'-'`, `'+'`, `' '`, or `''`)."""
+    # Localized git emits `\\ <translated no-newline text>` after a body line.
+    if line.startswith("\\ "):
+        return "\\ "
+    if not line:
+        if allow_empty_context and old_rem > 0 and new_rem > 0:
+            return " "
+        return ""
+    first = line[0]
+    if first == "-":
+        return "-"
+    if first == "+":
+        return "+"
+    if first == " ":
+        return " "
+    return ""
+
+
 def consume_hunk_body_line(
     hb: HunkBuilder,
     line: str,
     *,
     file_label: str,
     line_no: int,
+    strict: bool = True,
 ) -> None:
     """Consumes one body line inside an active unified diff hunk."""
-    # Localized git emits `\\ <translated no-newline text>` after a body line.
-    if line.startswith("\\ "):
+    tag = classify_hunk_line(
+        line,
+        old_rem=hb.old_rem,
+        new_rem=hb.new_rem,
+        allow_empty_context=not strict,
+    )
+    if tag == "\\ ":
         apply_no_newline_marker(hb, file_label=file_label, line_no=line_no)
         return
-    if not line:
+    if not line and not tag:
         raise make_diff_error(
             "TRUNCATED_DIFF_HUNK",
             f"Empty unprefixed line inside {file_label!r} hunk "
@@ -350,7 +381,6 @@ def consume_hunk_body_line(
             f"new_rem={hb.new_rem}).",
             "Blank context lines must retain a leading space (' ').",
         )
-    tag = line[0]
     if tag == "-":
         if hb.old_rem <= 0:
             raise make_diff_error(
@@ -393,7 +423,7 @@ def consume_hunk_body_line(
     else:
         raise make_diff_error(
             "MALFORMED_DIFF_HUNK",
-            f"Invalid body line prefix {tag!r} in {file_label!r} hunk "
+            f"Invalid body line prefix {line[0]!r} in {file_label!r} hunk "
             f"#{hb.hunk_index} at line {line_no}.",
             "Hunk body lines must start with '-', '+', ' ', or '\\ '.",
         )
@@ -410,6 +440,7 @@ __all__ = [
     "RawHunkLinesMap",
     "apply_extended_header",
     "apply_no_newline_marker",
+    "classify_hunk_line",
     "consume_hunk_body_line",
     "make_diff_error",
 ]

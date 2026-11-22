@@ -210,10 +210,13 @@ def _parse_unified_diff_internal(
     for line_no, line in enumerate(lines, start=1):
         if cur is not None and cur.last_hunk is not None:
             if cur.last_hunk.active:
-                consume_hunk_body_line(cur.last_hunk,
-                                       line,
-                                       file_label=cur.label(),
-                                       line_no=line_no)
+                consume_hunk_body_line(
+                    cur.last_hunk,
+                    line,
+                    file_label=cur.label(),
+                    line_no=line_no,
+                    strict=strict,
+                )
                 continue
             if line.startswith("\\ "):
                 apply_no_newline_marker(cur.last_hunk,
