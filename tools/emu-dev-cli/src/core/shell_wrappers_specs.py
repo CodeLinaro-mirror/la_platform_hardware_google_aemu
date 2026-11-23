@@ -20,7 +20,7 @@ the paired `*_flags` frozensets inside `__post_init__` so they cannot drift.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 import re
@@ -41,9 +41,14 @@ PREFIX_KEYWORD_NAMES: Final[frozenset[str]] = CMD_PREFIX_KEYWORDS
 PY_VERSION_FLAG_RE: Final[re.Pattern[str]] = re.compile(
     r"\A-[23](?:\.\d+)?(?:-(?:32|64|arm64))?\Z")
 
-# Matches `py`, `python`, `python2`, `python3`, `python3.11` (case-insensitive).
+# Matches `py*`/`pyw*` (`py`, `pyw`, `py3.11`), `pypy*`/`pypyw*`, and
+# `python*`/`pythonw*` (including Windows GUI-subsystem launchers, free-threaded
+# `t`, debug `d`/`-dbg`, and combinations such as `python3.13t-dbg` /
+# `pythonw3.13t` / `pypyw3-dbg`, case-insensitive). Avoids matching
+# non-interpreters such as `pytest`, `pylint`, `pyright`, or `pydoc`.
 PYTHON_BIN_RE: Final[re.Pattern[str]] = re.compile(
-    r"\A(?:py|python(?:\d+(?:\.\d+)*)?)\Z",
+    r"\A(?:pyw?(?:\d+(?:\.\d+)*)?|pypyw?(?:\d+(?:\.\d+)*)?t?(?:d|-dbg)?|"
+    r"pythonw?(?:\d+(?:\.\d+)*)?t?(?:d|-dbg)?)\Z",
     re.IGNORECASE,
 )
 
@@ -62,7 +67,7 @@ WIN_PATH_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
     r"\A(?:[A-Za-z]:\\|\\\\)")
 
 
-def short_chars_from_flags(flags: frozenset[str]) -> frozenset[str]:
+def short_chars_from_flags(flags: Collection[str]) -> frozenset[str]:
     """Extracts single-letter short option chars from `{"-x", "--long"}`."""
     return frozenset(
         f[1] for f in flags if len(f) == 2 and f[0] == "-" and f[1] != "-")
@@ -293,8 +298,10 @@ class PythonScriptLauncherSpec:
             "repo.py": "repo",
             "emu-dev-cli": "emu-dev-cli",
             "emu-dev-cli.py": "emu-dev-cli",
+            "emu-dev-cli.par": "emu-dev-cli",
             "emu_dev_cli": "emu-dev-cli",
             "emu_dev_cli.py": "emu-dev-cli",
+            "emu_dev_cli.par": "emu-dev-cli",
             "__main__.py": "emu-dev-cli",
         }))
 

@@ -62,6 +62,7 @@ PROTECTED_GUARD_TEST_GLOBS: Final[tuple[str, ...]] = (
     "tests/formal/**",
     "tests/commit_dialects_test.py",
     "tests/gerrit_mutation_guardrails_test.py",
+    "tests/harness_developer_contract_test.py",
     "tests/plugin_bundle_test.py",
     "tests/plugin_bundle_loader_contract_test.py",
     "tests/pstack_bundle_sync_test.py",

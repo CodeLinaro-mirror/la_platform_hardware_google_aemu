@@ -25,10 +25,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from commands.harness.command_rewrite import (
-    can_rewrite_gerrit_comments_publish,
-    rewrite_command_if_needed,
-)
+from commands.harness.command_rewrite import rewrite_command_if_needed
 from commands.harness.constants import HookDecision, HookEvent
 from commands.harness.curl_authority import (
     RestTargetCategory,
@@ -65,28 +62,31 @@ from commands.harness.curl_route_matcher import (
     validate_gerrit_readonly_path,
     verify_review_notify_owner_payload,
 )
-from commands.harness.gerrit_cli_guards import (
+from commands.harness.external_cli_guards import (
     evaluate_chat_cli_command,
     evaluate_critique_command,
-    evaluate_gerrit_subcommand,
     evaluate_gerrilla_command,
 )
+from commands.harness import git_global_scan
+from commands.harness.gerrit_cli_guards import evaluate_gerrit_subcommand
 from commands.harness.gerrit_mutation_guardrails import (
     evaluate_gerrit_mutation_command,)
+from commands.harness.git_global_scan import scan_git_global_tokens
 from commands.harness.guardrails import (
     dispatch_hook_event,
     evaluate_gerrit_command,
     evaluate_git_commit_command,
 )
 from commands.harness.ledger import SessionLedgerStore
+from commands.harness.publish_rewrite_offset import (
+    find_gerrit_publish_insert_offset,
+)
 from commands.harness.upload_guardrails import (
     evaluate_upload_command,
     first_regex_group,
     resolve_command_cwd,
     resolve_command_repo_dir,
 )
-from commands.harness import git_global_scan
-from commands.harness.git_global_scan import scan_git_global_tokens
 from commands.harness.upload_command_paths import (
     extract_emu_repo_arg,
     try_resolve_relative_path,
@@ -1003,6 +1003,30 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
         self.assertIsNotNone(v_deep)
         self.assertFalse(v_deep[0])  # type: ignore[index]
 
+    def test_dynamic_double_dash_flags_allowed_on_non_cli_commands(self) -> None:
+        for pol in (_HUMAN, _AUTO_ENFORCE, _AMBIGUOUS):
+            for ok_cmd in (
+                'echo --"$X"',
+                "git log --{oneline,stat}",
+                "ls --a*",
+                'git diff --"$OPT" HEAD',
+            ):
+                with self.subTest(pol=pol.actor_kind.value, ok_cmd=ok_cmd):
+                    v = evaluate_gerrit_mutation_command(ok_cmd, actor_policy=pol)
+                    self.assertTrue(v is None or v[0], msg=str(v))
+                    u = evaluate_upload_command(ok_cmd, actor_policy=pol)
+                    self.assertTrue(u is None or u[0], msg=str(u))
+            for bad_cmd in (
+                'emu-dev-cli --"$X" gerrit list',
+                'gerrit --"$X" list',
+                "emu-dev-cli --{actor-policy,json}=autonomous gerrit list",
+                "gerrit --a* list",
+            ):
+                with self.subTest(pol=pol.actor_kind.value, bad_cmd=bad_cmd):
+                    v = evaluate_gerrit_mutation_command(bad_cmd, actor_policy=pol)
+                    self.assertIsNotNone(v)
+                    self.assertFalse(v[0], msg=str(v))  # type: ignore[index]
+
     def test_gerrit_critique_gerrilla_and_chat_cli_matrix(self) -> None:
         # Allowed read-only invocations even under HUMAN.
         for ok_cmd in (
@@ -1205,18 +1229,20 @@ class CommandRewriteAndPreToolOrderTest(unittest.TestCase):
                                               actor_policy=_AUTO_ENFORCE))
         seg = list(
             iter_normalized_shell_segments("gerrit comments publish 1"))[0]
-        self.assertFalse(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _HUMAN_LOCKED))
-        self.assertFalse(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _AMBIGUOUS))
-        self.assertTrue(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _HUMAN))
-        self.assertTrue(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _AUTO_ENFORCE))
+        self.assertIsNotNone(
+            find_gerrit_publish_insert_offset("gerrit comments publish 1", seg))
+        self.assertIsNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_HUMAN_LOCKED))
+        self.assertIsNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_AMBIGUOUS))
+        self.assertIsNotNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_HUMAN))
+        self.assertIsNotNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_AUTO_ENFORCE))
 
     def test_pre_tool_denies_before_rewrite(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1757,7 +1783,7 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 "gerrit -v --help",
                 "gerrit reply --help",
                 "gerrit comments publish --help",
-                "gerrit stack watch -- --ping",
+                "gerrit stack watch --no-rebase -- --ping",
                 "critique --help",
                 "critique readonly view --cl=123",
                 "gerrilla --help",
@@ -1816,12 +1842,12 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             rewrite_command_if_needed("gerrit status 123",
                                       actor_policy=_AUTO_ENFORCE))
-        # Span mismatch guard inside `_find_gerrit_publish_insert_offset`.
+        # Span mismatch guard inside `find_gerrit_publish_insert_offset`.
         gseg = list(
             iter_normalized_shell_segments("gerrit comments publish 12345"))[0]
-        self.assertFalse(
-            can_rewrite_gerrit_comments_publish("gerrit comments xxxxxxx 12345",
-                                                gseg, _AUTO_ENFORCE))
+        self.assertIsNone(
+            find_gerrit_publish_insert_offset("gerrit comments xxxxxxx 12345",
+                                              gseg))
         # Bazel startup flags + `--test_output=errors` injection.
         rw = rewrite_command_if_needed(
             "bazel --output_base=/tmp/b test //a:t",
@@ -2377,14 +2403,26 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertTrue(rel_c[0], msg=str(rel_c))
 
     def test_bot_review_43989840_fixes(self) -> None:
-        from commands.harness import command_rewrite, gerrit_cli_guards
+        from commands.harness import (
+            gerrit_cli_tables,
+            gerrit_mutation_guardrails,
+            publish_rewrite_offset,
+        )
         from commands.harness.upload_segment_checks import (
             check_common_segment_security,)
         from core import git_argv
 
-        # #1 & #3: Shared constants and helpers.
-        self.assertIs(command_rewrite.GERRIT_CLI_EXES,
-                      gerrit_cli_guards.GERRIT_CLI_EXES)
+        # #1 & #3: Shared canonical tables and helpers.
+        self.assertIs(
+            publish_rewrite_offset.GERRIT_CLI_EXES,
+            gerrit_cli_tables.GERRIT_CLI_EXES,
+        )
+        self.assertIs(
+            gerrit_mutation_guardrails.GERRIT_CLI_EXES,
+            gerrit_cli_tables.GERRIT_CLI_EXES,
+        )
+        self.assertIn("gerrit", gerrit_cli_tables.GERRIT_CLI_EXES)
+        self.assertIn("gemini-agents-gerrit", gerrit_cli_tables.GERRIT_CLI_EXES)
         self.assertIs(has_control_chars, git_argv.has_control_chars)
 
         # #2: Leading gerrit global flags stripped before comments publish rewrite.
@@ -2537,8 +2575,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             "gerrit commit-message set --change=123 --message=hi",
             "gerrit findings post --change=123 --message=hi",
             "gerrit findings upload --change=123 --payload=/tmp/f.json",
-            "gerrit topic my-topic --change=123",
-            "gerrit hashtags --change=123 --add=tag",
             "gerrit upload-rationale --change=123 --payload=/tmp/r.json",
             "critique mail --cl=123",
             "critique submit --cl=123",
@@ -2549,14 +2585,17 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertIsNotNone(v, msg=blocked)
             self.assertFalse(v[0], msg=blocked)  # type: ignore[index]
 
-        # Interactive Gerrit review/reviewer/attention/comment-update CLI calls
-        # are allowed under verified HUMAN, denied under locked HUMAN / AMBIGUOUS.
+        # Interactive Gerrit review/reviewer/attention/topic/hashtag/comment
+        # CLI calls are allowed under verified HUMAN, denied under locked
+        # HUMAN / AMBIGUOUS.
         for interactive_cmd in (
             "gerrit reviewers add --change=123 alice@google.com",
             "gerrit reviewers remove --change=123 alice@google.com",
             "gerrit reviewers --change=123 --ready",
             "gerrit attention add --change=123 --user=alice@google.com",
             "gerrit attention remove --change=123 --user=alice@google.com",
+            "gerrit topic my-topic --change=123",
+            "gerrit hashtags --change=123 --add=tag",
             "gerrit comments update --change=123 --comment-id=c1 --message=x",
         ):
             v_ok = evaluate_gerrit_mutation_command(
