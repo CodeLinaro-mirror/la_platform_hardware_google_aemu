@@ -96,7 +96,7 @@ def resolve_emutf_cli_binary(
             points at a build of their own never runs another one unnoticed.
     """
     env = os.environ if environ is None else environ
-    override = (env.get(ENV_EMUTF_CLI_BIN) or "").strip()
+    override = env.get(ENV_EMUTF_CLI_BIN, "").strip()
     if override:
         problem = _why_not_runnable(override)
         if problem:
