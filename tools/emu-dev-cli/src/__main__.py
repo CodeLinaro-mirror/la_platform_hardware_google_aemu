@@ -73,6 +73,7 @@ from commands import (
     emutf,
     fetch_build,
     flakiness,
+    formal,
     gerrit,
     harness,
     init_cmd,
@@ -187,6 +188,7 @@ def main():
     emutf.register_parser(subparsers)
     fetch_build.register_parser(subparsers, default_host)
     flakiness.register_parser(subparsers)
+    formal.register_parser(subparsers)
     gerrit.register_parser(subparsers)
     harness.register_parser(subparsers)
     init_cmd.register_parser(subparsers)

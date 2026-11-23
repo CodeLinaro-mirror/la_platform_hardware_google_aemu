@@ -79,6 +79,14 @@ DEFAULT_TOOL_NAMES = {
     "tidy_check",
     "monitor_snapshot",
     "monitor_record",
+    "formal_doctor",
+    "formal_check_tla",
+    "formal_verify_lean",
+    "formal_verify_smt",
+    "formal_verify_anchors",
+    "formal_check_state_scan",
+    "formal_mark_boundary",
+    "formal_verify_red_green",
 }
 STATE_CHANGING_TOOL_NAMES = {
     "gerrit_stack_sync",
@@ -86,6 +94,12 @@ STATE_CHANGING_TOOL_NAMES = {
     "gerrit_ping_for_review",
     "gerrit_reply",
     "perf_compare",
+    "formal_doctor",
+    "formal_check_tla",
+    "formal_verify_lean",
+    "formal_verify_smt",
+    "formal_mark_boundary",
+    "formal_verify_red_green",
 }
 
 
@@ -531,6 +545,15 @@ class McpToolListingTest(unittest.TestCase):
         self.assertNotIn("rebase", watch)
         self.assertTrue(self.tools["gerrit_stack_watch"]["annotations"]["destructiveHint"])
         self.assertIs(self._props("gerrit_ping_for_review")["no_wait"]["default"], True)
+        self.assertIs(self._props("formal_doctor")["download"]["default"], False)
+        self.assertIs(self._props("formal_check_tla")["write_receipt"]["default"], False)
+        self.assertIs(self._props("formal_verify_lean")["write_receipt"]["default"], False)
+        self.assertIs(self._props("formal_verify_smt")["write_receipt"]["default"], False)
+        boundary = self.tools["formal_mark_boundary"]["inputSchema"]
+        self.assertEqual(set(boundary["required"]), {"target_file", "reason"})
+        rg_props = self._props("formal_verify_red_green")
+        self.assertEqual(rg_props["red_cmd"]["type"], "array")
+        self.assertEqual(rg_props["mode"]["enum"], ["red", "green", "pair"])
 
     def test_read_only_catalog_drops_state_changing_tools(self) -> None:
         catalog = build_tool_catalog(read_only=True)

@@ -16,7 +16,7 @@ description:
 ---
 ## ⚡ Fast Codebase & CLI Discovery Protocol
 1. **Operational `emu-dev-cli` & `mise` CLI Questions (1-Turn Fast Path):**
-   - All `emu-dev-cli` subcommands (`fetch-build`, `source-directory`, `create`, `launch`, `mesh`, `cts`, `init`, `update`, `docs`, `crash`, `flakiness`, `tidy`, `build-times`, `workflow`) and `mise` tasks (`presubmit`, `submit`, `gum`, `fastbuild`, `fasttest`, `tidy`, `bcc`) are documented in **Sections 1–13 below**. Answer CLI usage questions **directly from this `SKILL.md` in 1 turn** (do not read `tools/emu-dev-cli/src/` unless modifying `emu-dev-cli` code).
+   - All `emu-dev-cli` subcommands (`fetch-build`, `source-directory`, `create`, `launch`, `mesh`, `cts`, `init`, `update`, `docs`, `crash`, `flakiness`, `formal`, `tidy`, `build-times`, `workflow`) and `mise` tasks (`presubmit`, `submit`, `gum`, `fastbuild`, `fasttest`, `tidy`, `bcc`) are documented in **Sections 1–13 below**. Answer CLI usage questions **directly from this `SKILL.md` in 1 turn** (do not read `tools/emu-dev-cli/src/` unless modifying `emu-dev-cli` code).
 2. **Locating `@goldfish` Source Files, Symbols & Bazel Targets:**
    - Consult the **Package Directory Map below** OR run `emu-dev-cli docs search "<keywords>"` (searches all 106+ `ARCHITECTURE.md`/`DESIGN.md`/playbooks + `BUILD.bazel` targets + source/header filenames and prints `Targets:` and `Files:` directly).
 3. **Batch `view_file` Calls in a Single Parallel Turn:**
@@ -166,175 +166,102 @@ End-to-end `qemu-next` crash discovery (`list-crashes`), `go/crash` bug linking 
   emu-dev-cli crash analyze 05d8356e2f800000 --file-bug --autofix
   ```
 ### 10. Automated Flakiness Suite (`flakiness`)
-The `flakiness` command suite is a closed-loop system for AI agents and developers to monitor,
-investigate, reproduce, triage, and fix flaky emulator tests across all CI pipelines and target
-platforms.
+Monitors, reproduces, triages, and fixes flaky emulator tests across CI pipelines and platforms.
 
 #### Target Platform Matrix (`--target`)
 | Target Name | Description | Local Bazel Flags |
 | :--- | :--- | :--- |
-| `emulator_linux_x64` (default) | Standard Linux x86_64 host build | `bazel test <test>` |
-| `emulator_linux_x64_asan` | AddressSanitizer memory safety build | `bazel test <test> --config=asan` |
-| `emulator_linux_x64_tsan` | ThreadSanitizer data-race build | `bazel test <test> --config=tsan` |
-| `emulator_windows_x64` | Windows x86_64 host build | `bazel test <test> --config=rbe-win-x64` (on Linux via RBE) or `--config=windows` (on Windows) |
+| `emulator_linux_x64` (default) | Linux x86_64 host build | `bazel test <test>` |
+| `emulator_linux_x64_asan` | AddressSanitizer build | `bazel test <test> --config=asan` |
+| `emulator_linux_x64_tsan` | ThreadSanitizer build | `bazel test <test> --config=tsan` |
+| `emulator_windows_x64` | Windows x86_64 host build | `bazel test <test> --config=rbe-win-x64` (Linux RBE) or `--config=windows` (Win) |
 | `emulator_mac_aarch64` | Apple Silicon ARM64 host build | `bazel test <test> --config=macos_arm64` |
-| `all` | Aggregates runs across all 5 platforms | _(Queries all CI targets)_ |
+| `all` | Aggregates all 5 platforms | _(All CI targets)_ |
 
 #### Test Identifiers (`--config` / `--test-id` / `--suite`)
-
-| Test Identifier | Shorthand Alias | Bazel Targets / Scope | Total Tests |
+| Test Identifier | Alias | Bazel Targets / Scope | Tests |
 | :--- | :--- | :--- | :--- |
 | `android_emulator/ets` | `ets` | `@goldfish_test//testlib/...`, `@goldfish_test//ets:{presubmit,postsubmit}`, `@goldfish_test//xts:postsubmit` | 21 |
 | `android_emulator/release` | `release` | `@goldfish//emulator:release_build_test`, `@goldfish_build//:sanity_checks`, `@goldfish//emulator/launcher:boot_tests`, `@qemu//google/toolchain:generated_diff` | 4 |
 | `android_emulator/unit_tests` | `unit_tests` | `@goldfish//...`, `@aemu//...`, `@gfxstream//...` host unit tests | 7,114 |
-| `all` (default) | `all` | Queries across all 3 test identifiers (auto-inferred from `--test` for `history` and `sponge`) | All |
+| `all` (default) | `all` | All 3 identifiers (auto-inferred from `--test` for `history`/`sponge`) | All |
 
 #### Query Modes (`--mode`)
-- `all` (default for `history` and `sponge`): Examines both pre-submit Gerrit tryjobs and post-submit merged CI runs.
-- `presubmit`: Restricts queries to pre-submit tryjob builds (`P...`).
-- `postsubmit` (default for `list` and `triage`): Restricts queries to merged post-submit CI builds.
+- `all` (default for `history`/`sponge`): Both presubmit tryjobs (`P...`) and postsubmit CI runs.
+- `presubmit` / `postsubmit` (default for `list`/`triage`): Restricts to presubmit or merged postsubmit builds.
 
-#### Authentication Protocol & macOS Workstation Handling (`--token`)
-Android Test Hub and Android Build internal endpoints require an OAuth2 token with
-`https://www.googleapis.com/auth/androidbuild.internal`. On **macOS workstations** (`sys.platform == 'darwin'`), standard `oauth2l fetch` returns `HTTP 403 Forbidden` (`ACCESS_TOKEN_SCOPE_INSUFFICIENT`):
-1. Check `ANDROID_BUILD_TOKEN` or `--token <token>`.
-2. `OAuthTokenManager` auto-fetches via SSH to `$GLINUX_HOST` or `$USER.c.googlers.com` when available.
-3. On `HTTP 403`, ask the user to run `oauth2l fetch --sso $USER@google.com androidbuild.internal` and set `export ANDROID_BUILD_TOKEN="<token>"` or pass `--token "<token>"`.
+#### Authentication (`--token`)
+Requires OAuth2 scope `https://www.googleapis.com/auth/androidbuild.internal` (`ANDROID_BUILD_TOKEN` or `--token`). On macOS (`darwin`), `OAuthTokenManager` auto-fetches via SSH to `$GLINUX_HOST` / `$USER.c.googlers.com`; on `HTTP 403`, run `oauth2l fetch --sso $USER@google.com androidbuild.internal` and export `ANDROID_BUILD_TOKEN`.
 
 #### 10.1 List Flaky Tests (`flakiness list`)
-Scans Android Test Hub (ATH) / AnTS invocations over a time window and aggregates test failure rates (`--json` for JSON):
+Scans ATH / AnTS invocations and aggregates failure rates (`--json` for JSON):
 ```bash
 emu-dev-cli flakiness list --target emulator_linux_x64_tsan --mode all --min-flake-rate 10.0 --days 7
 emu-dev-cli flakiness list --target all --mode all --min-flake-rate 5.0
 emu-dev-cli --json flakiness list --target emulator_linux_x64_tsan
 ```
 #### 10.2 Inspect Individual Test History (`flakiness history`)
-Retrieves chronological execution records (status, timestamps, build/invocation IDs, platforms, Fusion2 links):
 ```bash
 emu-dev-cli flakiness history --test @@goldfish+//emulator/plugin/hal/plug:hal_plug_adapter_unittests --target emulator_linux_x64_tsan --days 7 --limit 25
 emu-dev-cli flakiness history --test @@goldfish+//emulator/libs/async:loop_handoff_test --target all --days 3
 ```
 #### 10.3 Inspect Sponge & ResultStore Logs (`flakiness sponge`)
-Queries ResultStore via Stubby RPC to inspect build/test actions, exit codes, errors, durations, and file URIs (`test.log`, `test.xml`) for any Sponge / Fusion2 invocation UUID or URL:
+Queries ResultStore via Stubby RPC for actions, errors, and `test.log`/`test.xml` URIs:
 ```bash
 emu-dev-cli flakiness sponge --invocation 82bbf192-5d6f-418c-bef7-fdecb58fba26
 emu-dev-cli flakiness sponge --invocation 82bbf192-5d6f-418c-bef7-fdecb58fba26 --test @@goldfish+//emulator/launcher:can_boot_with_minigbm
 emu-dev-cli flakiness sponge --test @@goldfish+//emulator/launcher:can_boot_with_minigbm --target emulator_mac_aarch64 --latest-failures 3
-emu-dev-cli --json flakiness sponge --invocation 82bbf192-5d6f-418c-bef7-fdecb58fba26
 ```
 #### 10.4 Fetch Diagnostic Artifacts (`flakiness fetch-logs`)
-Downloads logcat, host stdout/stderr, thread dumps, Perfetto traces, and ResultStore/Sponge summaries for any invocation ID (`I...` or UUID):
+Downloads logcat, host logs, thread dumps, Perfetto traces, and Sponge summaries (`I...` or UUID):
 ```bash
 emu-dev-cli flakiness fetch-logs --invocation-id I99100010599127182 --artifact-type HOST_LOG
 emu-dev-cli flakiness fetch-logs --invocation-id I99100010599127182 --artifact-type ALL --out-dir /tmp/test_logs/
 ```
 #### 10.5 Reproduce Flakes Locally (`flakiness reproduce`)
-Executes the target's Bazel test runner with targeted sanitizers/configs and `--runs_per_test=N` to
-stress-test and locally reproduce non-deterministic failures.
-
-##### Windows Test Flakiness on Linux (`--config=rbe-win-x64`)
-Windows unit tests can be compiled, stress-tested, and reproduced directly on Linux host
-workstations via Remote Build Execution (RBE) using `--config=rbe-win-x64`. `emu-dev-cli`
-automatically maps `emulator_windows_x64` to `--config=rbe-win-x64` when executing on Linux hosts.
+Runs Bazel with sanitizers/`--runs_per_test=N`. On Linux, `emulator_windows_x64` automatically uses `--config=rbe-win-x64`:
 ```bash
-# Stress-test TSAN data races (runs test 30 times in loop)
 emu-dev-cli flakiness reproduce --test @goldfish//emulator/plugin/hal/plug:hal_plug_adapter_unittests --target emulator_linux_x64_tsan --iterations 30
-
-# Stress-test memory safety under ASAN
 emu-dev-cli flakiness reproduce --test @goldfish//emulator/videobridge:in_process_media_provider_test --target emulator_linux_x64_asan --iterations 50
-
-# Stress-test Windows host test target 30x directly on Linux workstation via RBE
 emu-dev-cli flakiness reproduce --test @goldfish//emulator/libs/async:loop_handoff_test --target emulator_windows_x64 --iterations 30
 ```
-#### 10.6 Automated Bug Triage & AI Patch Proposal (`flakiness triage`)
-Cross-references detected flaky tests against existing open Buganizer issues in component `1016880`.
-For newly discovered flakes, generates an AI root-cause hypothesis and proposed unified diff patch.
+#### 10.6 Automated Bug Triage (`flakiness triage`) & Fix (`flakiness fix`)
+Cross-references component `1016880` bugs, proposes AI patches (`triage`), or applies, stress-tests 50x, and uploads (`fix`):
 ```bash
-# Preview triage results and AI patch proposals without creating bugs
 emu-dev-cli flakiness triage --target emulator_linux_x64_tsan --min-flake-rate 10.0 --dry-run
-
-# Automatically file Buganizer issues with AI patches for unfiled flakes
 emu-dev-cli flakiness triage --target emulator_linux_x64_tsan --min-flake-rate 10.0 --auto-file
-```
-#### 10.7 One-Command Fix & Verify (`flakiness fix`)
-End-to-end remediation workflow: fetches the AI patch and stack trace from Buganizer, applies the
-code change to the local workspace, verifies with a 50x stress-test reproduction run, and optionally
-uploads a Gerrit CL.
-```bash
-# Dry run verification of bug fix
 emu-dev-cli flakiness fix --bug 123456789 --target emulator_linux_x64_tsan --dry-run
-
-# Apply fix, stress-test 50x, and upload Gerrit CL
 emu-dev-cli flakiness fix --bug 123456789 --target emulator_linux_x64_tsan --iterations 50 --upload
 ```
 ### 11. `mise` Workspace Tasks, Clang-Tidy (`tidy`) & Refactoring
 #### A. `mise` Workspace Task Runner (`<workspace_root>/mise.toml` $\rightarrow$ `hardware/generic/goldfish/development/mise.toml`)
 - **Per-Repository Git/Gerrit Tasks (`dir = "{{ cwd }}"` — MUST set `Cwd` to the specific git repo, e.g. `hardware/generic/goldfish` or `hardware/google/aemu`):**
-  - `mise presubmit`: Sets `git config push.negotiate false` and uploads the current branch to Gerrit with `Presubmit-Ready+1` (`repo upload . --cbr -y --label 'Presubmit-Ready+1'`).
-  - `mise submit`: Sets `git config push.negotiate false` and uploads the current branch for review (`repo upload . --cbr -y`).
-  - `mise gum`: Stages modified tracked files and amends `HEAD` (`git add --update . && git commit --amend`) if `$USER` is the commit owner.
-- **Workspace-Root Build, Test & Lint Tasks (run from `<workspace_root>`):**
-  - `mise fastbuild`: Fast C++-only verification build (`bazel build --noshow_progress -- @goldfish//...` excluding non-`cc_*` targets).
-  - `mise fasttest`: Fast `@goldfish//...` unit test run excluding slow symbol/zip targets (`fasttest_exclusions.txt`).
-  - `mise build` / `mise test`: Full release build (`@goldfish//emulator:release`) / full test suite (`@goldfish//...`).
-  - `mise tidy` / `mise tidy_fix`: Run `hardware/generic/goldfish/development/tools/clang_tidy.py --commit HEAD` / apply fixes (`bazel run @goldfish//:clang_tidy_report`).
+  - `mise presubmit`: Sets `git config push.negotiate false` and uploads with `Presubmit-Ready+1` (`repo upload . --cbr -y --label 'Presubmit-Ready+1'`).
+  - `mise submit`: Sets `git config push.negotiate false` and uploads (`repo upload . --cbr -y`).
+  - `mise gum`: Stages tracked edits and amends `HEAD` (`git add --update . && git commit --amend`).
+- **Workspace-Root Tasks (run from `<workspace_root>`):**
+  - `mise fastbuild`: Fast C++-only build (`bazel build --noshow_progress -- @goldfish//...`).
+  - `mise fasttest`: Fast `@goldfish//...` unit tests excluding `fasttest_exclusions.txt`.
+  - `mise build` / `mise test`: Release build (`@goldfish//emulator:release`) / full `@goldfish//...` tests.
+  - `mise tidy` / `mise tidy_fix`: Run `development/tools/clang_tidy.py --commit HEAD` / `bazel run @goldfish//:clang_tidy_report`.
   - `mise bcc`: Generate `compile_commands.json` (`bazel run @goldfish//development/tools:generate_bcc -- --workspace $BAZEL_ROOT`).
 
-#### B. Automated Refactoring & Clang-Tidy Diagnostics (`tidy`)
-The `tidy` command suite provides first-class inspection, leveling up, and automated remediation for
-`clang-tidy` diagnostics (e.g. `readability-identifier-naming`) using a Git-native, compiler-guided
-Engine.
-
-- **Check Diagnostics (`tidy check`):** Scans targets and diffs, rendering structured JSON or tables
-  for current diagnostics, categorized by complexity levels (`safe`, `local`, `types`, `public`).
-  ```bash
-  emu-dev-cli tidy check @goldfish//emulator/libs/sockets:tidy --level safe
-  ```
-- **Automated Fix Engine (`tidy fix`):** Progressively remediates code from safe intra-file tweaks
-  (Level 1 / `safe`) up to full cross-module public API refactoring (Level 4 / `public`) using
-  compiler orchestration, agent AI, fastbuild verification, and rollback safety.
-  ```bash
-  emu-dev-cli tidy fix @goldfish//emulator/libs/sockets:tidy --level local --model auto
-  # Continue in-flight transaction after manual adjustments:
-  emu-dev-cli tidy fix --continue
-  # Inspect active transaction status:
-  emu-dev-cli tidy fix --status
-  # Abort transaction and restore baseline:
-  emu-dev-cli tidy fix --abort
-  ```
-- **Add Tidy Tests (`tidy add`):** Injects or configures `clang_tidy_test` rules in target package
-  directories or `BUILD.bazel` files.
-  ```bash
-  emu-dev-cli tidy add emulator/libs/sockets --target sockets
-  ```
+#### B. Clang-Tidy Diagnostics & Fix Engine (`tidy`)
+Scans (`tidy check`), progressively fixes (`tidy fix`: `safe`, `local`, `types`, `public` with `--continue`/`--status`/`--abort`), and adds `clang_tidy_test` rules (`tidy add`):
+```bash
+emu-dev-cli tidy check @goldfish//emulator/libs/sockets:tidy --level safe
+emu-dev-cli tidy fix @goldfish//emulator/libs/sockets:tidy --level local --model auto
+emu-dev-cli tidy fix --continue | --status | --abort
+emu-dev-cli tidy add emulator/libs/sockets --target sockets
+```
 ### 12. Build Time & Bazel Profile Analysis (`build-times` / `profile`)
-Analyzes Android Build (`go/ab`) CI build times and Bazel Chrome Trace stage profiles under
-`logs/bazel/*.profile.gz` (plus `BUILD_INFO`) across all 8 `emu-main-next` targets
-(`emulator_linux_x64`, `emulator_linux_x64_asan`, `emulator_linux_x64_debug`,
-`emulator_linux_x64_tsan`, `emulator_mac_aarch64`, `emulator_mac_aarch64_debug`,
-`emulator_windows_x64`, `emulator_windows_x64_debug`).
-
-Discovers and reports on every Bazel stage profile (`clang_tidy`, `aosp_build`, `command` / `release`,
-`unit_tests`, `ets`, and custom `logs/bazel/*.profile.gz` stage artifacts).
-
-Decomposes every CI build into **4 layers + Per-Stage Breakdown**:
-1. **Queue Wait Time** (`sync_start_time - creationTimeMillis`): Worker queue wait.
-2. **Repo Sync Time** (`sync_finish_time - sync_start_time`): Git checkout duration.
-3. **`build.py` Wrapper Time** (`target_finish_time - target_start_time`): Outer build script duration.
-4. **Per-Stage & Aggregate Bazel Profile Wall Time & Critical Path** (`logs/bazel/*.profile.gz`):
-   Phase breakdown (`Launch`, `Init`, `Evaluate`, `Load & Analyze`, `Execute`), `critical path component` chain, per-mnemonic stats (`CppCompile`, `CcLtoBackendCompile`, `CppLTOIndexing`, `TestRunner`, `SymlinkTree`, `PackageZip`, `AmcGeneratorRun`), and RBE cache hit/execution telemetry.
-
-- **Inspect / History / Diagnose (`build-times inspect` / `history` / `diagnose` / `compare`):**
-  ```bash
-  # Inspect build 16411294 on Linux x64 or compare across all 8 targets side-by-side
-  emu-dev-cli build-times inspect --build-id 16411294 --target emulator_linux_x64
-  emu-dev-cli build-times inspect --build-id 16411294 --target all
-  # Inspect multi-build history & trends for the last 10 mac arm builds
-  emu-dev-cli build-times history --target emulator_mac_aarch64 --limit 10
-  # Auto-detect regressed builds vs baseline and attribute root causes (Queue vs Critical Path vs Mnemonics vs Git commits)
-  emu-dev-cli build-times diagnose --target emulator_mac_aarch64 --limit 10
-  emu-dev-cli build-times diagnose --target emulator_mac_aarch64 --baseline 16411294 --regressed 16405496
-  ```
+Analyzes `go/ab` CI build times and `logs/bazel/*.profile.gz` (`BUILD_INFO`) across all 8 `emu-main-next` targets (`emulator_linux_x64{,_asan,_debug,_tsan}`, `emulator_mac_aarch64{,_debug}`, `emulator_windows_x64{,_debug}`), covering Queue Wait, Repo Sync, `build.py` Wrapper, and per-stage Bazel Critical Path / Mnemonic / RBE metrics:
+```bash
+emu-dev-cli build-times inspect --build-id 16411294 --target all
+emu-dev-cli build-times history --target emulator_mac_aarch64 --limit 10
+emu-dev-cli build-times diagnose --target emulator_mac_aarch64 --limit 10
+emu-dev-cli build-times diagnose --target emulator_mac_aarch64 --baseline 16411294 --regressed 16405496
+```
 ### 12.5 Emulator Binary Performance Benchmarking & Profiling (`perf`)
 Profiles, benchmarks, and compares **fully built emulator binaries** (`qemu-next`, `qemu-now`, `stable`, `go/ab` build IDs, or running instances) across standardized workloads (`adb`, `adb-tmpfs`, `adb-disk`, `adb-dir`, `input`, `disk`, `memory`, `cpu`, `idle`, `boot`, `snapshot`, `display`) paired with cross-platform host/guest/hypervisor telemetry profilers (`proc`, `perf-stat`, `perf-record`, `perfetto`, `emu-perf-stat`). Automatically installs `perf_probe.apk` (`com.android.emulator.perfprobe`) on clean isolated AVDs.
 ```bash
@@ -411,6 +338,19 @@ emu-dev-cli monitor live [--device <id>]
 emu-dev-cli monitor raw -- --help
 ```
 
+### 12.13 Formal Verification & Anti-Flake TDD (`formal`)
+Probes pinned toolchains (Java, `tla2tools.jar`, Lean 4, Z3), runs TLC2 / Lean 4 / SMT-LIB2 proofs, verifies Git-blob anchors & `/state-scan` reports, caches B1 receipts (`~/.cache/emu-dev-cli/formal/receipts/`), and runs anti-flake RED/GREEN checks (`--nocache_test_results`, rejecting flake-masking flags). Also exposed over MCP (`formal_{doctor,check_tla,verify_lean,verify_smt,verify_anchors,check_state_scan,mark_boundary,verify_red_green}`):
+```bash
+emu-dev-cli formal doctor [--download] [--strict]
+emu-dev-cli formal check-tla --mode differential --buggy-tla B.tla --buggy-cfg B.cfg --fixed-tla F.tla --fixed-cfg F.cfg --target SafetyInv [--write-receipt --repo . --target-file src/s.cc --anchor step:10:42 --auto-diff]
+emu-dev-cli formal verify-lean --spec Proof.lean --mode standalone --syntax-only   # use --mode differential|equivalence for --write-receipt
+emu-dev-cli formal verify-smt --mode differential --buggy-smt b.smt2 --fixed-smt f.smt2 [--write-receipt --repo . --target-file src/s.cc --anchor step:10:42]
+emu-dev-cli formal verify-anchors --repo . --commit HEAD --target-file src/s.cc --anchor step:10:42 --auto-diff
+emu-dev-cli formal check-state-scan --report /tmp/state_scan.md --repo . --worktree
+emu-dev-cli formal mark-boundary --repo . --target-file src/native.cc --reason "External Vulkan boundary verified via CTS soak" --auto-diff
+emu-dev-cli formal verify-red-green --mode pair --red-cmd=bazel --red-cmd=test --red-cmd=//pkg:target [--receipt-out /tmp/rg.json]
+```
+
 ### 13. Common Natural Language Requests & Agent Action Mapping
 | User Request | Target Command |
 | :--- | :--- |
@@ -439,6 +379,8 @@ emu-dev-cli monitor raw -- --help
 | _"Associate Buganizer issue b/567125517 with crash signature virtio_gpu_rutabaga_load-e709a6ba in go/crash"_ | `emu-dev-cli crash link-bug "virtio_gpu_rutabaga_load-e709a6ba" b/567125517` |
 | _"Upload a screen recording to Screencast"_ | `emu-dev-cli screencast /tmp/demo.mp4 --title "Title"` |
 | _"Upload a screenshot to SnipIt"_ | `emu-dev-cli snipit /tmp/ui.png --title "Title"` |
+| _"Check formal toolchains or run TLC2 / Lean 4 / SMT proofs with receipts"_ | `emu-dev-cli formal doctor [--download]` / `emu-dev-cli formal {check-tla,verify-lean,verify-smt} ... --write-receipt --repo . --target-file <path> --anchor <sym:s:e>` |
+| _"Verify anchors, /state-scan reports, boundaries, or anti-flake RED/GREEN tests"_ | `emu-dev-cli formal {verify-anchors,check-state-scan,mark-boundary,verify-red-green} ...` |
 
 ---
 ## 🤖 Agent Autonomous Flakiness Remediation Protocol
