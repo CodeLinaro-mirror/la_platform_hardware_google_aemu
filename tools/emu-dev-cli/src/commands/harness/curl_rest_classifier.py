@@ -118,6 +118,37 @@ def _deny(
     )
 
 
+def _eval_allowlisted_gerrit_mutation(
+    method: str,
+    raw_path: str,
+    canonical_host: str,
+    category: RestTargetCategory,
+    body_texts: Sequence[str],
+    *,
+    actor_label: str,
+) -> RestClassificationDecision:
+    """Enforces exact route allowlist and `notify=OWNER` on Gerrit REST calls."""
+    route, route_msg = match_gerrit_autonomous_route(method, raw_path)
+    if route is None:
+        return _deny(
+            f"{route_msg.rstrip('.')} (mode={actor_label}, host={canonical_host!r}).",
+            method=method, category=category, host=canonical_host)
+    if route.requires_notify_owner:
+        denied = _require_notify_owner(method, canonical_host, category,
+                                       route.name, body_texts)
+        if denied is not None:
+            return denied
+    return RestClassificationDecision(
+        allowed=True,
+        reason=f"Allowed {actor_label} {route.name} on {canonical_host}.",
+        effective_method=method,
+        target_category=category,
+        canonical_host=canonical_host,
+        matched_route=route.name,
+        is_protected=True,
+    )
+
+
 def _eval_autonomous_mutation(
     method: str,
     raw_path: str,
@@ -137,25 +168,13 @@ def _eval_autonomous_mutation(
                 category=category,
                 host=canonical_host,
             )
-        route, route_msg = match_gerrit_autonomous_route(method, raw_path)
-        if route is None:
-            return _deny(route_msg,
-                         method=method,
-                         category=category,
-                         host=canonical_host)
-        if route.requires_notify_owner:
-            denied = _require_notify_owner(method, canonical_host, category,
-                                           route.name, body_texts)
-            if denied is not None:
-                return denied
-        return RestClassificationDecision(
-            allowed=True,
-            reason=f"Allowed autonomous {route.name} on {canonical_host}.",
-            effective_method=method,
-            target_category=category,
-            canonical_host=canonical_host,
-            matched_route=route.name,
-            is_protected=True,
+        return _eval_allowlisted_gerrit_mutation(
+            method,
+            raw_path,
+            canonical_host,
+            category,
+            body_texts,
+            actor_label="autonomous",
         )
 
     if category == RestTargetCategory.GERRIT and method == "POST":
@@ -173,6 +192,36 @@ def _eval_autonomous_mutation(
         canonical_host=canonical_host,
         is_protected=True,
     )
+
+
+def _eval_protected_mutation(
+    method: str, raw_path: str, canonical_host: str,
+    category: RestTargetCategory, actor_policy: ActorPolicy,
+    body_texts: Sequence[str],
+) -> RestClassificationDecision:
+    """Dispatches non-read-only protected REST calls across policy tiers."""
+    if actor_policy.can_mutate_remote:
+        return _eval_autonomous_mutation(
+            method, raw_path, canonical_host, category, actor_policy, body_texts)
+    if category == RestTargetCategory.GERRIT:
+        if actor_policy.can_review_gerrit:
+            return _eval_allowlisted_gerrit_mutation(
+                method, raw_path, canonical_host, category, body_texts,
+                actor_label="interactive review")
+        if actor_policy.remote_mutation_disabled:
+            return _deny(
+                f"Non-read-only HTTP {method} request to Gerrit host "
+                f"{canonical_host!r} is blocked for actor "
+                f"{actor_policy.actor_kind.value!r} (disabled via "
+                "AEMU_DISABLE_REMOTE_MUTATION; unset it on a verified account "
+                "to re-enable allowlisted notify=OWNER review calls).",
+                method=method, category=category, host=canonical_host)
+    return _deny(
+        f"Non-read-only HTTP {method} request to protected {category.value} "
+        f"host {canonical_host!r} is blocked for actor "
+        f"{actor_policy.actor_kind.value!r} "
+        "(only side-effect-free GET/HEAD requests are allowed).",
+        method=method, category=category, host=canonical_host)
 
 
 def classify_rest_invocation(
@@ -282,24 +331,9 @@ def classify_rest_invocation(
             category=category,
             host=parsed.canonical_host,
         )
-    if not actor_policy.can_mutate_remote:
-        return _deny(
-            f"Non-read-only HTTP {method} request to protected "
-            f"{category.value} host {parsed.canonical_host!r} is blocked "
-            f"for actor {actor_policy.actor_kind.value!r} "
-            "(only side-effect-free GET/HEAD requests are allowed).",
-            method=method,
-            category=category,
-            host=parsed.canonical_host,
-        )
-    return _eval_autonomous_mutation(
-        method,
-        parsed.raw_path,
-        parsed.canonical_host,
-        category,
-        actor_policy,
-        body_texts,
-    )
+    return _eval_protected_mutation(
+        method, parsed.raw_path, parsed.canonical_host,
+        category, actor_policy, body_texts)
 
 
 class CurlRestRequestClassifier:

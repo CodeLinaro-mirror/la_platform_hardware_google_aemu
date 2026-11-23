@@ -713,6 +713,7 @@ class ActorPolicyLatticeTest(unittest.TestCase):
         self.assertIs(human.with_overrides(), human)
         human_enf = human.with_overrides(enforce_formal_state_gate=True,
                                          reason="cli flag")
+        self.assertTrue(human_enf.can_review_gerrit)
         self.assertFalse(human_enf.can_mutate_remote)
         self.assertEqual(human_enf.state_gate_mode, StateGateMode.ENFORCE)
         self.assertIn("cli flag", human_enf.reasons)
@@ -756,6 +757,16 @@ class ActorPolicyLatticeTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             ActorPolicy(ActorKind.HUMAN, 0, StateGateMode.ADVISORY,
                         p)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError) as err_ctx:
+            ActorPolicy(ActorKind.HUMAN, False, StateGateMode.ADVISORY, p,
+                        remote_mutation_disabled=1)  # type: ignore[arg-type]
+        self.assertIn("int", str(err_ctx.exception))
+        with self.assertRaises(UsageError):
+            human.with_overrides(
+                disable_remote_mutation=1)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            ActorPolicy(ActorKind.GROUP_AGENT, True, StateGateMode.ENFORCE, p,
+                        remote_mutation_disabled=True)
         with self.assertRaises(FrozenInstanceError):
             human.can_mutate_remote = True  # type: ignore[misc]
 
@@ -763,6 +774,55 @@ class ActorPolicyLatticeTest(unittest.TestCase):
         self.assertEqual(audit["actor_kind"], "human_interactive")
         self.assertEqual(audit["state_gate_mode"], "ENFORCE")
         self.assertFalse(audit["can_mutate_remote"])
+        self.assertTrue(audit["can_review_gerrit"])
+        self.assertFalse(audit["remote_mutation_disabled"])
+
+    def test_can_review_gerrit_capability_matrix(self) -> None:
+        from core.repo_policy_guard import resolve_repo_actor_policy
+
+        human = ActorPolicy.for_testing()
+        self.assertTrue(human.can_review_gerrit)
+        human_locked = human.with_overrides(disable_remote_mutation=True,
+                                            reason="kill switch")
+        self.assertIsNot(human_locked, human)
+        self.assertTrue(human_locked.remote_mutation_disabled)
+        self.assertFalse(human_locked.can_mutate_remote)
+        self.assertFalse(human_locked.can_review_gerrit)
+        self.assertIn("kill switch", human_locked.reasons)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = CredentialProbeRoots.for_testing(Path(tmp))
+            resolved_locked = resolve_actor_policy(
+                env={ENV_DISABLE_REMOTE_MUTATION: "1"},
+                uid_provider=lambda: (1000, "alice"),
+                probe_roots=roots,
+            )
+            self.assertEqual(resolved_locked.actor_kind, ActorKind.HUMAN)
+            self.assertTrue(resolved_locked.remote_mutation_disabled)
+            self.assertFalse(resolved_locked.can_review_gerrit)
+
+        ambiguous = ActorPolicy.for_testing(actor_kind=ActorKind.AMBIGUOUS)
+        self.assertFalse(ambiguous.can_review_gerrit)
+        self.assertFalse(
+            ActorPolicy.for_testing(
+                actor_kind=ActorKind.GROUP_AGENT,
+                can_mutate_remote=False).can_review_gerrit)
+        agent_locked = ActorPolicy.for_testing(
+            actor_kind=ActorKind.GROUP_AGENT,
+            remote_mutation_disabled=True)
+        self.assertFalse(agent_locked.can_mutate_remote)
+        self.assertTrue(agent_locked.remote_mutation_disabled)
+        self.assertFalse(agent_locked.can_review_gerrit)
+        agent = ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
+        self.assertTrue(agent.can_review_gerrit)
+
+        # Narrowing two distinct unlocked HUMAN policies keeps interactive review enabled.
+        human_other = ActorPolicy.for_testing()
+        self.assertTrue(resolve_repo_actor_policy(human, human_other).can_review_gerrit)
+        self.assertFalse(resolve_repo_actor_policy(human, human_other).remote_mutation_disabled)
+        self.assertFalse(resolve_repo_actor_policy(human, human_locked).can_review_gerrit)
+        self.assertFalse(resolve_repo_actor_policy(human, ambiguous).can_review_gerrit)
+        self.assertFalse(resolve_repo_actor_policy(agent, human).can_mutate_remote)
 
     def test_for_testing_covers_all_actor_kinds_and_push_policy_protocol(
         self,) -> None:

@@ -283,6 +283,12 @@ def compute_monotonic_override_pair(
     state_gate_mode: object | None = None,
 ) -> tuple[bool, str]:
     """Computes strictly monotonic `(next_can_mutate, next_mode_value)`."""
+    if type(disable_remote_mutation) is not bool:
+        raise UsageError(
+            "disable_remote_mutation override must be an exact bool, got "
+            f"{type(disable_remote_mutation).__name__}.",
+            remediation="Pass True or False for disable_remote_mutation.",
+        )
     if disable_remote_mutation and can_mutate_remote is True:
         raise UsageError(
             "Conflicting overrides: cannot both disable and enable remote "

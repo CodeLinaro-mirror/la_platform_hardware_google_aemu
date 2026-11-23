@@ -134,13 +134,20 @@ class ActorPolicy:
     matched_role_principals: tuple[str, ...] = ()
     matched_human_principals: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
+    remote_mutation_disabled: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.actor_kind, ActorKind):
             raise TypeError(f"actor_kind must be ActorKind, got "
                             f"{type(self.actor_kind).__name__}.")
         if type(self.can_mutate_remote) is not bool:
-            raise TypeError("can_mutate_remote must be an exact bool.")
+            raise TypeError(
+                f"can_mutate_remote must be an exact bool, got {type(self.can_mutate_remote).__name__}.")
+        if type(self.remote_mutation_disabled) is not bool:
+            raise TypeError(
+                f"remote_mutation_disabled must be an exact bool, got {type(self.remote_mutation_disabled).__name__}.")
+        if self.remote_mutation_disabled and self.can_mutate_remote:
+            raise ValueError("can_mutate_remote=True conflicts with remote_mutation_disabled=True; pass can_mutate_remote=False.")
         object.__setattr__(self, "state_gate_mode",
                            _coerce_mode(self.state_gate_mode))
         for attr in ("credential_sources", "matched_role_principals",
@@ -175,6 +182,22 @@ class ActorPolicy:
         return self.principal.is_verified_human
 
     @property
+    def can_review_gerrit(self) -> bool:
+        """Returns True when `notify=OWNER`-scoped Gerrit review ops are allowed.
+
+        Verified autonomous role agents (`can_mutate_remote=True`) and verified
+        interactive human sessions (`ActorKind.HUMAN`) may perform allowlisted
+        non-destructive Gerrit review/comment mutations unless explicitly locked
+        off via `AEMU_DISABLE_REMOTE_MUTATION=1` / `disable_remote_mutation=True`.
+        Ambiguous/privileged identities and role agents failing credential
+        verification remain strictly fail-closed.
+        """
+        if self.remote_mutation_disabled:
+            return False
+        return self.can_mutate_remote or (
+            self.actor_kind == ActorKind.HUMAN and self.is_verified_human)
+
+    @property
     def principal_name(self) -> str | None:
         """Returns the verified kernel username, or `None` when ambiguous."""
         return self.principal.principal_name
@@ -198,7 +221,12 @@ class ActorPolicy:
             state_gate_mode=state_gate_mode,
         )
         next_mode = StateGateMode(next_mode_v)
-        if next_mut == self.can_mutate_remote and next_mode == self.state_gate_mode:
+        next_disabled = bool(self.remote_mutation_disabled or
+                             disable_remote_mutation or
+                             can_mutate_remote is False)
+        if (next_mut == self.can_mutate_remote and
+                next_mode == self.state_gate_mode and
+                next_disabled == self.remote_mutation_disabled):
             return self
         extra = (*self.reasons, reason) if reason else self.reasons
         return ActorPolicy(
@@ -210,6 +238,7 @@ class ActorPolicy:
             matched_role_principals=self.matched_role_principals,
             matched_human_principals=self.matched_human_principals,
             reasons=extra,
+            remote_mutation_disabled=next_disabled,
         )
 
     def restrict_overrides(
@@ -277,6 +306,8 @@ class ActorPolicy:
             "actor_kind": self.actor_kind.value,
             "policy_tier": self.policy_tier,
             "can_mutate_remote": self.can_mutate_remote,
+            "can_review_gerrit": self.can_review_gerrit,
+            "remote_mutation_disabled": self.remote_mutation_disabled,
             "state_gate_mode": self.state_gate_mode.value,
             "classification": self.principal.classification.value,
             "principal_name": self.principal_name,
@@ -295,6 +326,7 @@ class ActorPolicy:
             uid: int | None = None,
             classification: HostUidClassification | None = None,
             reasons: Sequence[str] = (),
+            remote_mutation_disabled: bool = False,
     ) -> ActorPolicy:
         """Builds a deterministic `ActorPolicy` with zero host I/O."""
         d_mut, d_mode, d_cls, d_uid, d_user = TEST_POLICY_DEFAULTS[
@@ -307,13 +339,15 @@ class ActorPolicy:
             classification=d_cls if classification is None else classification,
             reason="ActorPolicy.for_testing",
         )
+        eff_mut = (False if remote_mutation_disabled else
+                   d_mut) if can_mutate_remote is None else can_mutate_remote
         return cls(
             actor_kind=actor_kind,
-            can_mutate_remote=(d_mut if can_mutate_remote is None else
-                               can_mutate_remote),
+            can_mutate_remote=eff_mut,
             state_gate_mode=eff_mode,
             principal=principal,
             reasons=tuple(reasons) or ("Synthetic testing actor policy.",),
+            remote_mutation_disabled=remote_mutation_disabled,
         )
 
 
