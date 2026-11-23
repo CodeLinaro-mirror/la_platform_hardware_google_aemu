@@ -54,8 +54,16 @@ _GERRIT_CHILD_VALUE_FLAGS: Final[frozenset[str]] = (
         "--mdb", "--path", "--payload", "--repo", "--reviewer", "--severity",
         "--start", "--start-char", "--start-line", "--user",
     }))
+_UNSAFE_NOTIFY_MSG: Final[str] = (
+    f"{CURL_GUARD_PREFIX}: 'gerrit vote' and 'gerrit messages post' "
+    "do not support '--notify=OWNER' and trigger GMR Result: 6 "
+    "email rejections (b/567559614). Use 'emu-dev-cli gerrit "
+    "reply' or 'gob-curl' with '\"notify\": \"OWNER\"' instead."
+)
 _GERRIT_ENFORCE_BLOCKED_SUBCMDS: Final[frozenset[str]] = frozenset(
     {"abandon", "submit"})
+_GERRIT_INTERACTIVE_REVIEW_SUBCMDS: Final[frozenset[str]] = frozenset(
+    {"comment", "reply", "resolve", "review", "upload"})
 _COMMENTS_MUTATING_ACTIONS: Final[frozenset[str]] = frozenset(
     {"delete", "post", "publish", "reply", "resolve", "update"})
 _SIMPLE_GROUP_READONLY_ACTIONS: Final[dict[str, frozenset[str]]] = {
@@ -167,28 +175,62 @@ def _extract_subcommand_positionals(
     return (tuple(out), None)
 
 
+def _gerrit_denial_detail(actor_policy: ActorPolicy) -> str:
+    """Returns a contextual reason string for blocked `gerrit` CLI actions."""
+    if actor_policy.remote_mutation_disabled:
+        return ("disabled via AEMU_DISABLE_REMOTE_MUTATION; unset it on a "
+                "verified account to re-enable review commands")
+    if actor_policy.can_review_gerrit:
+        return ("not in the interactive review allowlist; use Gerrit UI or "
+                "'reply'/'comment'/'resolve'/'comments publish --notify=OWNER'")
+    return "unverified/ambiguous actor; requires a verified human or role-agent session"
+
+
+def _evaluate_gerrit_comments_publish(
+    command: str, seg: ScannedShellSegment, tail: Sequence[str],
+    actor_policy: ActorPolicy, allow_missing_notify_rewrite: bool,
+) -> tuple[bool, str]:
+    """Evaluates `gerrit comments publish` notify and actor-policy checks."""
+    if not actor_policy.can_review_gerrit:
+        return (False, f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' is "
+                f"blocked for actor {actor_policy.actor_kind.value!r} "
+                f"({_gerrit_denial_detail(actor_policy)}).")
+    notify_vals = _extract_notify_values(tail)
+    if notify_vals:
+        if all(v.upper() == "OWNER" for v in notify_vals):
+            return (True, "Verified '--notify=OWNER' on gerrit comments publish")
+        return (False, f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must "
+                f"use '--notify=OWNER', got {notify_vals!r} (b/567559614).")
+    if allow_missing_notify_rewrite and can_rewrite_gerrit_comments_publish(
+            command, seg, actor_policy):
+        return (True, "Deferred '--notify=OWNER' injection for gerrit comments publish.")
+    return (False, f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must "
+            "include '--notify=OWNER' so bot service accounts do not cause "
+            "GMR email rejections (b/567559614).")
+
+
 def _block_or_allow_gerrit_mutation(
     label: str,
     actor_policy: ActorPolicy,
     *,
     enforce_check_sub: str = "",
+    allow_interactive_review: bool = False,
 ) -> tuple[bool, str]:
     """Applies `ActorPolicy` check to a mutating `gerrit` command."""
-    if not actor_policy.can_mutate_remote:
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: '{label}' is blocked for actor "
-            f"{actor_policy.actor_kind.value!r} "
-            "(remote review/comment mutations are disabled).",
-        )
-    if (actor_policy.state_gate_mode == StateGateMode.ENFORCE and
-            enforce_check_sub in _GERRIT_ENFORCE_BLOCKED_SUBCMDS):
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: '{label}' is blocked under "
-            "ENFORCE state-gate mode.",
-        )
-    return (True, f"Allowed autonomous '{label}'.")
+    if actor_policy.can_mutate_remote:
+        if (actor_policy.state_gate_mode == StateGateMode.ENFORCE and
+                enforce_check_sub in _GERRIT_ENFORCE_BLOCKED_SUBCMDS):
+            return (
+                False,
+                f"{CURL_GUARD_PREFIX}: '{label}' is blocked under "
+                "ENFORCE state-gate mode.",
+            )
+        return (True, f"Allowed autonomous '{label}'.")
+    if (allow_interactive_review and actor_policy.can_review_gerrit and
+            enforce_check_sub not in _GERRIT_ENFORCE_BLOCKED_SUBCMDS):
+        return (True, f"Allowed interactive review '{label}'.")
+    return (False, f"{CURL_GUARD_PREFIX}: '{label}' is blocked for actor "
+            f"{actor_policy.actor_kind.value!r} ({_gerrit_denial_detail(actor_policy)}).")
 
 
 def _evaluate_gerrit_grouped_subcmd(
@@ -226,84 +268,47 @@ def _evaluate_gerrit_grouped_subcmd(
         if action in ("", "list"):
             return None
         if action == "post":
-            return (
-                False,
-                f"{CURL_GUARD_PREFIX}: 'gerrit vote' and 'gerrit messages post' "
-                "do not support '--notify=OWNER' and trigger GMR Result: 6 "
-                "email rejections (b/567559614). Use 'emu-dev-cli gerrit "
-                "reply' or 'gob-curl' with '\"notify\": \"OWNER\"' instead.",
-            )
-        return _block_or_allow_gerrit_mutation(f"gerrit messages {action}",
-                                               actor_policy)
+            return (False, _UNSAFE_NOTIFY_MSG)
+        return _block_or_allow_gerrit_mutation(f"gerrit messages {action}", actor_policy)
 
     if sub == "comments":
         if action == "publish":
-            if not actor_policy.can_mutate_remote:
-                return (
-                    False,
-                    f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' is "
-                    f"blocked for actor {actor_policy.actor_kind.value!r} "
-                    "(remote Gerrit mutations are disabled).",
-                )
-            notify_vals = _extract_notify_values(tail)
-            if notify_vals:
-                if all(v.upper() == "OWNER" for v in notify_vals):
-                    return (
-                        True,
-                        "Verified '--notify=OWNER' on gerrit comments publish",
-                    )
-                return (
-                    False,
-                    f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must use "
-                    f"'--notify=OWNER', got {notify_vals!r} (b/567559614).",
-                )
-            if allow_missing_notify_rewrite and (
-                    can_rewrite_gerrit_comments_publish(command, seg,
-                                                        actor_policy)):
-                return (
-                    True,
-                    "Deferred '--notify=OWNER' injection for gerrit comments "
-                    "publish.",
-                )
-            return (
-                False,
-                f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must include "
-                "'--notify=OWNER' so bot service accounts do not cause GMR "
-                "email rejections (b/567559614).",
-            )
+            return _evaluate_gerrit_comments_publish(
+                command, seg, tail, actor_policy, allow_missing_notify_rewrite)
         if action in ("", "list", "get"):
             return None
         if action in _COMMENTS_MUTATING_ACTIONS or action:
-            return _block_or_allow_gerrit_mutation(f"gerrit comments {action}",
-                                                   actor_policy)
+            return _block_or_allow_gerrit_mutation(
+                f"gerrit comments {action}", actor_policy,
+                allow_interactive_review=action in _COMMENTS_MUTATING_ACTIONS)
         return None
 
     if sub in _SIMPLE_GROUP_READONLY_ACTIONS:
         if action in _SIMPLE_GROUP_READONLY_ACTIONS[sub]:
             return None
         label = f"gerrit {sub} {action}" if action else f"gerrit {sub}"
-        return _block_or_allow_gerrit_mutation(label, actor_policy)
+        return _block_or_allow_gerrit_mutation(
+            label, actor_policy, allow_interactive_review=(sub == "attention"))
 
     if sub == "reviewers":
-        has_ready = any(t == "--ready" or t.startswith("--ready=")
-                        for t in tail)
+        has_ready = any(t == "--ready" or t.startswith("--ready=") for t in tail)
         if action in ("", "list") and not has_ready:
             return None
-        label = (f"gerrit reviewers {action}"
-                 if action else "gerrit reviewers --ready")
-        return _block_or_allow_gerrit_mutation(label, actor_policy)
+        label = f"gerrit reviewers {action}" if action else "gerrit reviewers --ready"
+        return _block_or_allow_gerrit_mutation(
+            label, actor_policy, allow_interactive_review=True)
 
     if sub == "stack":
         if action == "watch":
             if _has_stack_watch_ping(tail):
                 return _block_or_allow_gerrit_mutation(
-                    "gerrit stack watch --ping / --ping-reviewers",
-                    actor_policy)
+                    "gerrit stack watch --ping / --ping-reviewers", actor_policy)
             return None
-        if action in ("", "status", "list"):
+        if action in ("", "list", "pre-upload", "status"):
             return None
-        return _block_or_allow_gerrit_mutation(f"gerrit stack {action}",
-                                               actor_policy)
+        return _block_or_allow_gerrit_mutation(
+            f"gerrit stack {action}", actor_policy,
+            allow_interactive_review=(action == "sync"))
 
     return None
 
@@ -343,13 +348,7 @@ def evaluate_gerrit_subcommand(
     sub = sub_raw.lower()
 
     if sub == "vote":
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: 'gerrit vote' and 'gerrit messages post' "
-            "do not support '--notify=OWNER' and trigger GMR Result: 6 email "
-            "rejections (b/567559614). Use 'emu-dev-cli gerrit reply' or "
-            "'gob-curl' with '\"notify\": \"OWNER\"' instead.",
-        )
+        return (False, _UNSAFE_NOTIFY_MSG)
 
     if sub in _GROUPED_GERRIT_SUBCMDS:
         tail_dyn = frozenset(
@@ -368,7 +367,11 @@ def evaluate_gerrit_subcommand(
         return None
 
     return _block_or_allow_gerrit_mutation(
-        f"gerrit {sub}", actor_policy, enforce_check_sub=sub)
+        f"gerrit {sub}",
+        actor_policy,
+        enforce_check_sub=sub,
+        allow_interactive_review=(sub in _GERRIT_INTERACTIVE_REVIEW_SUBCMDS),
+    )
 
 
 def _strip_critique_leading_flags(args: Sequence[str]) -> tuple[str, ...]:

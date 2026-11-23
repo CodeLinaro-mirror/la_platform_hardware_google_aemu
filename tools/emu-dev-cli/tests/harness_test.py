@@ -113,60 +113,54 @@ class HarnessGuardrailTest(unittest.TestCase):
 
     def test_gerrit_guardrail_blocks_unsafe_commands_and_missing_notify_owner(self) -> None:
         human_policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
+        locked_human = human_policy.with_overrides(disable_remote_mutation=True)
+        ambiguous_policy = ActorPolicy.for_testing(
+            actor_kind=ActorKind.AMBIGUOUS
+        )
         auto_policy = ActorPolicy.for_testing(
             actor_kind=ActorKind.AUTONOMOUS_AGENT,
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # Under HUMAN (can_mutate_remote=False), ALL mutating Gerrit CLIs and
-        # non-GET/HEAD REST calls are blocked even with --notify=OWNER.
-        for cmd in (
-            "gerrit vote 43134925 Code-Review=1",
-            "gerrit comments publish 43134925",
-            "gerrit comments publish --notify=OWNER 43134925",
-            'gob-curl -X POST -d \'{"message":"LGTM","notify":"OWNER"}\' '
-            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
-        ):
-            verdict = evaluate_gerrit_command(cmd, actor_policy=human_policy)
-            self.assertIsNotNone(verdict, msg=cmd)
-            self.assertFalse(verdict[0], msg=cmd)  # type: ignore[index]
+        # Under AMBIGUOUS or explicitly locked HUMAN (AEMU_DISABLE_REMOTE_MUTATION=1),
+        # ALL mutating Gerrit CLIs and non-GET/HEAD REST calls are blocked even with
+        # --notify=OWNER.
+        for pol in (locked_human, ambiguous_policy):
+            for cmd in (
+                "gerrit vote 43134925 Code-Review=1",
+                "gerrit reply 43134925",
+                "gerrit comments publish 43134925",
+                "gerrit comments publish --notify=OWNER 43134925",
+                'gob-curl -X POST -d \'{"message":"LGTM","notify":"OWNER"}\' '
+                "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
+            ):
+                verdict = evaluate_gerrit_command(cmd, actor_policy=pol)
+                self.assertIsNotNone(verdict, msg=f"{pol.actor_kind}: {cmd}")
+                self.assertFalse(verdict[0], msg=cmd)  # type: ignore[index]
 
-        # Under AUTONOMOUS_AGENT (can_mutate_remote=True), unsafe commands and
-        # missing notify=OWNER remain blocked while compliant calls are allowed.
-        v1 = evaluate_gerrit_command(
-            "gerrit vote 43134925 Code-Review=1", actor_policy=auto_policy
+        # Under verified interactive HUMAN (can_review_gerrit=True) and
+        # AUTONOMOUS_AGENT (can_mutate_remote=True), unsafe commands and missing
+        # notify=OWNER remain blocked while compliant review/reply calls pass.
+        cases = (
+            ("gerrit vote 43134925 Code-Review=1", False),
+            ("gerrit comments publish 43134925", False),
+            ("gerrit comments publish --notify=OWNER 43134925", True),
+            ('gob-curl -X POST -d \'{"message":"LGTM"}\' '
+             "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review", False),
+            ('gob-curl -X POST -d \'{"message":"LGTM","notify":"OWNER"}\' '
+             "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review", True),
+            ("emu-dev-cli gerrit reply 43134925 --comment-id c1 --resolve "
+             '--message "Done 测试_🚀_é"', True),
+            ('gob-curl -X POST -d \'{"message":"Done 测试_🚀_é","notify":"OWNER"}\' '
+             "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/1/review", True),
+            ("gerrit submit 43134925", False),
         )
-        self.assertIsNotNone(v1)
-        self.assertFalse(v1[0])  # type: ignore[index]
-
-        v2 = evaluate_gerrit_command(
-            "gerrit comments publish 43134925", actor_policy=auto_policy
-        )
-        self.assertIsNotNone(v2)
-        self.assertFalse(v2[0])  # type: ignore[index]
-
-        v3 = evaluate_gerrit_command(
-            "gerrit comments publish --notify=OWNER 43134925",
-            actor_policy=auto_policy,
-        )
-        self.assertIsNotNone(v3)
-        self.assertTrue(v3[0])  # type: ignore[index]
-
-        v4 = evaluate_gerrit_command(
-            'gob-curl -X POST -d \'{"message":"LGTM"}\' '
-            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
-            actor_policy=auto_policy,
-        )
-        self.assertIsNotNone(v4)
-        self.assertFalse(v4[0])  # type: ignore[index]
-
-        v5 = evaluate_gerrit_command(
-            'gob-curl -X POST -d \'{"message":"LGTM","notify":"OWNER"}\' '
-            "https://googleplex-android-review.git.corp.google.com/a/changes/123/revisions/current/review",
-            actor_policy=auto_policy,
-        )
-        self.assertIsNotNone(v5)
-        self.assertTrue(v5[0])  # type: ignore[index]
+        for pol in (human_policy, auto_policy):
+            for cmd, expected_allowed in cases:
+                with self.subTest(actor=pol.actor_kind, cmd=cmd):
+                    verdict = evaluate_gerrit_command(cmd, actor_policy=pol)
+                    self.assertIsNotNone(verdict)
+                    self.assertEqual(verdict[0], expected_allowed)  # type: ignore[index]
 
     def test_pre_tool_and_post_tool_update_session_ledger(self) -> None:
         conv_id = "conv-test-123"
@@ -597,46 +591,53 @@ class HarnessGuardrailTest(unittest.TestCase):
     def test_pre_tool_command_auto_rewrite_overwrite(self) -> None:
         conv_id = "conv-rewrite-1"
         human_policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
+        locked_human = human_policy.with_overrides(disable_remote_mutation=True)
+        ambiguous_policy = ActorPolicy.for_testing(
+            actor_kind=ActorKind.AMBIGUOUS
+        )
         auto_policy = ActorPolicy.for_testing(
             actor_kind=ActorKind.AUTONOMOUS_AGENT,
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # Under HUMAN (can_mutate_remote=False), gerrit comments publish is
+        # Under AMBIGUOUS or explicitly locked HUMAN, gerrit comments publish is
         # denied before rewriting and never auto-injected with --notify=OWNER.
-        denied_out = dispatch_hook_event(
-            HookEvent.PRE_TOOL.value,
-            {
-                "conversationId": conv_id,
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {"CommandLine": "gerrit comments publish 43134925"},
+        for deny_pol in (locked_human, ambiguous_policy):
+            denied_out = dispatch_hook_event(
+                HookEvent.PRE_TOOL.value,
+                {
+                    "conversationId": conv_id,
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "gerrit comments publish 43134925"},
+                    },
                 },
-            },
-            store=self.ledger_store,
-            actor_policy=human_policy,
-        )
-        self.assertEqual(denied_out["decision"], HookDecision.DENY.value)
-        self.assertNotIn("overwrite", denied_out)
+                store=self.ledger_store,
+                actor_policy=deny_pol,
+            )
+            self.assertEqual(denied_out["decision"], HookDecision.DENY.value)
+            self.assertNotIn("overwrite", denied_out)
 
-        # Under AUTONOMOUS_AGENT, post-guardrail rewrite injects --notify=OWNER.
-        gerrit_out = dispatch_hook_event(
-            HookEvent.PRE_TOOL.value,
-            {
-                "conversationId": conv_id,
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {"CommandLine": "gerrit comments publish 43134925"},
+        # Under HUMAN and AUTONOMOUS_AGENT, post-guardrail rewrite injects
+        # --notify=OWNER.
+        for allow_pol in (human_policy, auto_policy):
+            gerrit_out = dispatch_hook_event(
+                HookEvent.PRE_TOOL.value,
+                {
+                    "conversationId": conv_id,
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "gerrit comments publish 43134925"},
+                    },
                 },
-            },
-            store=self.ledger_store,
-            actor_policy=auto_policy,
-        )
-        self.assertEqual(gerrit_out["decision"], HookDecision.ALLOW.value)
-        self.assertEqual(
-            gerrit_out["overwrite"]["CommandLine"],
-            "gerrit comments publish --notify=OWNER 43134925",
-        )
+                store=self.ledger_store,
+                actor_policy=allow_pol,
+            )
+            self.assertEqual(gerrit_out["decision"], HookDecision.ALLOW.value)
+            self.assertEqual(
+                gerrit_out["overwrite"]["CommandLine"],
+                "gerrit comments publish --notify=OWNER 43134925",
+            )
 
         bazel_out = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
@@ -656,7 +657,7 @@ class HarnessGuardrailTest(unittest.TestCase):
             "bazel test --test_output=errors //emulator/libs/file:all",
         )
         ledger = self.ledger_store.load(conv_id)
-        self.assertEqual(ledger["stats"]["commands_rewritten"], 2)
+        self.assertEqual(ledger["stats"]["commands_rewritten"], 3)
 
     def test_post_tool_failure_enrichment_overwrite_result(self) -> None:
         conv_id = "conv-diag-1"

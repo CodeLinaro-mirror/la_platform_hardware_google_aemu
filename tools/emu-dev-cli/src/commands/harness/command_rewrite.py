@@ -19,7 +19,7 @@ Every rewrite anchors directly to a parsed top-level, non-query
 `ScannedShellSegment` token span so quoted strings (e.g. `git commit -m "..."`,
 `grep "bazel test"`), heredocs, comments, and `command -v`/`-V` lookups are
 never modified, and Gerrit `--notify=OWNER` auto-injection is skipped whenever
-`not actor_policy.can_mutate_remote`.
+`not actor_policy.can_review_gerrit`.
 """
 
 from __future__ import annotations
@@ -233,7 +233,7 @@ def can_rewrite_gerrit_comments_publish(
     actor_policy: ActorPolicy,
 ) -> bool:
     """Returns True if missing `--notify=OWNER` on `seg` can be injected."""
-    if not actor_policy.can_mutate_remote:
+    if not actor_policy.can_review_gerrit:
         return False
     return _find_gerrit_publish_insert_offset(command, seg) is not None
 
@@ -248,7 +248,7 @@ def rewrite_command_if_needed(
 
     Skips `is_lookup_query == True` (`command -v`/`-V`), quoted strings,
     comments, heredoc bodies, and nested substitutions. Skips Gerrit
-    `--notify=OWNER` auto-injection whenever `not actor_policy.can_mutate_remote`.
+    `--notify=OWNER` auto-injection whenever `not actor_policy.can_review_gerrit`.
     """
     if not command:
         return None
@@ -257,7 +257,7 @@ def rewrite_command_if_needed(
     policy = actor_policy if actor_policy is not None else resolve_actor_policy(
     )
 
-    if policy.can_mutate_remote:
+    if policy.can_review_gerrit:
         offsets = [
             ins for seg in parsed_segs
             if (ins := _find_gerrit_publish_insert_offset(command, seg)

@@ -126,6 +126,7 @@ _HUMAN = ActorPolicy.for_testing(
     can_mutate_remote=False,
     state_gate_mode=StateGateMode.ADVISORY,
 )
+_HUMAN_LOCKED = _HUMAN.with_overrides(disable_remote_mutation=True)
 _AMBIGUOUS = ActorPolicy.for_testing(
     actor_kind=ActorKind.AMBIGUOUS,
     can_mutate_remote=False,
@@ -727,11 +728,10 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                 _HUMAN,
             ))
 
-        # HUMAN / AMBIGUOUS deny ALL non-GET/HEAD across protected hosts.
-        for pol in (_HUMAN, _AMBIGUOUS):
+        # Locked HUMAN and AMBIGUOUS deny ALL non-GET/HEAD, even allowlisted
+        # Gerrit review/reviewer/attention/topic/hashtag routes.
+        for pol in (_HUMAN_LOCKED, _AMBIGUOUS):
             for exe, args in (
-                ("gob-curl",
-                 ["-X", "POST", f"{_AOSP_HOST}/a/changes/123/ready"]),
                 ("gob-curl",
                  ["-T", "f.txt", f"{_AOSP_HOST}/a/changes/123/topic"]),
                 ("gob-curl",
@@ -742,6 +742,32 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                  ["-d", "x=1", f"{_AOSP_HOST}/a/changes/123/hashtags"]),
                 ("gob-curl",
                  ["-X", "DELETE", f"{_AOSP_HOST}/a/changes/123/topic"]),
+                ("gob-curl", [
+                    "-X", "POST", "-d", '{"notify":"OWNER","message":"ok"}',
+                    f"{_AOSP_HOST}/a/changes/123/revisions/current/review"
+                ]),
+            ):
+                v = clf.classify_invocation(exe, args, pol)
+                with self.subTest(pol=pol.actor_kind.value,
+                                  locked=pol.remote_mutation_disabled,
+                                  exe=exe, args=args):
+                    self.assertIsNotNone(v)
+                    self.assertFalse(v[0])  # type: ignore[index]
+
+        # Interactive HUMAN denies non-allowlisted Gerrit routes (ready, submit),
+        # missing notify=OWNER, non-Gerrit protected hosts, and smuggling vectors.
+        for pol in (_HUMAN, _HUMAN_LOCKED, _AMBIGUOUS):
+            for exe, args in (
+                ("gob-curl",
+                 ["-X", "POST", f"{_AOSP_HOST}/a/changes/123/ready"]),
+                ("gob-curl", [
+                    "-X", "POST", "-d", '{"message":"ok"}',
+                    f"{_AOSP_HOST}/a/changes/123/revisions/current/review"
+                ]),
+                ("gob-curl", [
+                    "-X", "POST", "-d", '{"notify":"ALL","message":"ok"}',
+                    f"{_AOSP_HOST}/a/changes/123/revisions/current/review"
+                ]),
                 ("curl",
                  ["-X", "POST",
                   "https://critique.corp.google.com/api/comment"]),
@@ -806,33 +832,34 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                     self.assertIsNotNone(v)
                     self.assertFalse(v[0])  # type: ignore[index]
 
-        # AUTONOMOUS_AGENT ENFORCE allows exact route table & denies others.
-        ok_auto = clf.classify_invocation(
-            "gob-curl",
-            [
-                "-X",
-                "POST",
-                "-d",
-                '{"notify":"OWNER","message":"ok"}',
-                f"{_AOSP_HOST}/a/changes/platform%2Fhardware%2Fgoogle%2Faemu~43823532/revisions/current/review",
-            ],
-            _AUTO_ENFORCE,
-        )
-        self.assertTrue(ok_auto and ok_auto[0], msg=ok_auto)
-        # -L disallowed on non-GET/HEAD even for autonomous agent.
-        bad_redir = clf.classify_invocation(
-            "gob-curl",
-            [
-                "-L",
-                "-X",
-                "POST",
-                "-d",
-                '{"reviewer":"a@g.com"}',
-                f"{_AOSP_HOST}/a/changes/123/reviewers",
-            ],
-            _AUTO_ENFORCE,
-        )
-        self.assertFalse(bad_redir[0])  # type: ignore[index]
+        # Interactive HUMAN and AUTONOMOUS_AGENT ENFORCE both allow the exact
+        # Gerrit review route table with mandatory notify=OWNER.
+        for pol in (_HUMAN, _AUTO_ENFORCE):
+            ok_review = clf.classify_invocation(
+                "gob-curl",
+                [
+                    "-X",
+                    "POST",
+                    "-d",
+                    '{"notify":"OWNER","message":"ok"}',
+                    f"{_AOSP_HOST}/a/changes/platform%2Fhardware%2Fgoogle%2Faemu~43823532/revisions/current/review",
+                ],
+                pol,
+            )
+            self.assertTrue(ok_review and ok_review[0], msg=ok_review)
+            bad_redir = clf.classify_invocation(
+                "gob-curl",
+                [
+                    "-L",
+                    "-X",
+                    "POST",
+                    "-d",
+                    '{"reviewer":"a@g.com"}',
+                    f"{_AOSP_HOST}/a/changes/123/reviewers",
+                ],
+                pol,
+            )
+            self.assertFalse(bad_redir[0])  # type: ignore[index]
         # Non-Gerrit host mutation blocked under ENFORCE.
         bad_chat = clf.classify_invocation(
             "curl",
@@ -997,23 +1024,41 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
                                                      actor_policy=_HUMAN)
                 self.assertTrue(v is None or v[0], msg=str(v))
 
-        # Blocked under HUMAN (`not can_mutate_remote`).
-        for deny_cmd in (
+        # Safe non-destructive Gerrit review ops allowed under verified HUMAN,
+        # blocked under locked HUMAN (AEMU_DISABLE_REMOTE_MUTATION=1) and AMBIGUOUS.
+        for review_cmd in (
                 "gerrit reply 123",
                 "emu-dev-cli --json gerrit reply 123",
+                "emu-dev-cli gerrit upload 123",
+                "emu-dev-cli gerrit stack sync",
+                "gerrit comments publish --notify=OWNER 123",
+                "gerrit comments resolve 123",
+                "gerrit review 123",
+                "gerrit comment 123",
+                "gerrit resolve 123",
+        ):
+            with self.subTest(review_cmd=review_cmd):
+                v_ok = evaluate_gerrit_mutation_command(review_cmd,
+                                                        actor_policy=_HUMAN)
+                self.assertIsNotNone(v_ok)
+                self.assertTrue(v_ok[0], msg=str(v_ok))  # type: ignore[index]
+                for pol in (_HUMAN_LOCKED, _AMBIGUOUS):
+                    v_no = evaluate_gerrit_mutation_command(review_cmd,
+                                                            actor_policy=pol)
+                    self.assertIsNotNone(v_no)
+                    self.assertFalse(v_no[0], msg=str(v_no))  # type: ignore[index]
+
+        # Always blocked under HUMAN (`not can_mutate_remote`).
+        for deny_cmd in (
                 "emu-dev-cli cr ping-for-review 123",
                 "gerrit ping-for-review 123",
                 "gerrit stack watch 123 --ping alice",
                 "gerrit stack watch 123 --ping=alice",
                 "gerrit stack watch 123 --ping-reviewers",
                 "gerrit comments publish 123",
-                "gerrit comments publish --notify=OWNER 123",
-                "gerrit comments resolve 123",
+                "gerrit comments publish --notify=ALL 123",
                 "gerrit messages post 123 hi",
                 "gerrit vote 123 Code-Review+1",
-                "gerrit review 123",
-                "gerrit comment 123",
-                "gerrit resolve 123",
                 "gerrit submit 123",
                 "gerrit abandon 123",
                 "gerrilla 123",
@@ -1110,9 +1155,17 @@ class CommandRewriteAndPreToolOrderTest(unittest.TestCase):
 
     def test_rewrite_skips_human_gerrit_lookup_and_quoted_strings(self) -> None:
         self.assertIsNone(rewrite_command_if_needed("", actor_policy=_HUMAN))
-        self.assertIsNone(
-            rewrite_command_if_needed("gerrit comments publish 43134925",
-                                      actor_policy=_HUMAN))
+        for ro_pol in (_HUMAN_LOCKED, _AMBIGUOUS):
+            self.assertIsNone(
+                rewrite_command_if_needed("gerrit comments publish 43134925",
+                                          actor_policy=ro_pol))
+        self.assertEqual(
+            rewrite_command_if_needed(
+                "gerrit comments publish 43134925",
+                actor_policy=_HUMAN,
+            )[0],  # type: ignore[index]
+            "gerrit comments publish --notify=OWNER 43134925",
+        )
         self.assertEqual(
             rewrite_command_if_needed(
                 "gerrit comments publish 1 && gerrit comments publish 2",
@@ -1150,6 +1203,12 @@ class CommandRewriteAndPreToolOrderTest(unittest.TestCase):
         seg = list(
             iter_normalized_shell_segments("gerrit comments publish 1"))[0]
         self.assertFalse(
+            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
+                                                seg, _HUMAN_LOCKED))
+        self.assertFalse(
+            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
+                                                seg, _AMBIGUOUS))
+        self.assertTrue(
             can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
                                                 seg, _HUMAN))
         self.assertTrue(
@@ -1626,14 +1685,15 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(bad_method_res[0])
 
     def test_gerrit_cli_help_bypasses_and_mutation_facade(self) -> None:
-        # Help-flag bypasses after `--` or after value flags MUST be blocked!
+        # Help-flag bypasses after `--` or after value flags MUST NOT be
+        # mistaken for pure `--help`!
         for bypass in (
-                "gerrit reply 12345 -- --help",
-                "gerrit reply 12345 -m --help",
+                "gerrit submit 12345 -- --help",
+                "gerrit abandon 12345 -m --help",
                 "gerrit --host https://android-review.googlesource.com vote 12345",
                 "gerrit --host=https://android-review.googlesource.com vote 12345",
                 "gerrit --host",
-                "gerrit -v reply 12345",
+                "gerrit -v submit 12345",
                 "critique --format json readonly mutate",
                 "critique mutate --cl=123 -- --help",
                 "gerrilla -- --help",
@@ -1644,6 +1704,16 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                                                        actor_policy=_HUMAN)
                 self.assertIsNotNone(res)
                 self.assertFalse(res[0], msg=str(res))
+        for reply_bypass in (
+                "gerrit reply 12345 -- --help",
+                "gerrit reply 12345 -m --help",
+                "gerrit -v reply 12345",
+        ):
+            with self.subTest(reply_bypass=reply_bypass):
+                locked_res = evaluate_gerrit_mutation_command(
+                    reply_bypass, actor_policy=_HUMAN_LOCKED)
+                self.assertIsNotNone(locked_res)
+                self.assertFalse(locked_res[0], msg=str(locked_res))
 
         # Pure `--help` invocations allowed, plus leading bool flag before help.
         for ok_help in (
@@ -2408,17 +2478,11 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             "gerrit --gitiles-addr=https://g submit 123",
             "gerrit --bogus list",
             "gerrit commit-message set --change=123 --message=hi",
-            "gerrit reviewers add --change=123 alice@google.com",
-            "gerrit reviewers remove --change=123 alice@google.com",
-            "gerrit reviewers --change=123 --ready",
-            "gerrit attention add --change=123 --user=alice@google.com",
-            "gerrit attention remove --change=123 --user=alice@google.com",
             "gerrit findings post --change=123 --message=hi",
             "gerrit findings upload --change=123 --payload=/tmp/f.json",
             "gerrit topic my-topic --change=123",
             "gerrit hashtags --change=123 --add=tag",
             "gerrit upload-rationale --change=123 --payload=/tmp/r.json",
-            "gerrit comments update --change=123 --comment-id=c1 --message=x",
             "critique mail --cl=123",
             "critique submit --cl=123",
             "critique lgtm --cl=123",
@@ -2427,6 +2491,26 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             v = evaluate_gerrit_mutation_command(blocked, actor_policy=_HUMAN)
             self.assertIsNotNone(v, msg=blocked)
             self.assertFalse(v[0], msg=blocked)  # type: ignore[index]
+
+        # Interactive Gerrit review/reviewer/attention/comment-update CLI calls
+        # are allowed under verified HUMAN, denied under locked HUMAN / AMBIGUOUS.
+        for interactive_cmd in (
+            "gerrit reviewers add --change=123 alice@google.com",
+            "gerrit reviewers remove --change=123 alice@google.com",
+            "gerrit reviewers --change=123 --ready",
+            "gerrit attention add --change=123 --user=alice@google.com",
+            "gerrit attention remove --change=123 --user=alice@google.com",
+            "gerrit comments update --change=123 --comment-id=c1 --message=x",
+        ):
+            v_ok = evaluate_gerrit_mutation_command(
+                interactive_cmd, actor_policy=_HUMAN)
+            self.assertIsNotNone(v_ok, msg=interactive_cmd)
+            self.assertTrue(v_ok[0], msg=interactive_cmd)  # type: ignore[index]
+            for ro_pol in (_HUMAN_LOCKED, _AMBIGUOUS):
+                v_no = evaluate_gerrit_mutation_command(
+                    interactive_cmd, actor_policy=ro_pol)
+                self.assertIsNotNone(v_no, msg=interactive_cmd)
+                self.assertFalse(v_no[0], msg=interactive_cmd)  # type: ignore[index]
 
         for allowed_ro in (
             "gerrit --staging --gerrit-addr blade:gerrit --gitiles-addr https://g list",

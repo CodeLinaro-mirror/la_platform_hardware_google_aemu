@@ -94,8 +94,15 @@ def resolve_repo_actor_policy(
                 if override_policy is not None else resolve_actor_policy())
     if override_policy is None or override_policy is bound_policy:
         return bound_policy
+    should_disable = (
+        override_policy.remote_mutation_disabled
+        or (bound_policy.can_mutate_remote
+            and not override_policy.can_mutate_remote)
+        or (bound_policy.can_review_gerrit
+            and not override_policy.can_review_gerrit)
+    )
     return bound_policy.with_overrides(
-        disable_remote_mutation=not override_policy.can_mutate_remote,
+        disable_remote_mutation=should_disable,
         enforce_formal_state_gate=override_policy.is_enforce,
         reason="Monotonic narrowing from per-call repo upload actor_policy.",
     )
