@@ -408,6 +408,15 @@ emu-dev-cli stability history --limit 20
 emu-dev-cli workflow qualify-stability init [--target latest:emu-main-next --tier smoke]
 ```
 
+### 12.9 EmuTF Test-Loop Results (`emutf`)
+Forwards args to the `emutf_cli` prebuilt on gLinux (`boot-times`, `modules`, `regressions`, `results`, `archive`, `scheduler`, `perf`):
+```bash
+emu-dev-cli emutf boot-times --days=1 [--source=xts --loop=<loop>]
+emu-dev-cli --json emutf regressions
+emu-dev-cli emutf results --slowest --limit=5
+emu-dev-cli emutf -- --help
+```
+
 ### 13. Common Natural Language Requests & Agent Action Mapping
 | User Request | Target Command |
 | :--- | :--- |

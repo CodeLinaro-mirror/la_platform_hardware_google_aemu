@@ -68,6 +68,7 @@ from commands import (
     create,
     cts,
     docs,
+    emutf,
     fetch_build,
     flakiness,
     gerrit,
@@ -177,6 +178,7 @@ def main():
     create.register_parser(subparsers)
     cts.register_parser(subparsers)
     docs.register_parser(subparsers)
+    emutf.register_parser(subparsers)
     fetch_build.register_parser(subparsers, default_host)
     flakiness.register_parser(subparsers)
     gerrit.register_parser(subparsers)
