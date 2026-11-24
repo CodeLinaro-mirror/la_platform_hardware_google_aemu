@@ -45,6 +45,11 @@ import {
   PhysicalModelValue_PhysicalType,
   SensorServiceClientImpl,
 } from '../src/deprecated/v1/incubating/sensor_service';
+import {
+  SensorSession,
+  SensorSession_SensorRecord_PositionProto_PositionProvider,
+  SensorType,
+} from '../src/deprecated/v1/incubating/sensor_session';
 import { VehicleServiceClientImpl } from '../src/deprecated/v1/incubating/vehicle_service';
 import { VirtualSceneServiceClientImpl } from '../src/deprecated/v1/incubating/virtual_scene_service';
 import {
@@ -260,6 +265,42 @@ describe('generated client compatibility', () => {
     expect(transport.lastCall.service).toBe('android.emulation.control.UiController');
     expect(transport.lastCall.method).toBe('showExtendedControls');
     expect(status.visibilityChanged).toBe(true);
+  });
+
+  it('round-trips a recorded SensorSession proto', () => {
+    const encoded = SensorSession.encode(
+      SensorSession.fromPartial({
+        sessionMetadata: {
+          unixTimestampMs: 1700000000000,
+          sensors: [
+            SensorType.SENSOR_TYPE_CAR_PROPERTY,
+            SensorType.SENSOR_TYPE_PLATFORM_LOCATION,
+          ],
+          gnssStatusRegistered: true,
+        },
+        sensorRecords: [
+          {
+            timestampNs: 123456789,
+            locations: [
+              {
+                provider:
+                  SensorSession_SensorRecord_PositionProto_PositionProvider.GPS,
+                point: { latE7: 374179327, lngE7: -1220862334 },
+              },
+            ],
+            gnssStatuses: [{ numInView: 12, numUsedInFix: 8 }],
+          },
+        ],
+      })
+    ).finish();
+
+    const decoded = SensorSession.decode(encoded);
+
+    expect(decoded.sessionMetadata?.unixTimestampMs).toBe(1700000000000);
+    expect(decoded.sessionMetadata?.gnssStatusRegistered).toBe(true);
+    expect(decoded.sensorRecords).toHaveLength(1);
+    expect(decoded.sensorRecords[0].locations[0].point?.lngE7).toBe(-1220862334);
+    expect(decoded.sensorRecords[0].gnssStatuses[0].numUsedInFix).toBe(8);
   });
 });
 
