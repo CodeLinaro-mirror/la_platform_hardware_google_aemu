@@ -67,6 +67,7 @@ from commands import (
     crash,
     create,
     cts,
+    distribution,
     docs,
     emutf,
     fetch_build,
@@ -177,6 +178,7 @@ def main():
     crash.register_parser(subparsers)
     create.register_parser(subparsers)
     cts.register_parser(subparsers)
+    distribution.register_parser(subparsers)
     docs.register_parser(subparsers)
     emutf.register_parser(subparsers)
     fetch_build.register_parser(subparsers, default_host)
