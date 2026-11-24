@@ -127,7 +127,8 @@ service EmulatorController {
     // Sets the state of the GPS in the emulator. This operation is asynchronous
     // and executed on the main looper. It updates the emulator's GPS location
     // (latitude, longitude, altitude, speed, bearing, and satellites) and sets
-    // the timestamp.
+    // the timestamp. If `signal_enabled` is set, it also turns the GPS signal
+    // on or off.
     //
     // Note: Setting the GPS position will not be immediately reflected in the user
     // interface. Android typically samples GPS at 1 Hz.
@@ -1573,6 +1574,15 @@ message GpsState {
 
     // The number of satellites used to derive the fix
     int32 satellites = 7;
+
+    // Whether the emulated GPS receiver has a signal. While it is false the
+    // guest gets no location fixes, as if the device had lost its GPS signal,
+    // and `satellites` may read back as 0.
+    //
+    // Leave it unset in `setGps` to keep the current signal state. `getGps`
+    // always sets it on emulators that can toggle the signal, so a reply
+    // without it means the emulator cannot.
+    optional bool signal_enabled = 8;
 }
 
 message BatteryState {
