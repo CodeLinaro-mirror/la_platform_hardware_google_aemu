@@ -25,6 +25,7 @@ ts_proto_group(
         "//protos/services/incubating/avd:avd_service_ts_proto",
         "//protos/services/incubating/car:car_service_ts_proto",
         "//protos/services/incubating/car:sensor_session_ts_proto",
+        "//protos/services/incubating/car:vehicle_hal_ts_proto",
         "//protos/services/incubating/car:vehicle_service_ts_proto",
         "//protos/services/incubating/modem:modem_service_ts_proto",
         "//protos/services/incubating/recording:screen_recording_service_ts_proto",
