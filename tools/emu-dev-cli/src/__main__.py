@@ -64,6 +64,7 @@ for _dir, _front in [
 
 from commands import (
     build_times,
+    code_health,
     crash,
     create,
     cts,
@@ -175,6 +176,7 @@ def main():
 
     # Register subcommands
     build_times.register_parser(subparsers)
+    code_health.register_parser(subparsers)
     crash.register_parser(subparsers)
     create.register_parser(subparsers)
     cts.register_parser(subparsers)

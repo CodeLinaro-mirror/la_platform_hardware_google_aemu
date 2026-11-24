@@ -392,6 +392,16 @@ emu-dev-cli distribution files --branch emu-main-next --platform linux_x64 --top
 emu-dev-cli distribution publish --collect --upload-gcs
 ```
 
+### 12.11 Code Coverage & Code Health (`code-health`)
+Queries `emu-main-next` (Linux/macOS) & `studio-main` LCOV coverage, uncovered lines, history, and publishes [go/aemu-code-health](http://go/aemu-code-health):
+```bash
+emu-dev-cli code-health coverage [--platform macos]
+emu-dev-cli code-health uncovered goldfish/emulator/libs/file/file.cc
+emu-dev-cli code-health history goldfish --limit 25
+emu-dev-cli code-health excluded-tests
+emu-dev-cli code-health publish --upload-gcs
+```
+
 ### 13. Common Natural Language Requests & Agent Action Mapping
 | User Request | Target Command |
 | :--- | :--- |
