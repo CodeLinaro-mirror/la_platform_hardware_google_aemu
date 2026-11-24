@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
+from commands.otto.doctor_cmd import OttoDoctorCommand
 from commands.otto.status_cmd import OttoStatusCommand
 from core.command import CommandGroup
 
@@ -41,7 +42,7 @@ class OttoCommand(CommandGroup):
     subcommand_help = "Available otto subcommands"
 
     def __init__(self) -> None:
-        super().__init__((OttoStatusCommand(),))
+        super().__init__((OttoStatusCommand(), OttoDoctorCommand()))
 
 
 def register_parser(subparsers: Any) -> argparse.ArgumentParser:

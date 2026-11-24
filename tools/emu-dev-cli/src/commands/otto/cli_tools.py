@@ -38,6 +38,8 @@ DEFAULT_AGENT_IDENTITY_BIN = (
 DEFAULT_GCLOUD_PAR = "/google/bin/releases/cloud-sdk-build/gcloud.par"
 DEFAULT_STUBBY_BIN = "/usr/bin/stubby"
 DEFAULT_LOAS_CHECK_BIN = "/usr/bin/loas_check"
+DEFAULT_GCERTSTATUS_BIN = "/usr/bin/gcertstatus"
+DEFAULT_MARINA_BIN = "/google/bin/releases/jetski-devs/marina/marina"
 DEFAULT_GOB_CURL_BIN = "/usr/bin/gob-curl"
 DEFAULT_BASH_BIN = "/bin/bash"
 
@@ -56,6 +58,8 @@ _HTML_STYLE_SCRIPT_RE = re.compile(
 )
 _HTML_TITLE_RE = re.compile(r"<title\b[^>]*>([^<]*)</title>", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+# Real gob-curl error pages are under 2 KB; the cap bounds regex work on malformed bodies.
+MAX_GOB_CURL_ERROR_BODY_CHARS = 4096
 _FORBIDDEN_SHARED_SA_PREFIXES: tuple[str, ...] = (
     "capsule-sa-ar@",
     "insecure-cloudtop-shared-user@",
@@ -89,6 +93,8 @@ class OttoToolPaths:
     gcloud: str = "gcloud"
     stubby: str = DEFAULT_STUBBY_BIN
     loas_check: str = DEFAULT_LOAS_CHECK_BIN
+    gcertstatus: str = DEFAULT_GCERTSTATUS_BIN
+    marina: str = DEFAULT_MARINA_BIN
     gob_curl: str = "gob-curl"
     bash: str = "bash"
 
@@ -121,6 +127,12 @@ class OttoToolPaths:
             ),
             loas_check=_locate_executable(
                 "loas_check", (DEFAULT_LOAS_CHECK_BIN,), path_env=path_env
+            ),
+            gcertstatus=_locate_executable(
+                "gcertstatus", (DEFAULT_GCERTSTATUS_BIN,), path_env=path_env
+            ),
+            marina=_locate_executable(
+                "marina", (DEFAULT_MARINA_BIN,), path_env=path_env
             ),
             gob_curl=_locate_executable(
                 "gob-curl", (DEFAULT_GOB_CURL_BIN,), path_env=path_env
@@ -160,7 +172,7 @@ def first_non_empty_line(text: str, *, max_chars: int = 200) -> str:
 
 def summarize_gob_curl_error_body(raw_body: str, *, max_chars: int = 220) -> str:
     """Turns a `gob-curl` error body (HTML or plain text) into a one-line detail."""
-    raw = raw_body or ""
+    raw = (raw_body or "")[:MAX_GOB_CURL_ERROR_BODY_CHARS]
     title_m = _HTML_TITLE_RE.search(raw)
     if not title_m and not _HTML_TAG_RE.search(raw):
         return first_non_empty_line(raw, max_chars=max_chars) or "empty response"
@@ -193,6 +205,64 @@ def detect_loas_principal(
     combined = f"{result.stdout}\n{result.stderr}"
     match = _LOAS_ROLE_RE.search(combined)
     return match.group(1).strip() if match else None
+
+
+def mint_agent_oauth_token(
+    runner: ProcessRunner,
+    tools: OttoToolPaths,
+    *,
+    agent_email: str,
+    scope: str,
+) -> tuple[str | None, str | None]:
+    """Mints a narrow-scope OAuth2 token for `agent_email` via `CorpLogin.Exchange`.
+
+    Returns `(token, None)` on success or `(None, error_detail)` on failure.
+    Never falls back to `res.stdout` in error messages so a partial token
+    printed before timeout/failure cannot leak.
+    """
+    if "@" not in agent_email or not is_valid_email_domain(agent_email.split("@", 1)[1]):
+        return None, (
+            f"Invalid agent email '{agent_email}' for CorpLogin.Exchange; "
+            "verify roster email_domain matches ^[A-Za-z0-9.-]+$."
+        )
+    full_scope = (
+        scope
+        if scope.startswith("https://")
+        else f"https://www.googleapis.com/auth/{scope.strip()}"
+    )
+    request = (
+        f"target {{ scope: GAIA_USER name: '{agent_email}' }} "
+        f"target_credential {{ type: OAUTH2_TOKEN "
+        f"oauth2_attributes {{ scope: '{full_scope}' }} }}"
+    )
+    res = run_cli(
+        runner,
+        [
+            tools.stubby,
+            "--proto2",
+            "call",
+            "blade:sso",
+            "CorpLogin.Exchange",
+            request,
+        ],
+        timeout_sec=SHORT_CLI_TIMEOUT_SEC,
+    )
+    if not res.ok:
+        detail = first_non_empty_line(res.stderr) or (
+            "timed out" if res.timed_out else f"exit {res.returncode}"
+        )
+        return None, (
+            f"CorpLogin.Exchange failed for '{agent_email}' ({detail}); "
+            "verify LOAS2 credentials with loas_check or gcert."
+        )
+
+    match = _OAUTH2_TOKEN_RE.search(res.stdout)
+    if not match or not match.group(1).strip():
+        return None, (
+            f"CorpLogin.Exchange returned no oauth2_token for '{agent_email}'; "
+            "verify LOAS2 credentials with loas_check or gcert."
+        )
+    return match.group(1).strip(), None
 
 
 def _write_scoped_token_file(
@@ -278,42 +348,15 @@ class GcsAuthSession(AbstractContextManager[GcsAuthContext]):
         return Path(home_raw) / ".config" / "gcp"
 
     def _mint_agent_token_file(self, agent_email: str) -> tuple[Path | None, str | None]:
-        scope = f"https://www.googleapis.com/auth/{self._scope_suffix}"
-        request = (
-            f"target {{ scope: GAIA_USER name: '{agent_email}' }} "
-            f"target_credential {{ type: OAUTH2_TOKEN "
-            f"oauth2_attributes {{ scope: '{scope}' }} }}"
-        )
-        res = run_cli(
+        token_value, err = mint_agent_oauth_token(
             self._runner,
-            [
-                self._tools.stubby,
-                "--proto2",
-                "call",
-                "blade:sso",
-                "CorpLogin.Exchange",
-                request,
-            ],
-            timeout_sec=SHORT_CLI_TIMEOUT_SEC,
+            self._tools,
+            agent_email=agent_email,
+            scope=self._scope_suffix,
         )
-        if not res.ok:
-            detail = first_non_empty_line(res.stderr) or (
-                "timed out" if res.timed_out else f"exit {res.returncode}"
-            )
-            return None, (
-                f"CorpLogin.Exchange failed for '{agent_email}' ({detail}); "
-                "verify LOAS2 credentials with loas_check or gcert."
-            )
-
-        match = _OAUTH2_TOKEN_RE.search(res.stdout)
-        if not match or not match.group(1).strip():
-            return None, (
-                f"CorpLogin.Exchange returned no oauth2_token for '{agent_email}'; "
-                "verify LOAS2 credentials with loas_check or gcert."
-            )
-        return _write_scoped_token_file(
-            self._resolve_token_dir(), match.group(1).strip()
-        )
+        if err or not token_value:
+            return None, err or f"CorpLogin.Exchange returned no oauth2_token for '{agent_email}'"
+        return _write_scoped_token_file(self._resolve_token_dir(), token_value)
 
     def _open_human_auth(self, principal: str | None) -> GcsAuthContext:
         acct_res = run_cli(

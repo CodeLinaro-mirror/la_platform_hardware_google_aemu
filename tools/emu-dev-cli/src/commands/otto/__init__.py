@@ -14,6 +14,7 @@
 
 """Otto fleet status and diagnostics commands for `emu-dev-cli`."""
 
+from .doctor_cmd import OttoDoctorCommand
 from .parser import OttoCommand, register_parser
 from .roster import (
     DEFAULT_ROSTER_SNAPSHOT,
@@ -28,6 +29,7 @@ __all__ = [
     "DEFAULT_ROSTER_SNAPSHOT",
     "ENV_OTTO_ROSTER",
     "OttoCommand",
+    "OttoDoctorCommand",
     "OttoRoster",
     "OttoStatusCommand",
     "load_roster",

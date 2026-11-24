@@ -83,7 +83,8 @@ _HTTP_403_RE = re.compile(r"\b403\b")
 _HTTP_404_RE = re.compile(r"\b404\b")
 
 
-def _is_permission_denied(stderr: str, stdout: str) -> bool:
+def is_permission_denied(stderr: str, stdout: str) -> bool:
+    """Returns True when `gcloud storage` output reports an HTTP 403/permission denial."""
     combined = f"{stderr}\n{stdout}".lower()
     if _HTTP_403_RE.search(combined):
         return True
@@ -98,8 +99,11 @@ def _is_permission_denied(stderr: str, stdout: str) -> bool:
     )
 
 
+_is_permission_denied = is_permission_denied
+
+
 def _is_not_found(stderr: str, stdout: str) -> bool:
-    if _is_permission_denied(stderr, stdout):
+    if is_permission_denied(stderr, stdout):
         return False
     combined = f"{stderr}\n{stdout}".lower()
     if _HTTP_404_RE.search(combined):
