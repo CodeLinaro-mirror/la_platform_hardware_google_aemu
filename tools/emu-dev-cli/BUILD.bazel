@@ -179,6 +179,7 @@ py_library(
         ],
         allow_empty = True,
     ) + [
+        "//tools/android_emulator_resource_monitor:python_monitor_files",
         "//tools/emu-dev-cli/perf_probe:perf_probe.apk",
     ],
     # do not sort
@@ -190,6 +191,7 @@ py_library(
     deps = [
         ":emu_core",
         "//protos/aemu-grpc:aemu_grpc_lib",
+        "@pypi_aemu//psutil",
         "@pypi_aemu//pyyaml",
     ],
 )

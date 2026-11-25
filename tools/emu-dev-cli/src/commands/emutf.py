@@ -23,7 +23,6 @@ import argparse
 from collections.abc import Callable, Mapping, Sequence
 import os
 import shutil
-import signal
 from typing import Any
 
 from core.command import (
@@ -36,6 +35,7 @@ from core.command import (
 )
 from core.context import ExecutionContext
 from core.errors import ExecutionError, redact_command_args
+from core.process import describe_signal, why_not_runnable
 
 EMUTF_CLI_BINARY_NAME = "emutf_cli.par"
 DEFAULT_EMUTF_CLI_BIN = f"/google/bin/releases/emutf-cli/{EMUTF_CLI_BINARY_NAME}"
@@ -52,29 +52,6 @@ _ARGS_SEPARATOR = "--"
 _NARROW_QUERY_REMEDIATION = (
     "Narrow the query, for example with --days or --loop, and run it again."
 )
-
-
-def _describe_signal(sig_num: int) -> str:
-    """Returns a human-readable description of POSIX signal `sig_num`."""
-    try:
-        sig_name = signal.Signals(sig_num).name
-    except ValueError:
-        # Windows lacks SIGKILL in signal.Signals; keep test output uniform.
-        sig_name = "SIGKILL" if sig_num == 9 else None
-    if sig_name:
-        return f"signal {sig_num} ({sig_name})"
-    return f"signal {sig_num}"
-
-
-def _why_not_runnable(path: str) -> str | None:
-    """Returns why `path` cannot be run, or None if it is an executable file."""
-    if not os.path.exists(path):
-        return "does not exist"
-    if not os.path.isfile(path):
-        return "is not a file"
-    if not os.access(path, os.X_OK):
-        return "is not executable"
-    return None
 
 
 def resolve_emutf_cli_binary(
@@ -98,7 +75,7 @@ def resolve_emutf_cli_binary(
     env = os.environ if environ is None else environ
     override = env.get(ENV_EMUTF_CLI_BIN, "").strip()
     if override:
-        problem = _why_not_runnable(override)
+        problem = why_not_runnable(override)
         if problem:
             raise ExecutionError(
                 f"{ENV_EMUTF_CLI_BIN} is set to '{override}', which {problem}.",
@@ -111,7 +88,7 @@ def resolve_emutf_cli_binary(
         # Absolute, so that this very file is started: the process runner
         # would look a bare file name up on PATH.
         return os.path.abspath(override)
-    if _why_not_runnable(default_bin) is None:
+    if why_not_runnable(default_bin) is None:
         return default_bin
     # An environment that was passed in is the only one read: `which` would
     # turn to the PATH of this process if it got None.
@@ -235,7 +212,7 @@ class EmutfCommand(Command[argparse.Namespace, dict[str, Any]]):
             )
         if result.returncode < 0:
             shown_args = " ".join(redact_command_args(emutf_args))
-            sig_desc = _describe_signal(-result.returncode)
+            sig_desc = describe_signal(-result.returncode)
             raise ExecutionError(
                 f"emutf_cli was stopped by {sig_desc} (arguments: {shown_args}).",
                 remediation=_NARROW_QUERY_REMEDIATION,

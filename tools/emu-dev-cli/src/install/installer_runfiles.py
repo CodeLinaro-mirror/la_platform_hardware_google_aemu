@@ -29,6 +29,7 @@ from install.installer_fs_ops import (
     safe_symlink,
     safe_unlink_managed,
 )
+from install.resource_monitor_bundle import built_runfiles_candidates
 from install.user_home_fs import UserHomeFs
 
 LOGGER = logging.getLogger(__name__)
@@ -155,16 +156,7 @@ def extract_built_runfiles(
     user_fs: UserHomeFs | None = None,
 ) -> None:
     """Extracts runfiles artifacts (site-packages, protobuf, python, apk)."""
-    rf_candidates = [built_bin + ".runfiles"]
-    if built_bin.endswith("emu-dev-cli"):
-        rf_candidates.append(built_bin + "-backend.runfiles")
-    elif built_bin.endswith("emu-dev-cli.exe"):
-        base_bin = built_bin[:-4]
-        rf_candidates.extend([
-            base_bin + ".runfiles",
-            base_bin + "-backend.exe.runfiles",
-            base_bin + "-backend.runfiles",
-        ])
+    rf_candidates = built_runfiles_candidates(built_bin)
 
     for built_rf in rf_candidates:
         if not os.path.exists(built_rf):
