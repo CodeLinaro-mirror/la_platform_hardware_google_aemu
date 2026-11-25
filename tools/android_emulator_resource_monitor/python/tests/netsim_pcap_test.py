@@ -676,6 +676,7 @@ class TestNetsimPcapCaptureAndHarvest(NetsimPcapHarvestTestCase):
 
 class TestNetsimPcapDisambiguationAndTmpIni(test_support.MockedCmdTestCase):
 
+    @unittest.skipUnless(os.name == 'posix', 'uses POSIX ownership')
     def test_pcap_manager_trusts_sticky_root_tmp_ini_and_rejects_unsafe_paths(
             self):
         import stat

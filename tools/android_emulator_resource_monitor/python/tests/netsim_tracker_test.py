@@ -139,7 +139,12 @@ class TestNetsimTrackerStandaloneLifecycle(test_support.NetsimGlobalsTestCase):
     def test_netsim_tracker_unreadable_env_uses_monitor_env(self):
         import emulator_resource_monitor as erm
         with tempfile.TemporaryDirectory() as tmpdir, \
-                patch.dict(os.environ, {'TMPDIR': tmpdir, 'USER': 'user'}):
+                patch.dict(os.environ, {
+                    'TMPDIR': tmpdir,
+                    'TMP': tmpdir,
+                    'TEMP': tmpdir,
+                    'USER': 'user',
+                }):
             os.environ.pop('ANDROID_TMP', None)
             erm._LAST_NETSIMD_PROCS = [{
                 'pid': 9600,
@@ -163,7 +168,9 @@ class TestNetsimTrackerStandaloneLifecycle(test_support.NetsimGlobalsTestCase):
                 d['artifact_dir'],
                 erm.resolve_netsim_artifact_dir({
                     'TMPDIR': tmpdir,
-                    'USER': 'user'
+                    'TMP': tmpdir,
+                    'TEMP': tmpdir,
+                    'USER': 'user',
                 }))
 
 
@@ -3961,8 +3968,7 @@ class TestNetsimClientModeAndProvisionalIsolation(
                 0.4,
                 places=5)
 
-    def test_netsim_post_registration_symlink_foreign_art_dir_and_zero_guid_port_reset(
-            self):
+    def test_netsim_post_registration_symlink_and_zero_guid_port_reset(self):
         import emulator_resource_monitor as erm
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -4016,7 +4022,32 @@ class TestNetsimClientModeAndProvisionalIsolation(
                 self.assertIsNone(d_rec['grpc_port'])
                 self.assertIsNone(d_rec['version'])
 
-            # 2) Foreign (!same_user) daemon registered before monitor user's
+            # 2) AddChipByGuid with port 0 or >65535 clears stale
+            # pending_guid_port.
+            tailer = erm.NetsimLogTailer(os.path.join(tmpdir, 'guid.log'))
+            tailer.feed_line(
+                'netsim I 09-25 22:37:05.000 s.rs:1 - '
+                'DeviceActor: AddChipByGuid 1 for device 127.0.0.1:50001',
+                now_utc=float(_START))
+            self.assertIsNotNone(tailer.pending_guid_port)
+            tailer.feed_line(
+                'netsim I 09-25 22:37:05.100 s.rs:2 - '
+                'DeviceActor: AddChipByGuid 2 for device 127.0.0.1:0',
+                now_utc=float(_START) + 0.1)
+            self.assertIsNone(tailer.pending_guid_port)
+            tailer.feed_line(
+                'netsim I 09-25 22:37:05.100 s.rs:3 - '
+                'DeviceActor: AddChip 2 (kind WIFI) to device 2 (Phone2)',
+                now_utc=float(_START) + 0.1)
+            self.assertIsNone(tailer.chip_adds[-1]['peer_port'])
+
+    @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid'),
+                         'uses POSIX ownership')
+    def test_foreign_daemon_drops_monitor_owned_artifact_dir_once_created(self):
+        import emulator_resource_monitor as erm
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Foreign (!same_user) daemon registered before monitor user's
             # artifact_dir exists drops artifact_dir once created, avoiding
             # port/version theft, DUPLICATE_ARTIFACT_DIR, and exit harvest block.
             own_tmp = os.path.join(tmpdir, 'own_tmp')
@@ -4150,24 +4181,6 @@ class TestNetsimClientModeAndProvisionalIsolation(
             self.assertEqual(
                 tracker2.emulator_records['Phone_emulator-5554']['state'],
                 'DISCONNECTED')
-
-            # 3) AddChipByGuid with port 0 or >65535 clears stale pending_guid_port.
-            tailer = erm.NetsimLogTailer(os.path.join(tmpdir, 'guid.log'))
-            tailer.feed_line(
-                'netsim I 09-25 22:37:05.000 s.rs:1 - '
-                'DeviceActor: AddChipByGuid 1 for device 127.0.0.1:50001',
-                now_utc=float(_START))
-            self.assertIsNotNone(tailer.pending_guid_port)
-            tailer.feed_line(
-                'netsim I 09-25 22:37:05.100 s.rs:2 - '
-                'DeviceActor: AddChipByGuid 2 for device 127.0.0.1:0',
-                now_utc=float(_START) + 0.1)
-            self.assertIsNone(tailer.pending_guid_port)
-            tailer.feed_line(
-                'netsim I 09-25 22:37:05.100 s.rs:3 - '
-                'DeviceActor: AddChip 2 (kind WIFI) to device 2 (Phone2)',
-                now_utc=float(_START) + 0.1)
-            self.assertIsNone(tailer.chip_adds[-1]['peer_port'])
 
     def test_au10_netsim_01_part2_unattached_provisional_daemon_key_cleared_on_conflict_or_multi_daemon(
             self):
