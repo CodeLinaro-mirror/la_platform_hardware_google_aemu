@@ -79,8 +79,6 @@ FILE_EDIT_TOOL_NAMES: frozenset[str] = frozenset({
 })
 
 # Regex patterns for command inspection in PreToolUse / PostToolUse
-GIT_COMMIT_AMEND_PATTERN: re.Pattern[str] = re.compile(r"(?:^|\s)--amend\b")
-GIT_COMMIT_NO_EDIT_PATTERN: re.Pattern[str] = re.compile(r"(?:^|\s)--no-edit\b")
 GIT_COMMIT_MSG_FLAG_PATTERN: re.Pattern[str] = re.compile(
     r"(?:^|\s)-m\s+(?:\$'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|'([^']*)'|(\S+))"
 )
@@ -110,9 +108,6 @@ _EMU_CLI_CMD_RE: str = (
     rf"{_cli_exe_re(_EMU_CLI_NAME_RE, _BATCH_OR_EXE_EXT_RE)}"
 )
 
-GIT_COMMIT_FILE_FLAG_PATTERN: re.Pattern[str] = re.compile(
-    rf"(?:^|\s)(?:-F|--file)(?:=|\s+){_QUOTED_ARG_RE}"
-)
 HELP_FLAG_PATTERN: re.Pattern[str] = re.compile(r"(?:^|\s)(?:-h|--help)\b")
 REPO_UPLOAD_BRANCH_FLAG_PATTERN: re.Pattern[str] = re.compile(
     rf"(?:^|\s)--br(?:anch)?(?:=|\s+){_QUOTED_ARG_RE}"
@@ -168,13 +163,6 @@ _GIT_PRE_SUBCMD_OPTS_RE: str = (
 GIT_COMMIT_SEGMENT_PATTERN: re.Pattern[str] = re.compile(
     rf"{_SEGMENT_ENV_PREFIX_RE}{_segment_exe_re('git')}"
     rf"{_GIT_PRE_SUBCMD_OPTS_RE}\s+commit\b"
-)
-SHELL_ASSIGNMENT_PATTERN: re.Pattern[str] = re.compile(
-    r"(?:^|[;&|\s])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]*)"
-)
-# Output redirection (`>`, `>>`, `2>`) and `tee [-a]` targets anywhere in a command line.
-SHELL_WRITE_TARGET_PATTERN: re.Pattern[str] = re.compile(
-    rf"(?:(?<!\d)\d*>>?|\btee(?:\s+-a)?)\s*{_QUOTED_ARG_RE}"
 )
 
 EMU_LAUNCH_CMD_PATTERN: re.Pattern[str] = re.compile(

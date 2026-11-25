@@ -30,11 +30,7 @@ Implements Jetski Web & CLI lifecycle hooks:
 """
 
 from collections.abc import Sequence
-import os
 from pathlib import Path
-import re
-import string
-import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from commands.harness.code_guardrails import (
@@ -43,26 +39,19 @@ from commands.harness.code_guardrails import (
     extract_command_line,
     extract_tool_args,
     extract_tool_name,
-    find_goldfish_repo_root,
 )
 from commands.harness.command_rewrite import rewrite_command_if_needed
+from commands.harness.commit_guardrails import evaluate_git_commit_command
 from commands.harness.concurrency_test_check import build_concurrency_test_warning
 from commands.harness.constants import (
     AVD_FLAG_PATTERN,
     EMU_LAUNCH_CMD_PATTERN,
     EMU_TEARDOWN_CMD_PATTERN,
     FILE_EDIT_TOOL_NAMES,
-    GIT_COMMIT_AMEND_PATTERN,
-    GIT_COMMIT_FILE_FLAG_PATTERN,
-    GIT_COMMIT_MSG_FLAG_PATTERN,
-    GIT_COMMIT_NO_EDIT_PATTERN,
-    GIT_COMMIT_SEGMENT_PATTERN,
     HookDecision,
     HookEvent,
     LedgerEventKind,
-    SHELL_ASSIGNMENT_PATTERN,
     SHELL_COMMAND_TOOL_NAMES,
-    SHELL_WRITE_TARGET_PATTERN,
 )
 from commands.harness.diagnostics import enrich_post_tool_result
 from commands.harness.gerrit_mutation_guardrails import (
@@ -77,37 +66,12 @@ from commands.harness.session_binding import (
     record_pre_tool_workflow_snapshot,
 )
 from commands.harness.terminal_title import TerminalTitleUpdater
-from commands.harness.upload_guardrails import (
-    evaluate_upload_command,
-    first_regex_group,
-    resolve_command_cwd,
-)
-from commands.harness.upload_segment_checks import (
-    check_commit_segment_security,
-)
+from commands.harness.upload_guardrails import evaluate_upload_command
 from core.actor_policy import ActorPolicy, resolve_actor_policy
 from core.shell_segments import (
     ScannedShellSegment,
-    find_command_segment,
-    iter_normalized_shell_segments,
+    scan_normalized_shell_segments,
 )
-from lib import wiki_doc_lint
-
-
-def _load_commit_verifier():
-    """Dynamically loads commit_verifier from workflows/common/git_commit."""
-    try:
-        from workflows.common.git_commit import commit_verifier
-
-        return commit_verifier
-    except ImportError:
-        repo_root = Path(__file__).resolve().parents[3]
-        wf_parent = str(repo_root)
-        if wf_parent not in sys.path:
-            sys.path.append(wf_parent)
-        from workflows.common.git_commit import commit_verifier
-
-        return commit_verifier
 
 
 _extract_command_line = extract_command_line
@@ -136,242 +100,6 @@ def _extract_workspace_dir(payload: Dict[str, Any]) -> Optional[Path]:
         val = payload.get(key)
         if isinstance(val, str) and val.strip():
             return Path(val.strip()).expanduser()
-    return None
-
-
-def _unescape_inline_commit_paragraph(paragraph: str) -> str:
-    """Unescapes shell-escaped quotes and newlines from inline `-m` arguments."""
-    return (
-        paragraph.replace("\\n", "\n")
-        .replace("\\'", "'")
-        .replace('\\"', '"')
-    )
-
-
-_GIT_DIR_FLAG_RE = re.compile(
-    r'(?:git\s+-C\s+|cd\s+)(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|]+))'
-)
-
-
-def _evaluate_goldfish_doc_drift_for_commit(
-    command: str,
-) -> Optional[Tuple[bool, str]]:
-    """Checks for AGENTS.md / ARCHITECTURE.md drift when committing inside goldfish."""
-    match = _GIT_DIR_FLAG_RE.search(command)
-    if not match:
-        return None
-    raw_dir = match.group(1) or match.group(2) or match.group(3) or ""
-    if not raw_dir:
-        return None
-    target_dir = Path(raw_dir)
-    if not target_dir.is_dir():
-        return None
-
-    goldfish_root = find_goldfish_repo_root(target_dir)
-    if goldfish_root is None:
-        return None
-
-    scan_root = goldfish_root
-    if (
-        goldfish_root.parent.name == "generic"
-        and goldfish_root.parent.parent.name == "hardware"
-    ):
-        scan_root = goldfish_root.parent.parent.parent
-
-    report = wiki_doc_lint.lint_wiki_documents([str(scan_root)])
-    goldfish_issues = [
-        iss
-        for iss in report.get("issues", [])
-        if "goldfish" in iss.get("file", "") or scan_root == goldfish_root
-    ]
-    if goldfish_issues:
-        bullets = "\n".join(
-            f"  - [{iss['kind']}] {iss['file']}: {iss['message']}"
-            for iss in goldfish_issues[:5]
-        )
-        return (
-            False,
-            "Blocked by AEMU Harness Documentation Drift Guardrail:\n"
-            f"{bullets}\n"
-            "Tip: Update out-of-sync AGENTS.md / ARCHITECTURE.md references or run "
-            "'emu-dev-cli docs lint --fix' before committing.",
-        )
-    return None
-
-
-_SEMANTIC_COMMIT_BLOCK_PREFIX = "Blocked by AEMU Harness Semantic Commit Guardrail"
-
-
-def _expand_shell_word(word: str, command: str) -> Optional[str]:
-    """Expands `$VAR` / `${VAR}` and `~` in `word` the way the shell would.
-
-    Variables come from assignments in the same command line, which take precedence,
-    or from the environment. Returns None if a substitution remains unresolved.
-    """
-    assignments = {
-        name: value.strip("\"'") for name, value in SHELL_ASSIGNMENT_PATTERN.findall(command)
-    }
-    expanded = os.path.expanduser(
-        string.Template(word).safe_substitute(os.environ, **assignments)
-    )
-    if "$" in expanded or "`" in expanded:
-        return None
-    return expanded
-
-
-def _resolve_command_path(
-    raw_path: str,
-    command: str,
-    git_c_text: str,
-    default_cwd: Optional[Path],
-) -> Optional[Path]:
-    """Resolves a path argument of `command` to the absolute path the shell and git use.
-
-    Relative paths resolve against the working directory, a preceding `cd`, and any
-    `git -C` in `git_c_text`. Returns None if a shell variable cannot be resolved, so
-    the caller can skip validation instead of blocking on a path it cannot see.
-    """
-    expanded = _expand_shell_word(raw_path, command)
-    if expanded is None:
-        return None
-    return (resolve_command_cwd(command, git_c_text, default_cwd) / expanded).resolve()
-
-
-def _is_written_by_command(
-    message_path: Path,
-    command: str,
-    default_cwd: Optional[Path],
-) -> bool:
-    """Returns True if `command` redirects or tees output into `message_path`."""
-    for match in SHELL_WRITE_TARGET_PATTERN.finditer(command):
-        target = first_regex_group(match)
-        if target and _resolve_command_path(target, command, "", default_cwd) == message_path:
-            return True
-    return False
-
-
-def _find_git_commit_segment(command: str) -> Optional[str]:
-    """Returns the first top-level `git commit` segment of `command`, or None."""
-    found = find_command_segment(command, GIT_COMMIT_SEGMENT_PATTERN)
-    return None if found is None else found[1]
-
-
-def _evaluate_commit_message_file(
-    raw_path: str,
-    command: str,
-    commit_segment: str,
-    default_cwd: Optional[Path],
-    verifier: Any,
-) -> Tuple[bool, str]:
-    """Validates the `git commit -F` message file as git will read it.
-
-    Skips stdin (`-F -`) and paths with unresolvable shell variables. Blocks files that
-    the same command writes, because the PreToolUse hook runs before the command and
-    would otherwise validate a stale or missing file.
-    """
-    if raw_path == "-":
-        return True, "Skipped Semantic Commit validation: message is read from stdin (-F -)"
-    message_path = _resolve_command_path(raw_path, command, commit_segment, default_cwd)
-    if message_path is None:
-        return (
-            True,
-            "Skipped Semantic Commit validation: could not resolve shell variables in "
-            f"commit message path '{raw_path}'",
-        )
-    if _is_written_by_command(message_path, command, default_cwd):
-        return (
-            False,
-            f"{_SEMANTIC_COMMIT_BLOCK_PREFIX}: commit message file '{message_path}' (from -F "
-            f"'{raw_path}') is written by this same command, so the PreToolUse hook cannot "
-            "validate it before git reads it. Write the file in a separate command first, "
-            f"then run 'git commit -F {raw_path}' on its own.",
-        )
-    if not message_path.is_file():
-        return (
-            False,
-            f"{_SEMANTIC_COMMIT_BLOCK_PREFIX}: commit message file '{message_path}' (from -F "
-            f"'{raw_path}') does not exist when the PreToolUse hook runs. Create it in a "
-            "separate command before running 'git commit -F', or use "
-            "'emu-dev-cli workflow create-commit'.",
-        )
-    errors = verifier.validate_commit_message_file(message_path)
-    if errors:
-        bullet_errors = "\n".join(f"  - {err}" for err in errors)
-        return (
-            False,
-            f"{_SEMANTIC_COMMIT_BLOCK_PREFIX}:\n"
-            f"{bullet_errors}\n"
-            "Tip: Format the commit message as '<type>[optional scope]: <Description>' "
-            "with an explanatory body and 'Bug:' / 'Test:' footers, or use "
-            "'emu-dev-cli workflow create-commit' / 'emu-dev-cli workflow amend-commit'.",
-        )
-    return True, f"Verified Semantic Commit message file '{raw_path}'"
-
-
-def evaluate_git_commit_command(
-    command: str,
-    default_cwd: Optional[Path] = None,
-    *,
-    actor_policy: Optional[ActorPolicy] = None,
-    segments: Optional[Sequence[ScannedShellSegment]] = None,
-) -> Optional[Tuple[bool, str]]:
-    """Checks a shell command for direct `git commit` compliance with Semantic Commit rules."""
-    base_cwd = str((default_cwd or Path.cwd()).expanduser().resolve())
-    sec_verdict = check_commit_segment_security(
-        command,
-        block_prefix=_SEMANTIC_COMMIT_BLOCK_PREFIX,
-        initial_cwd=base_cwd,
-        actor_policy=actor_policy,
-        segments=segments,
-    )
-    if sec_verdict is not None:
-        return sec_verdict
-
-    commit_segment = _find_git_commit_segment(command)
-    if commit_segment is None:
-        return None
-
-    drift_verdict = _evaluate_goldfish_doc_drift_for_commit(command)
-    if drift_verdict is not None and not drift_verdict[0]:
-        return drift_verdict
-
-    has_amend = bool(GIT_COMMIT_AMEND_PATTERN.search(commit_segment))
-    has_no_edit = bool(GIT_COMMIT_NO_EDIT_PATTERN.search(commit_segment))
-    file_match = GIT_COMMIT_FILE_FLAG_PATTERN.search(commit_segment)
-    msg_matches = GIT_COMMIT_MSG_FLAG_PATTERN.findall(commit_segment)
-
-    if has_amend and has_no_edit and not file_match and not msg_matches:
-        return True, "Allowed git commit --amend --no-edit"
-
-    verifier = _load_commit_verifier()
-
-    if file_match:
-        return _evaluate_commit_message_file(
-            first_regex_group(file_match) or "",
-            command,
-            commit_segment,
-            default_cwd,
-            verifier,
-        )
-
-    if msg_matches:
-        paragraphs = [
-            _unescape_inline_commit_paragraph(m[0] or m[1] or m[2] or m[3])
-            for m in msg_matches
-        ]
-        combined_msg = "\n\n".join(paragraphs)
-        errors = verifier.validate_commit_message(combined_msg)
-        if errors:
-            bullet_errors = "\n".join(f"  - {err}" for err in errors)
-            return (
-                False,
-                f"{_SEMANTIC_COMMIT_BLOCK_PREFIX}:\n"
-                f"{bullet_errors}\n"
-                "Tip: Provide a multi-line message (subject, explanatory body, Bug:, Test:) "
-                "or run 'emu-dev-cli workflow create-commit' / 'emu-dev-cli workflow amend-commit'.",
-            )
-        return True, "Verified inline Semantic Commit message"
-
     return None
 
 
@@ -428,29 +156,24 @@ def handle_pre_tool_hook(
         return {"decision": HookDecision.ALLOW.value}
 
     default_cwd = _extract_workspace_dir(payload)
-    base_cwd = str((default_cwd or Path.cwd()).expanduser().resolve())
+    try:
+        base_cwd = str(
+            (default_cwd or Path.cwd()).expanduser().resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        base_cwd = str(default_cwd or ".")
     policy = actor_policy if actor_policy is not None else resolve_actor_policy()
-    segments = tuple(iter_normalized_shell_segments(command, initial_cwd=base_cwd))
+    scan = scan_normalized_shell_segments(command, initial_cwd=base_cwd)
+    segments = scan.segments
 
     for evaluator in (
         lambda cmd: evaluate_gerrit_command(
-            cmd,
-            actor_policy=policy,
-            segments=segments,
-            allow_missing_notify_rewrite=True,
-        ),
+            cmd, actor_policy=policy, segments=segments,
+            allow_missing_notify_rewrite=True),
         lambda cmd: evaluate_git_commit_command(
-            cmd,
-            default_cwd=default_cwd,
-            actor_policy=policy,
-            segments=segments,
-        ),
+            cmd, default_cwd=default_cwd, actor_policy=policy, scan=scan),
         lambda cmd: evaluate_upload_command(
-            cmd,
-            default_cwd=default_cwd,
-            actor_policy=policy,
-            segments=segments,
-        ),
+            cmd, default_cwd=default_cwd, actor_policy=policy,
+            segments=segments),
     ):
         verdict = evaluator(command)
         if verdict is None:

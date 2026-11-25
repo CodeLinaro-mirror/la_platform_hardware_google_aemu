@@ -972,7 +972,17 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
             "# Studio Plugin\n\nUses `//tools/adt/idea/missing_pkg:target`.\n",
             encoding="utf-8",
         )
-        msg_file = self._write_valid_doc_commit_msg()
+        msg_file = self.base_path / "studio_commit_msg.txt"
+        msg_file.write_text(
+            "[Lightbuild] Update Studio plugin playbook\n"
+            "\n"
+            "Explain plugin target references without touching goldfish.\n"
+            "\n"
+            "Bug: 485291270\n"
+            "Test: bazel test //tools/vendor/google/...\n"
+            "Change-Id: I1234567890abcdef1234567890abcdef12345678\n",
+            encoding="utf-8",
+        )
         vendor_commit_cmd = f'cd "{vendor_google}" && git commit -F "{msg_file}"'
         verdict_vendor = evaluate_git_commit_command(vendor_commit_cmd)
         self.assertIsNotNone(verdict_vendor)
