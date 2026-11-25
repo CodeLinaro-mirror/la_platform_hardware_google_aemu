@@ -2671,8 +2671,7 @@ class TestHostDiscoveryIniAndExternalNumbers(unittest.TestCase):
             erm._resolve_group_avd('Pixel_9_API_35', 'dummy', 'Pixel 9 Pro'),
             'Pixel_9_API_35')
 
-    def test_placeholder_dummy_avd_overridden_across_hierarchy_accumulation_and_cache(
-            self):
+    def test_placeholder_dummy_avd_overridden_across_hierarchy_and_cache(self):
         import emulator_resource_monitor as erm
 
         # Multi-process case: @dummy launcher appears before its worker on

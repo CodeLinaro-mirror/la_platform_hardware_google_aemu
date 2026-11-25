@@ -910,7 +910,8 @@ class TestGuestAdbErrorAndSudoValidation(test_support.MockedCmdTestCase):
         top_with_offline_proc = (
             'Tasks: 120 total, 1 running, 119 sleeping\n'
             '400%cpu  40%user   0%nice  20%sys 340%idle\n'
-            ' 1234 u0_a120 20 0 1G 100M 50M S 0.0 2.0 0:01 com.example.offline\n'
+            ' 1234 u0_a120 20 0 1G 100M 50M S 0.0 2.0 0:01 '
+            'com.example.offline\n'
         )
         with patch('emulator_resource_monitor.run_cmd',
                    side_effect=[good_batch, top_with_offline_proc]):

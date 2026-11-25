@@ -5492,7 +5492,7 @@ class TestNetsimWindowsTrackerAndLoggedIniGate(unittest.TestCase):
             # Frozen dataclass enforces immutability.
             with self.assertRaises(dataclasses.FrozenInstanceError):
                 snap.restart_count = 99  # type: ignore[misc]
-            # Client-mode daemon excluded; remaining sorted by (create_time, pid).
+            # Client daemon excluded; remaining sorted by (create_time, pid).
             self.assertEqual([d.pid for d in snap.daemons], [100, 200])
             self.assertEqual(snap.daemons[0].status, erm.DaemonStatus.ORPHANED)
             self.assertEqual(snap.daemons[1].status, erm.DaemonStatus.RUNNING)
@@ -5505,11 +5505,11 @@ class TestNetsimWindowsTrackerAndLoggedIniGate(unittest.TestCase):
             self.assertEqual([f.path for f in snap.pcap.files],
                              ['a.pcap', 'b.pcap'])
 
-            # Single source of truth: text formatting equals snapshot formatting.
+            # Single source of truth: text output matches snapshot output.
             self.assertEqual(tracker.format_summary_sections(now_mono=15.0),
                              tracker.format_summary_sections_for_snapshot(snap))
 
-            # Device filter scopes emulators while preserving host-wide daemons/stale_inis.
+            # Device filter scopes emulators while keeping host-wide daemons.
             target = erm.DeviceTarget.parse('Z Phone')
             scoped = tracker.build_summary_snapshot(now_mono=15.0,
                                                     device_filter=target)
