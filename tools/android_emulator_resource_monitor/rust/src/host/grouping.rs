@@ -12,7 +12,7 @@ const TCP_LISTEN_STATE_HEX: &str = "0A";
 const HIERARCHY_PROPAGATION_PASSES: usize = 2;
 
 fn is_emulator_console_port(port: u16) -> bool {
-    EMU_CONSOLE_PORT_RANGE.contains(&port) && port % 2 == 0
+    EMU_CONSOLE_PORT_RANGE.contains(&port) && port.is_multiple_of(2)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
