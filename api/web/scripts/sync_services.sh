@@ -108,6 +108,7 @@ cp "${WEB_DIR}/node_modules/@android/emulator-services/google/protobuf/empty.ts"
 
 copy_bazel_proto_file "protos/services/incubating/avd/avd_service.ts" "${INCUBATING_DEST_DIR}/avd_service.ts"
 copy_bazel_proto_file "protos/services/incubating/car/car_service.ts" "${INCUBATING_DEST_DIR}/car_service.ts"
+copy_bazel_proto_file "protos/services/incubating/car/VehicleHalProto.ts" "${INCUBATING_DEST_DIR}/VehicleHalProto.ts"
 copy_bazel_proto_file "protos/services/incubating/car/sensor_session.ts" "${INCUBATING_DEST_DIR}/sensor_session.ts"
 copy_bazel_proto_file "protos/services/incubating/car/vehicle_service.ts" "${INCUBATING_DEST_DIR}/vehicle_service.ts"
 copy_bazel_proto_file "protos/services/incubating/modem/modem_service.ts" "${INCUBATING_DEST_DIR}/modem_service.ts"

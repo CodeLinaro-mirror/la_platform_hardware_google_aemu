@@ -33,6 +33,13 @@ import {
 } from '../src/deprecated/v1/incubating/avd_service';
 import { CarServiceClientImpl } from '../src/deprecated/v1/incubating/car_service';
 import {
+  EmulatorMessage,
+  MsgType,
+  Status,
+  VehicleAreaConfig,
+  VehiclePropStatus,
+} from '../src/deprecated/v1/incubating/VehicleHalProto';
+import {
   CellInfo,
   CellInfo_CellStandard,
   CellSignalStrength_CellSignalLevel,
@@ -301,6 +308,63 @@ describe('generated client compatibility', () => {
     expect(decoded.sensorRecords).toHaveLength(1);
     expect(decoded.sensorRecords[0].locations[0].point?.lngE7).toBe(-1220862334);
     expect(decoded.sensorRecords[0].gnssStatuses[0].numUsedInFix).toBe(8);
+  });
+
+  it('round-trips a VehicleHalProto EmulatorMessage', () => {
+    const samplePropertyId = 0x11200407;
+    const globalAreaId = 0;
+    const int64Min = -9223372036854775808n;
+    const int64Max = 9223372036854775807n;
+    const sampleTimestampNs = 1700000000123456789n;
+
+    // Proto2 required fields with value 0 must still be emitted on the wire.
+    const getConfigWire = EmulatorMessage.encode(
+      EmulatorMessage.fromPartial({ msgType: MsgType.GET_CONFIG_CMD })
+    ).finish();
+    expect(Array.from(getConfigWire)).toEqual([0x08, 0x00]);
+    expect(EmulatorMessage.decode(getConfigWire).msgType).toBe(MsgType.GET_CONFIG_CMD);
+
+    const globalAreaWire = VehicleAreaConfig.encode(
+      VehicleAreaConfig.fromPartial({
+        areaId: globalAreaId,
+        minInt64Value: int64Min,
+        maxInt64Value: int64Max,
+      })
+    ).finish();
+    expect(globalAreaWire.length).toBeGreaterThan(0);
+    const decodedArea = VehicleAreaConfig.decode(globalAreaWire);
+    expect(decodedArea.areaId).toBe(globalAreaId);
+    expect(decodedArea.minInt64Value).toBe(int64Min);
+    expect(decodedArea.maxInt64Value).toBe(int64Max);
+
+    const encoded = EmulatorMessage.encode(
+      EmulatorMessage.fromPartial({
+        msgType: MsgType.SET_PROPERTY_CMD,
+        status: Status.RESULT_OK,
+        value: [
+          {
+            prop: samplePropertyId,
+            areaId: globalAreaId,
+            timestamp: sampleTimestampNs,
+            status: VehiclePropStatus.AVAILABLE,
+            int32Values: [1],
+            int64Values: [int64Min, int64Max],
+          },
+        ],
+      })
+    ).finish();
+
+    const decoded = EmulatorMessage.decode(encoded);
+
+    expect(decoded.msgType).toBe(MsgType.SET_PROPERTY_CMD);
+    expect(decoded.status).toBe(Status.RESULT_OK);
+    expect(decoded.value).toHaveLength(1);
+    expect(decoded.value[0].prop).toBe(samplePropertyId);
+    expect(decoded.value[0].areaId).toBe(globalAreaId);
+    expect(decoded.value[0].timestamp).toBe(sampleTimestampNs);
+    expect(decoded.value[0].status).toBe(VehiclePropStatus.AVAILABLE);
+    expect(decoded.value[0].int32Values).toEqual([1]);
+    expect(decoded.value[0].int64Values).toEqual([int64Min, int64Max]);
   });
 });
 

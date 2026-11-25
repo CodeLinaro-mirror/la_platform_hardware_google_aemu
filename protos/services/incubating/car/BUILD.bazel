@@ -131,3 +131,34 @@ ts_proto_library(
     has_grpc = False,
     proto = ":sensor_session_proto",
 )
+
+proto_library(
+    name = "vehicle_hal_proto",
+    srcs = ["VehicleHalProto.proto"],
+    strip_import_prefix = "",
+)
+
+cc_proto_library(
+    name = "vehicle_hal_cc_proto",
+    deps = [":vehicle_hal_proto"],
+)
+
+java_proto_library(
+    name = "vehicle_hal_java_proto",
+    deps = [":vehicle_hal_proto"],
+)
+
+py_proto_library(
+    name = "vehicle_hal_py_proto",
+    deps = [":vehicle_hal_proto"],
+)
+
+ts_proto_library(
+    name = "vehicle_hal_ts_proto",
+    has_grpc = False,
+    proto = ":vehicle_hal_proto",
+    ts_proto_opts = [
+        "noDefaultsForOptionals=true",
+        "forceLong=bigint",
+    ],
+)
