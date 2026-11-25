@@ -42,6 +42,7 @@ from commands.mcp.arguments import (
     parse_tool_arguments,
     tool_parameters,
 )
+from commands.monitor import MonitorRecordCommand, MonitorSnapshotCommand
 from commands.perf import PerfCompareCommand
 from commands.tidy import TidyCheckCommand
 from core.command import Command, CommandGroup
@@ -369,6 +370,41 @@ def default_tools() -> tuple[ToolSpec, ...]:
                 "which can take minutes."
             ),
             command=TidyCheckCommand,
+            open_world=False,
+        ),
+        ToolSpec(
+            name="monitor_snapshot",
+            title="Emulator resource snapshot",
+            description=(
+                "Capture a single-tick host, emulator, guest, and netsim telemetry "
+                "snapshot (schema_version 1 JSON) from the Android Emulator Resource "
+                "Monitor. Optionally scope guest telemetry to one serial or AVD via device."
+            ),
+            command=MonitorSnapshotCommand,
+            hidden=frozenset({"adb_path", "csv", "out_dir", "no_summary", "backend"}),
+            read_only=True,
+            open_world=False,
+        ),
+        ToolSpec(
+            name="monitor_record",
+            title="Bounded emulator resource capture",
+            description=(
+                "Record host, emulator, guest, and netsim telemetry for a bounded "
+                "duration in seconds and return aggregated avg/p95/peak metrics "
+                "(schema_version 1 JSON). Always requires duration."
+            ),
+            command=MonitorRecordCommand,
+            hidden=frozenset({
+                "adb_path",
+                "headless",
+                "csv",
+                "out_dir",
+                "no_summary",
+                "netsim_pcap",
+                "netsim_pcap_max_mb",
+                "backend",
+            }),
+            read_only=True,
             open_world=False,
         ),
     )

@@ -402,6 +402,15 @@ emu-dev-cli code-health excluded-tests
 emu-dev-cli code-health publish --upload-gcs
 ```
 
+### 12.12 Resource Monitor (`monitor`)
+Telemetry (`schema_version: 1` JSON):
+```bash
+emu-dev-cli --json monitor snapshot [--device <id>]
+emu-dev-cli --json monitor record --duration 15
+emu-dev-cli monitor live [--device <id>]
+emu-dev-cli monitor raw -- --help
+```
+
 ### 13. Common Natural Language Requests & Agent Action Mapping
 | User Request | Target Command |
 | :--- | :--- |

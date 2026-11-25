@@ -79,6 +79,7 @@ from commands import (
     launch,
     mcp,
     mesh,
+    monitor,
     otto,
     perf,
     sbom,
@@ -193,6 +194,7 @@ def main():
     launch.register_parser(subparsers)
     bind_command(subparsers, mcp.McpCommand())
     mesh.register_parser(subparsers)
+    monitor.register_parser(subparsers)
     otto.register_parser(subparsers)
     perf.register_parser(subparsers)
     sbom.register_parser(subparsers)
