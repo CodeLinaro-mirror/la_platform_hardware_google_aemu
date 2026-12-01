@@ -31,7 +31,7 @@ from commands.otto.cli_tools import (
     run_cli,
 )
 from commands.otto.roster import AgentEntry, GcsConfig, OttoRoster, normalize_gcs_prefix
-from core.process import ProcessRunner
+from core.process import COMMAND_NOT_FOUND_EXIT_CODE, ProcessRunner
 
 
 @dataclass(frozen=True)
@@ -86,6 +86,8 @@ _HTTP_404_RE = re.compile(r"\b404\b")
 def is_permission_denied(stderr: str, stdout: str) -> bool:
     """Returns True when `gcloud storage` output reports an HTTP 403/permission denial."""
     combined = f"{stderr}\n{stdout}".lower()
+    if "permission denied executing" in combined:
+        return False
     if _HTTP_403_RE.search(combined):
         return True
     return any(
@@ -102,16 +104,22 @@ def is_permission_denied(stderr: str, stdout: str) -> bool:
 _is_permission_denied = is_permission_denied
 
 
-def _is_not_found(stderr: str, stdout: str) -> bool:
+def is_not_found(stderr: str, stdout: str) -> bool:
+    """Returns True when `gcloud storage` output reports an HTTP 404/not-found error."""
     if is_permission_denied(stderr, stdout):
         return False
     combined = f"{stderr}\n{stdout}".lower()
+    if "executable not found" in combined:
+        return False
     if _HTTP_404_RE.search(combined):
         return True
     return any(
         needle in combined
         for needle in ("not found", "does not exist", "matched no")
     )
+
+
+_is_not_found = is_not_found
 
 
 def _read_single_doctor_verdict(
@@ -204,7 +212,11 @@ def _read_doctor_folder_verdicts(
         env=auth.env,
     )
     if not ls_res.ok:
-        if _is_not_found(ls_res.stderr, ls_res.stdout):
+        if (
+            not ls_res.timed_out
+            and ls_res.returncode != COMMAND_NOT_FOUND_EXIT_CODE
+            and _is_not_found(ls_res.stderr, ls_res.stdout)
+        ):
             return {}, None
         detail = (
             first_non_empty_line(ls_res.stderr)
@@ -267,7 +279,12 @@ def _describe_self_folder(
         or first_non_empty_line(desc_res.stdout)
         or f"managed-folders describe exited {desc_res.returncode}"
     )
-    status = "missing" if _is_not_found(desc_res.stderr, desc_res.stdout) else "error"
+    is_missing = (
+        not desc_res.timed_out
+        and desc_res.returncode != COMMAND_NOT_FOUND_EXIT_CODE
+        and _is_not_found(desc_res.stderr, desc_res.stdout)
+    )
+    status = "missing" if is_missing else "error"
     return GcsFolderStatus(
         folder=agent.gcs_folder,
         status=status,
