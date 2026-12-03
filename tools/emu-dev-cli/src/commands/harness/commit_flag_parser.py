@@ -389,6 +389,12 @@ def validate_commit_trailers(
             if key.upper() in spec.forbidden_trailers:
                 errors.append(
                     f"--trailer has forbidden trailer '{key.upper()}'.")
+            if key.upper() == "ORIGINAL_AUTHOR":
+                errors.append(
+                    "--trailer must not set 'ORIGINAL_AUTHOR' (Git places "
+                    "--trailer inside the bottom trailer block; put "
+                    "'ORIGINAL_AUTHOR=<ldap>' in its own paragraph above the "
+                    "blank line before footers).")
             if key.lower() in spec.forbidden_colon_trailers:
                 errors.append(f"--trailer has forbidden trailer '{key}:' "
                               f"(not allowed in {spec.display_name} commits).")

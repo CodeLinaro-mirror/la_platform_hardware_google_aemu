@@ -27,9 +27,9 @@ Before writing any new utility, helper, test server, parser, or socket wrapper i
 
 ## 4. Commit Message Dialects & Gerrit Notification Safety
 - **Emulator Repos (`hardware/generic/goldfish`, `hardware/google/aemu`, `external/qemu`)**: Follow `emu-dev-cli workflow create-commit` / `amend-commit` Semantic Commit rules:
-  - Subject (`<= 50` chars): `<type>[optional scope]: <Description>` where `<type>` is one of `feat`, `fix`, `build`, `docs`, `chore`, `test`, `refactor`, `perf`, `style`, `<Description>` starts with a capital letter in imperative mood, and has no trailing period.
-  - Blank line followed by a mandatory explanatory body (`<= 72` chars per line) explaining *what* and *why* (not just *how*).
-  - Required footers: `Bug: <id|N/A>`, `Test: <command>`, and `Change-Id: I...` (plus `BREAKING CHANGE: <description>` when applicable).
+  - Subject (`<= 72` chars, `<= 50` preferred): `<type>[optional scope]: <Description>` where `<type>` is one of `feat`, `fix`, `build`, `docs`, `chore`, `test`, `refactor`, `perf`, `style`, `<Description>` starts with a capital letter in imperative mood, and has no trailing period.
+  - Blank line followed by a mandatory explanatory body (`<= 72` chars per line, total commit message `<= 150` words) explaining *what* and *why* (not just *how*).
+  - Required footers: `Bug: <id|N/A>`, `Test: <command>`, and `Change-Id: I...` (plus `BREAKING CHANGE: <description>` when applicable). Optional `ORIGINAL_AUTHOR=<ldap>` may appear only on its own paragraph above the blank line preceding the Git trailer block, never inside the bottom trailer block.
 - **Android Studio (`studio-main`: `tools/adt/idea`, `tools/base`, `tools/vendor/google`)**: Follow `STUDIO_BRACKET` rules (`[Feature] Summary` subject `<= 72` chars, body lines `<= 72` chars, `Bug:` + `Test:` footers, and no `Flag:` trailer).
-- **Universal Trailer Ban**: Never include `Tag=`, `TAG=`, or `CONV=` trailers in commit messages or CL descriptions.
+- **Universal Trailer Ban**: Never include `Tag=`, `TAG=`, `CONV=`, `CONVERSATION=`, or `AGY=` trailers in commit messages or CL descriptions.
 - **Gerrit Notification Guardrail (`b/567559614`)**: Every Gerrit comment, review, or vote mutation must scope notifications to `OWNER` (`--notify=OWNER` or `"notify": "OWNER"`). Prefer `emu-dev-cli gerrit` subcommands.

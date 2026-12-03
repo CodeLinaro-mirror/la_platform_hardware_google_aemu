@@ -329,6 +329,12 @@ class CommitFlagParserUnitTest(unittest.TestCase):
             (f"Notes: touches {sample_restricted_codename()}",), platform)
         self.assertEqual(len(c_errs), 1)
         self.assertIn("restricted hardware codename", c_errs[0])
+        aemu = get_dialect_spec(CommitDialect.AEMU_SEMANTIC)
+        for bad_oa in ("ORIGINAL_AUTHOR=joe_username", "original_author: joe_username"):
+            with self.subTest(bad_oa=bad_oa):
+                _, oa_errs = validate_commit_trailers((bad_oa,), aemu)
+                self.assertEqual(len(oa_errs), 1)
+                self.assertIn("ORIGINAL_AUTHOR", oa_errs[0])
 
 
 if __name__ == "__main__":

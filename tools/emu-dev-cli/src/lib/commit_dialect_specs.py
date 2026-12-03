@@ -69,9 +69,11 @@ BUG_LINE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:(?:b/)?\d+(?:[ \t]*,[ \t]*(?:b/)?\d+)*|N/A|None)[ \t]*\r?$")
 TEST_LINE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?im)^[ \t]*Test:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$")
+ORIGINAL_AUTHOR_LINE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^[ \t]*ORIGINAL_AUTHOR[ \t]*=(.*)$", re.IGNORECASE)
 
 UNIVERSAL_FORBIDDEN_EQ_TRAILERS: Final[frozenset[str]] = frozenset(
-    {"AGY", "CONV", "CONVERSATION", "ORIGINAL_AUTHOR", "TAG"})
+    {"AGY", "CONV", "CONVERSATION", "TAG"})
 
 # Hex-encoded confidential device codenames checked under go/xr-banned-word.
 # Stored encoded so checked-in sources contain zero bare codename literals.
@@ -204,15 +206,15 @@ def _build_dialect_specs() -> Mapping[CommitDialect, DialectSpec]:
                 display_name="Emulator Semantic",
                 subject_format="semantic",
                 preferred_subject_len=50,
-                max_subject_len=50,
+                max_subject_len=72,
                 max_line_len=72,
                 allowed_types=ALLOWED_SEMANTIC_TYPES,
                 project_patterns=_AEMU_PATTERNS,
                 rel_path_prefixes=_AEMU_PATTERNS,
                 remediation_hint=(
                     "Reword with `git commit --amend` using '<type>(<scope>): "
-                    "<Description>' (<=50 chars), body <=72 chars, and "
-                    "Bug:/Test:/Change-Id: footers."),
+                    "<Description>' (<=50 chars preferred, <=72 max), body "
+                    "<=72 chars, and Bug:/Test:/Change-Id: footers."),
                 metadata={"commit_tool": "git"}),
         CommitDialect.STUDIO_BRACKET:
             DialectSpec(
@@ -465,9 +467,9 @@ __all__ = [
     "CommitDialect", "CommitIssue", "CommitMessageParts",
     "CommitValidationResult", "DEFAULT_BANNED_CODENAME_RE",
     "DEFAULT_COMMIT_DIALECT", "DIALECT_SPECS", "DialectSpec",
-    "IMPERATIVE_EXCEPTIONS", "IssueSeverity", "SEMANTIC_SUBJECT_PATTERN",
-    "SubjectFormat", "TEST_LINE_PATTERN", "UNIVERSAL_FORBIDDEN_EQ_TRAILERS",
-    "__PURE_ZERO_IO__", "build_codename_pattern",
+    "IMPERATIVE_EXCEPTIONS", "IssueSeverity", "ORIGINAL_AUTHOR_LINE_PATTERN",
+    "SEMANTIC_SUBJECT_PATTERN", "SubjectFormat", "TEST_LINE_PATTERN",
+    "UNIVERSAL_FORBIDDEN_EQ_TRAILERS", "__PURE_ZERO_IO__", "build_codename_pattern",
     "build_semantic_subject_pattern", "coerce_commit_dialect",
     "contains_banned_codename", "extract_all_change_ids", "extract_change_id",
     "find_banned_codename_lines", "get_dialect_spec",

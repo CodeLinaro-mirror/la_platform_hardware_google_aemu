@@ -36,7 +36,7 @@ steps:
 
          [footer(s)]
       2. Subject Line Constraints:
-         - aemu_semantic: at most 50 characters, format '<type>[optional scope]: <description>', allowed <type> (mandatory): feat, fix, build, docs, chore, test, refactor, perf, style
+         - aemu_semantic: preferred 50 characters (hard max 72), format '<type>[optional scope]: <description>', allowed <type> (mandatory): feat, fix, build, docs, chore, test, refactor, perf, style
          - studio_bracket: at most 72 characters, format '[Feature] <Summary>' (no `Flag:` trailer)
          - android_platform: preferred 50 characters (hard max 72), format '[Subsystem] <Summary>', no confidential hardware codenames (go/xr-banned-word)
          - generic: preferred 50 characters (hard max 72), freeform summary line (body and Bug:/Test: footers optional)
@@ -49,7 +49,7 @@ steps:
          - Include a 'Bug: ' line with a bug number (e.g. 'Bug: 12345678') or 'Bug: N/A' (optional in `generic`; cross-check the referenced Buganizer issue against the code changes to verify the bug exists and is relevant to the change)
          - Include a 'Test: ' line describing the verification command or procedure, or 'TEST: N/A' (optional in `generic`)
          - Include 'BREAKING CHANGE: <description>' in the footers if introducing breaking API changes
-         - No 'TAG=', 'CONV=', 'CONVERSATION=', 'AGY=', or 'ORIGINAL_AUTHOR=' trailers (case-insensitive; and no 'Flag:' in `studio_bracket`)
+         - No 'TAG=', 'CONV=', 'CONVERSATION=', or 'AGY=' trailers (case-insensitive; and no 'Flag:' in `studio_bracket`); optional 'ORIGINAL_AUTHOR=<ldap>' may appear only on its own paragraph above the blank line before the bottom Git trailer block
          - No trailing spaces on any line, no leading spaces on subject or footer lines, no '#' comment lines, and no consecutive blank lines
     verifier_cmd: "python3 {workflow_dir}/../common/git_commit/verifier_cli.py --mode=verify-proposed-msg {proposed-msg-file} --cwd \"{repo}\""
     error_prompt: |
