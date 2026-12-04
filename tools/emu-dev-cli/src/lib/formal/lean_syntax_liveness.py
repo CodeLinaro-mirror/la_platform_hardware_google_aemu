@@ -31,6 +31,8 @@ from lib.formal.lean_syntax_expr import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
+_QUAL_SYM_RE: Final[re.Pattern[str]] = re.compile(r"[^\W\d][\w'✝.]*")
+
 _KW_SKIP: Final[frozenset[str]] = frozenset(
     "fun let in if then else match with do return where by have show from at "
     "forall exists true false True False rfl trivial decide bv_decide omega "
@@ -59,61 +61,121 @@ def _merge_counts(dst: dict[str, int], src: Mapping[str, int]) -> None:
         dst[key] = dst.get(key, 0) + val
 
 
+def _find_balanced_scope_end(
+    toks: Sequence[str],
+    start: int,
+    *,
+    stop_tok: str | None = None,
+) -> int:
+    end = start
+    depth = 0
+    n = len(toks)
+    while end < n:
+        ct = toks[end]
+        if depth == 0 and stop_tok is not None and ct == stop_tok:
+            return end
+        if ct in OPEN_DELIMS:
+            depth += 1
+        elif ct in CLOSE_DELIMS and depth == 0:
+            return end
+        elif ct in CLOSE_DELIMS:
+            depth -= 1
+        end += 1
+    return end
+
+
+def _find_let_rhs_end(toks: Sequence[str], rhs_s: int) -> int:
+    depth = 0
+    nested = 0
+    j = rhs_s
+    n = len(toks)
+    while j < n:
+        t = toks[j]
+        if t in OPEN_DELIMS:
+            depth += 1
+        elif t in CLOSE_DELIMS and depth == 0:
+            return -1
+        elif t in CLOSE_DELIMS:
+            depth -= 1
+        elif depth == 0 and t in ("let", "have"):
+            nested += 1
+        elif depth == 0 and t == "in" and nested == 0:
+            return j
+        elif depth == 0 and t == "in":
+            nested -= 1
+        elif depth == 0 and t == ";" and nested == 0:
+            return j
+        j += 1
+    return -1
+
+
 def _extract_tok_let(
     toks: Sequence[str],
     i: int,
 ) -> tuple[list[str], Sequence[str], int] | None:
     """Extracts inline `(bound_names, rhs_toks, next_idx)` for `let`/`have`."""
-    n = len(toks)
     k = i + 1
-    if k >= n:
+    if k >= len(toks):
         return None
     if toks[k] == "⟨":
-        names, j = scan_binder_names(toks, k)
-        k = j
+        names, k = scan_binder_names(toks, k)
     elif IDENT_RE.match(toks[k]):
         names = [toks[k]] if toks[k] != "_" else ["_"]
         k += 1
     else:
         return None
-    dep, eq_idx = 0, -1
-    while k < n:
-        t = toks[k]
-        if t in OPEN_DELIMS:
-            dep += 1
-        elif t in CLOSE_DELIMS:
-            if dep == 0:
-                return None
-            dep -= 1
-        elif dep == 0 and t == ":=":
-            eq_idx = k
-            break
-        k += 1
-    if eq_idx < 0:
+    eq_idx = _find_balanced_scope_end(toks, k, stop_tok=":=")
+    if eq_idx >= len(toks) or toks[eq_idx] != ":=":
         return None
     rhs_s = eq_idx + 1
-    dep, nested = 0, 0
-    j = rhs_s
-    while j < n:
-        t = toks[j]
-        if t in OPEN_DELIMS:
-            dep += 1
-        elif t in CLOSE_DELIMS:
-            if dep == 0:
-                return None
-            dep -= 1
-        elif dep == 0:
-            if t in ("let", "have"):
-                nested += 1
-            elif t == "in":
-                if nested > 0:
-                    nested -= 1
-                else:
-                    return names, toks[rhs_s:j], j + 1
-            elif t == ";" and nested == 0:
-                return names, toks[rhs_s:j], j + 1
-        j += 1
-    return None
+    rhs_end = _find_let_rhs_end(toks, rhs_s)
+    if rhs_end < 0:
+        return None
+    return names, toks[rhs_s:rhs_end], rhs_end + 1
+
+
+def _find_match_arm_arrow(toks: Sequence[str], start: int) -> int:
+    arr = start
+    depth = 0
+    n = len(toks)
+    while arr < n and not (depth == 0 and toks[arr] == "=>"):
+        if toks[arr] in OPEN_DELIMS:
+            depth += 1
+        elif toks[arr] in CLOSE_DELIMS:
+            depth = max(0, depth - 1)
+        arr += 1
+    return arr
+
+
+def _parse_binder_scope(
+    toks: Sequence[str],
+    i: int,
+) -> tuple[frozenset[str], int, int]:
+    """Parses a `fun`/`∀`/`∃` binder into `(bound_names, body_start, scope_end)`."""
+    n = len(toks)
+    names, sep = scan_binder_names(toks, i + 1)
+    while sep < n and toks[sep] not in ("=>", ","):
+        sep += 1
+    body_start = sep + 1
+    end = _find_balanced_scope_end(toks, body_start)
+    return frozenset(names), body_start, end
+
+
+def _parse_match_arm(
+    toks: Sequence[str],
+    i: int,
+) -> tuple[frozenset[str], int, int] | None:
+    """Parses a `| pat => body` arm into `(bound_names, body_start, arm_end)`."""
+    arr = _find_match_arm_arrow(toks, i + 1)
+    if arr >= len(toks):
+        return None
+    pat = toks[i + 1:arr]
+    arm_b = frozenset(
+        pat[pi] for pi in range(len(pat)) if is_pattern_var(pat, pi)
+    )
+    body_start = arr + 1
+    end = _find_balanced_scope_end(toks, body_start, stop_tok="|")
+    return arm_b, body_start, end
 
 
 def _live_counts_toks(
@@ -122,61 +184,26 @@ def _live_counts_toks(
 ) -> dict[str, int]:
     """Single-pass scoped live free-variable counter over tokenized Lean."""
     counts: dict[str, int] = {}
-    i, n = 0, len(toks)
+    i = 0
+    n = len(toks)
     let_frames: list[tuple[list[str], Sequence[str]]] = []
     while i < n:
         t = toks[i]
-        if t in ("let", "have"):
-            got = _extract_tok_let(toks, i)
-            if got is not None:
-                names, rhs_toks, nxt = got
-                let_frames.append((names, rhs_toks))
-                i = nxt
-                continue
+        if t in ("let", "have") and (got := _extract_tok_let(toks, i)) is not None:
+            names, rhs_toks, nxt = got
+            let_frames.append((names, rhs_toks))
+            i = nxt
+            continue
         if t in ("fun", "λ", "∀", "forall", "∃", "exists"):
-            names, sep = scan_binder_names(toks, i + 1)
-            while sep < n and toks[sep] not in ("=>", ","):
-                sep += 1
-            end, pdep = sep + 1, 0
-            while end < n:
-                ct = toks[end]
-                if ct in OPEN_DELIMS:
-                    pdep += 1
-                elif ct in CLOSE_DELIMS:
-                    if pdep == 0:
-                        break
-                    pdep -= 1
-                end += 1
-            sub = _live_counts_toks(toks[sep + 1:end], bound | frozenset(names))
-            _merge_counts(counts, sub)
+            extra_b, body_s, end = _parse_binder_scope(toks, i)
+            _merge_counts(counts, _live_counts_toks(toks[body_s:end], bound | extra_b))
             i = end
             continue
-        if t == "|":
-            arr, dep = i + 1, 0
-            while arr < n and not (dep == 0 and toks[arr] == "=>"):
-                if toks[arr] in OPEN_DELIMS:
-                    dep += 1
-                elif toks[arr] in CLOSE_DELIMS:
-                    dep = max(0, dep - 1)
-                arr += 1
-            if arr < n:
-                pat = toks[i + 1:arr]
-                arm_b = frozenset(pat[pi]
-                                  for pi in range(len(pat))
-                                  if is_pattern_var(pat, pi))
-                end, bdep = arr + 1, 0
-                while end < n and not (bdep == 0 and toks[end] == "|"):
-                    if toks[end] in OPEN_DELIMS:
-                        bdep += 1
-                    elif toks[end] in CLOSE_DELIMS:
-                        if bdep == 0:
-                            break
-                        bdep -= 1
-                    end += 1
-                sub = _live_counts_toks(toks[arr + 1:end], bound | arm_b)
-                _merge_counts(counts, sub)
-                i = end
-                continue
+        if t == "|" and (arm := _parse_match_arm(toks, i)) is not None:
+            arm_b, body_s, end = arm
+            _merge_counts(counts, _live_counts_toks(toks[body_s:end], bound | arm_b))
+            i = end
+            continue
         if t not in bound and IDENT_RE.match(t) and t not in _KW_SKIP:
             prev_t = toks[i - 1] if i > 0 else ""
             next_t = toks[i + 1] if i + 1 < n else ""
@@ -216,23 +243,36 @@ def count_unshadowed_free_occurrences(
     return live.get(param_name, 0)
 
 
-def collect_referenced_definitions(
-        expr: str,
-        defined_names: AbstractSet[str],
-        *,
-        shadowed: AbstractSet[str] = frozenset(),
-) -> frozenset[str]:
-    """Returns subset of `defined_names` referenced inside `expr`."""
-    if not defined_names:
-        return frozenset()
+def _index_symbol_suffixes(full: str, by_suffix: dict[str, list[str]]) -> None:
+    parts = full.split(".")
+    for k in range(len(parts)):
+        by_suffix.setdefault(".".join(parts[k:]), []).append(full)
+
+
+def _build_suffix_index(
+    defined_names: AbstractSet[str],
+) -> dict[str, list[str]]:
+    """Maps every dotted suffix of each defined symbol to its full qualified names.
+
+    Prebuilt once per traversal so namespace-qualified and unqualified references
+    resolve in O(1) dictionary lookups rather than re-indexing per helper body.
+    """
     by_suffix: dict[str, list[str]] = {}
     for full in defined_names:
-        parts = full.split(".")
-        for k in range(len(parts)):
-            by_suffix.setdefault(".".join(parts[k:]), []).append(full)
+        _index_symbol_suffixes(full, by_suffix)
+    return by_suffix
+
+
+def _collect_refs_with_index(
+    expr: str,
+    defined_names: AbstractSet[str],
+    by_suffix: Mapping[str, list[str]],
+    *,
+    shadowed: AbstractSet[str] = frozenset(),
+) -> frozenset[str]:
     found: set[str] = set()
     cleaned = strip_univ_suffix(expr)
-    for m in re.finditer(r"[^\W\d][\w'✝.]*", cleaned):
+    for m in _QUAL_SYM_RE.finditer(cleaned):
         sym = m.group(0).strip(".")
         if sym.startswith("_root_."):
             sym = sym[7:]
@@ -251,6 +291,21 @@ def collect_referenced_definitions(
             elif head and head[0].islower() and tail in by_suffix:
                 found.update(by_suffix[tail])
     return frozenset(found)
+
+
+def collect_referenced_definitions(
+        expr: str,
+        defined_names: AbstractSet[str],
+        *,
+        shadowed: AbstractSet[str] = frozenset(),
+) -> frozenset[str]:
+    """Returns subset of `defined_names` referenced inside `expr`."""
+    if not defined_names:
+        return frozenset()
+    by_suffix = _build_suffix_index(defined_names)
+    return _collect_refs_with_index(
+        expr, defined_names, by_suffix, shadowed=shadowed
+    )
 
 
 def matches_qualified_target(
@@ -280,10 +335,11 @@ def has_transitive_ref(
     clean_tgt = target[7:] if target.startswith("_root_.") else target
     tgt_ns, _, tgt_short = clean_tgt.rpartition(".")
     universe: set[str] = set(helpers.keys()) | {clean_tgt}
+    by_suffix = _build_suffix_index(universe)
     visited: set[str] = set()
     queue: list[tuple[str, str]] = [
         (owner_name.rpartition(".")[0], r)
-        for r in collect_referenced_definitions(body, universe)
+        for r in _collect_refs_with_index(body, universe, by_suffix)
     ]
     while queue:
         cur_ns, cur = queue.pop()
@@ -297,7 +353,15 @@ def has_transitive_ref(
         if cur in helpers and not matches_qualified_target(
                 cur, owner_name, cur_ns):
             h_ns = cur.rpartition(".")[0]
-            for nxt in collect_referenced_definitions(helpers[cur][1],
-                                                      universe):
-                queue.append((h_ns, nxt))
+            refs = _collect_refs_with_index(helpers[cur][1], universe, by_suffix)
+            queue.extend((h_ns, nxt) for nxt in refs)
     return False
+
+
+__all__ = [
+    "collect_referenced_definitions",
+    "count_unshadowed_free_occurrences",
+    "has_transitive_ref",
+    "is_pattern_var",
+    "matches_qualified_target",
+]
