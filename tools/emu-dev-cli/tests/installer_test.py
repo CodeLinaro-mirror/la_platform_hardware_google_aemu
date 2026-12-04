@@ -24,6 +24,7 @@ from pathlib import Path
 import platform
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,14 @@ from install.installer import (
     refresh_installed_harness_plugin,
     resolve_built_artifact,
 )
-from install.release_copy import RELEASE_SRC_ASSET_EXTENSIONS
+from install.release_copy import (
+    RELEASE_SRC_ASSET_EXTENSIONS,
+    copy_executable,
+    safe_copy2,
+    safe_unlink,
+    stage_auxiliary_binary,
+    stage_launcher_runfiles,
+)
 from install.resource_monitor_bundle import (
     BUNDLED_MONITOR_REL_PATH,
     MONITOR_SCRIPT_NAME,
@@ -1159,6 +1167,281 @@ class InstallerTest(unittest.TestCase):
             ):
                 cands = install.env_setup._candidate_skill_paths(None)
                 self.assertIn(str(win_skill), cands)
+
+    def test_stage_auxiliary_binary_replaces_readonly_runfiles_and_symlinks(self):
+        """Verifies staging replaces read-only runfiles without chmodding symlink targets."""
+        allow_symlinks = can_create_symlinks()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            outside = root / "outside.txt"
+            outside.write_text("keep", encoding="utf-8")
+            os.chmod(outside, 0o444)
+
+            release_lib = root / "release_lib"
+            old_rf = release_lib / "bin" / "advisor.runfiles"
+            old_sub = old_rf / "sub"
+            old_sub.mkdir(parents=True)
+            (old_sub / "stale.txt").write_text("old", encoding="utf-8")
+            if allow_symlinks:
+                os.symlink(outside, old_sub / "ext_link")
+            os.chmod(old_sub / "stale.txt", 0o444)
+            os.chmod(old_sub, 0o555)
+
+            locked_000 = old_rf / "locked_000"
+            locked_000.mkdir()
+            (locked_000 / "secret.txt").write_text("old", encoding="utf-8")
+            os.chmod(locked_000, 0o000)
+
+            nested_444 = old_rf / "nested_444"
+            (nested_444 / "inner").mkdir(parents=True)
+            (nested_444 / "inner" / "leaf.txt").write_text("old", encoding="utf-8")
+            os.chmod(nested_444 / "inner", 0o555)
+            os.chmod(nested_444, 0o444)
+
+            src_bin = root / "src_bin" / "advisor"
+            src_rf = root / "src_bin" / "advisor.runfiles"
+            src_rf.mkdir(parents=True)
+            src_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            (src_rf / "fresh.txt").write_text("new", encoding="utf-8")
+
+            def _restore_modes():
+                for p in (nested_444, nested_444 / "inner", locked_000, old_sub):
+                    if p.exists():
+                        os.chmod(p, 0o700)
+                os.chmod(outside, 0o600)
+
+            outside_mode = None
+            try:
+                stage_auxiliary_binary(
+                    str(src_bin), str(release_lib), "advisor", copy_runfiles=True
+                )
+                if allow_symlinks:
+                    outside_mode = stat.S_IMODE(os.stat(outside).st_mode)
+            finally:
+                _restore_modes()
+
+            self.assertEqual((old_rf / "fresh.txt").read_text(encoding="utf-8"), "new")
+            self.assertFalse(old_sub.exists())
+            self.assertFalse(locked_000.exists())
+            self.assertFalse(nested_444.exists())
+            self.assertEqual(
+                (release_lib / "bin" / "advisor").read_text(encoding="utf-8"),
+                "#!/bin/sh\necho ok\n",
+            )
+            if allow_symlinks:
+                self.assertEqual(outside_mode, 0o444)
+                self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
+
+    def test_copy_executable_and_in_place_runfiles_preserve_same_file(self):
+        """Verifies copying a binary or staging runfiles onto itself preserves contents."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_lib = root / "release_lib"
+            bin_dir = release_lib / "bin"
+            rf_dir = bin_dir / "advisor.runfiles"
+            rf_dir.mkdir(parents=True)
+            staged_bin = bin_dir / "advisor"
+            staged_bin.write_text("#!/bin/sh\necho live\n", encoding="utf-8")
+            (rf_dir / "data.txt").write_text("keep_rf", encoding="utf-8")
+
+            copy_executable(str(staged_bin), str(staged_bin))
+            stage_auxiliary_binary(
+                str(staged_bin), str(release_lib), "advisor", copy_runfiles=True
+            )
+
+            self.assertEqual(staged_bin.read_text(encoding="utf-8"), "#!/bin/sh\necho live\n")
+            if platform.system().lower() != "windows":
+                self.assertEqual(stat.S_IMODE(os.stat(staged_bin).st_mode), 0o755)
+            self.assertEqual((rf_dir / "data.txt").read_text(encoding="utf-8"), "keep_rf")
+
+    def test_safe_copy2_preserves_symlinked_parent_and_src_symlink_aliases(self):
+        """Verifies safe_copy2 is a no-op when src and dst alias the same inode or target."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            alias_dir = root / "alias_bin"
+            os.symlink(bin_dir, alias_dir)
+
+            target_file = root / "real_target.txt"
+            target_file.write_text("target_body", encoding="utf-8")
+            link_entry = bin_dir / "linked_entry"
+            os.symlink(target_file, link_entry)
+
+            safe_copy2(str(link_entry), str(alias_dir / "linked_entry"))
+            safe_copy2(str(link_entry), str(target_file))
+
+            self.assertTrue(link_entry.is_symlink())
+            self.assertEqual(target_file.read_text(encoding="utf-8"), "target_body")
+
+    def test_safe_copy2_materializes_symlink_destination_without_clobbering_src(self):
+        """Verifies safe_copy2 replaces a dst symlink pointing at src with a regular file."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            src_file = root / "real_target.txt"
+            src_file.write_text("target_body", encoding="utf-8")
+            dst_link = root / "materialize_dst"
+            os.symlink(src_file, dst_link)
+
+            safe_copy2(str(src_file), str(dst_link))
+
+            self.assertFalse(dst_link.is_symlink())
+            self.assertEqual(dst_link.read_text(encoding="utf-8"), "target_body")
+            self.assertEqual(src_file.read_text(encoding="utf-8"), "target_body")
+
+    def test_safe_copy2_raises_permission_error_when_dst_symlink_remains(self):
+        """Verifies safe_copy2 refuses to overwrite a symlink target if unlink fails."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            src_file = root / "src.txt"
+            src_file.write_text("new_body", encoding="utf-8")
+            target_file = root / "target.txt"
+            target_file.write_text("old_target", encoding="utf-8")
+            dst_link = root / "dst_link"
+            os.symlink(target_file, dst_link)
+
+            with patch("install.release_copy.safe_unlink", side_effect=lambda _p: None):
+                with self.assertRaises(PermissionError):
+                    safe_copy2(str(src_file), str(dst_link))
+
+            self.assertEqual(target_file.read_text(encoding="utf-8"), "old_target")
+
+    def test_safe_unlink_uses_rmdir_for_windows_dir_symlinks(self):
+        """Verifies safe_unlink uses os.rmdir for live, broken, and .old Windows dir symlinks."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            target_dir = root / "bazel_py"
+            target_dir.mkdir()
+            (target_dir / "python.exe").write_text("py", encoding="utf-8")
+            live_link = root / "live_runtime"
+            broken_link = root / "broken_runtime"
+            os.symlink(target_dir, live_link, target_is_directory=True)
+            os.symlink(root / "missing_py", broken_link, target_is_directory=True)
+
+            is_real_windows = platform.system().lower() == "windows"
+            orig_lstat = os.lstat
+            orig_rmdir = os.rmdir
+            orig_unlink = os.unlink
+            rmdir_calls: list[str] = []
+
+            def _fake_lstat(path: str):
+                st = orig_lstat(path)
+                return types.SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x10)
+
+            def _fake_rmdir(path: str) -> None:
+                rmdir_calls.append(path)
+                (orig_rmdir if is_real_windows else orig_unlink)(path)
+
+            with patch(
+                "install.release_copy.platform.system", return_value="Windows"
+            ), patch("install.release_copy.os.lstat", side_effect=_fake_lstat), patch(
+                "install.release_copy.os.rmdir", side_effect=_fake_rmdir
+            ), patch(
+                "install.release_copy.os.unlink",
+                side_effect=AssertionError("expected os.rmdir for Windows dir symlink"),
+            ):
+                safe_unlink(str(live_link))
+                safe_unlink(str(broken_link))
+
+            self.assertEqual(rmdir_calls, [str(live_link), str(broken_link)])
+            self.assertFalse(live_link.is_symlink())
+            self.assertFalse(broken_link.is_symlink())
+            self.assertTrue((target_dir / "python.exe").is_file())
+
+            locked_link = root / "locked_runtime"
+            stale_old = Path(str(locked_link) + ".old")
+            os.symlink(target_dir, locked_link, target_is_directory=True)
+            os.symlink(root / "missing_old", stale_old, target_is_directory=True)
+            old_rmdir_calls: list[str] = []
+
+            def _locked_rmdir(path: str) -> None:
+                if path == str(stale_old):
+                    old_rmdir_calls.append(path)
+                    (orig_rmdir if is_real_windows else orig_unlink)(path)
+                    return
+                raise PermissionError("locked")
+
+            with patch(
+                "install.release_copy.platform.system", return_value="Windows"
+            ), patch("install.release_copy.os.lstat", side_effect=_fake_lstat), patch(
+                "install.release_copy.os.rmdir", side_effect=_locked_rmdir
+            ), patch(
+                "install.release_copy.os.unlink",
+                side_effect=AssertionError("expected os.rmdir for Windows .old dir symlink"),
+            ):
+                safe_unlink(str(locked_link))
+
+            self.assertEqual(old_rmdir_calls, [str(stale_old)])
+            self.assertFalse(locked_link.is_symlink())
+            self.assertTrue(stale_old.is_symlink())
+
+    def test_safe_unlink_uses_unlink_for_windows_file_symlink_to_dir(self):
+        """Verifies safe_unlink uses os.unlink when Windows reparse point lacks dir bit."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            target_dir = root / "target_dir"
+            file_link = root / "file_link_to_dir"
+            os.symlink(target_dir, file_link, target_is_directory=False)
+            target_dir.mkdir()
+            orig_lstat = os.lstat
+            orig_unlink = os.unlink
+            unlink_calls: list[str] = []
+
+            def _file_reparse_lstat(path: str):
+                st = orig_lstat(path)
+                return types.SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x400)
+
+            def _track_unlink(path: str) -> None:
+                unlink_calls.append(path)
+                orig_unlink(path)
+
+            with patch(
+                "install.release_copy.platform.system", return_value="Windows"
+            ), patch("install.release_copy.os.lstat", side_effect=_file_reparse_lstat), patch(
+                "install.release_copy.os.unlink", side_effect=_track_unlink
+            ), patch(
+                "install.release_copy.os.rmdir",
+                side_effect=AssertionError("expected os.unlink for Windows file symlink"),
+            ):
+                safe_unlink(str(file_link))
+            self.assertEqual(unlink_calls, [str(file_link)])
+            self.assertFalse(file_link.is_symlink())
+            self.assertTrue(target_dir.is_dir())
+
+    def test_stage_launcher_runfiles_skips_overlay_through_unremoved_symlink(self):
+        """Verifies Windows runtime staging never overlay-copies through a surviving symlink."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            target_dir = root / "bazel_py"
+            target_dir.mkdir()
+            built_bin = root / "emu-dev-cli"
+            rf_py = root / "emu-dev-cli.runfiles" / "rules_python" / "py"
+            rf_py.mkdir(parents=True)
+            (rf_py / "python.exe").write_text("py", encoding="utf-8")
+            (rf_py / "python3.dll").write_text("dll", encoding="utf-8")
+            release_lib = root / "release_lib"
+            release_lib.mkdir()
+            stale_runtime = release_lib / "python_runtime"
+            os.symlink(target_dir, stale_runtime, target_is_directory=True)
+            with patch("install.release_copy.safe_unlink"), patch(
+                "install.release_copy.os.symlink", side_effect=FileExistsError("exists")
+            ):
+                stage_launcher_runfiles(str(built_bin), str(release_lib))
+            self.assertTrue(stale_runtime.is_symlink())
+            self.assertFalse((target_dir / "python.exe").exists())
+            self.assertFalse((target_dir / "python3.dll").exists())
 
     def test_release_src_asset_extensions_bundle_core_web_json_and_js(self):
         """Verifies copy_src_to_release_lib bundles `.json` and `.js` core/web assets."""
