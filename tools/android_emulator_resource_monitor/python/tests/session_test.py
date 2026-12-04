@@ -559,7 +559,7 @@ class TestSessionMainLoopAndBootTracking(test_support.MonitorTestCase):
         def cleanup_sending_signals(self_tracker):
             observed_handlers.append((signal.getsignal(signal.SIGINT),
                                       signal.getsignal(signal.SIGTERM)))
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
 
         with patch('emulator_resource_monitor.get_devices', return_value={}), \
                 patch('emulator_resource_monitor.get_host_stats',
