@@ -301,7 +301,7 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/lib/perf/target_resolver.py": 628,
     "src/lib/perf_insights.py": 628,
     "src/lib/perf_probe_client.py": 692,
-    "src/lib/perf_telemetry.py": 942,
+    "src/lib/perf_telemetry.py": 650,
     "src/lib/prebuilt_updater.py": 555,
     "src/lib/resultstore_api.py": 503,
     "src/lib/screencast.py": 564,

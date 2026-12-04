@@ -46,13 +46,19 @@ from lib.perf import (
 )
 from lib.perf_telemetry import (
     ProcSnapshot,
+    compute_guest_hypervisor_deltas,
+    compute_kvm_exit_deltas,
     compute_proc_telemetry,
-    normalize_thread_name,
+    parse_guest_proc_interrupts,
+    parse_guest_proc_vmstat,
     parse_perf_report_stdio,
     parse_perf_stat_output,
-    parse_proc_stat_line,
-    parse_proc_status,
     take_proc_snapshot,
+)
+from lib.perf_telemetry_proc import (
+    cmdline_matches_port,
+    parse_proc_stat_line_ex,
+    parse_proc_status,
 )
 
 
@@ -66,10 +72,11 @@ class PerfTelemetryAndInsightsTest(unittest.TestCase):
             "12345 (CPU 0/KVM (vcpu)) R 1 12345 12345 0 -1 4194560 "
             "100 0 0 0 450 150 0 0 20 0 12 0 987654 12345678 5000"
         )
-        comm, utime, stime = parse_proc_stat_line(stat_str)
+        comm, utime, stime, guest_time = parse_proc_stat_line_ex(stat_str)
         self.assertEqual(comm, "CPU 0/KVM (vcpu)")
         self.assertEqual(utime, 450)
         self.assertEqual(stime, 150)
+        self.assertEqual(guest_time, 0)
 
     def test_parse_proc_status_and_compute_telemetry(self):
         status_txt = (
@@ -391,14 +398,6 @@ class PerfTelemetryAndInsightsTest(unittest.TestCase):
             self.assertEqual(tmpl["cores"], 4)
 
     def test_guest_interrupts_vmstat_and_kvm_deltas(self):
-        from lib.perf_telemetry import (
-            compute_guest_hypervisor_deltas,
-            compute_kvm_exit_deltas,
-            parse_guest_proc_interrupts,
-            parse_guest_proc_vmstat,
-            parse_proc_stat_line_ex,
-        )
-
         # Field 0 of rest is state ('R'), 11 is utime (500), 12 is stime (200), 40 is guest_time (350)
         rest_fields = [str(i) for i in range(45)]
         rest_fields[0] = "R"
@@ -1418,7 +1417,13 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
         self,
     ):
         """Verifies `find_emulator_pid(serial)` never returns an unrelated highest-PID `qemu-system`."""
-        from lib.perf_telemetry import find_emulator_pid
+        from lib import perf_telemetry
+        from lib.perf_telemetry import (
+            _find_emulator_pid_via_pgrep,
+            _find_emulator_pid_via_psutil,
+            find_emulator_pid,
+        )
+        from lib.perf_telemetry_proc import find_emulator_pid_in_procfs
         from lib.perf.session import _cleanup_stale_netsim
         from core.process import FakeProcessRunner
 
@@ -1434,8 +1439,16 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
                 )
             # Searching for emulator-5560 must return None, NEVER 99999
             self.assertIsNone(find_emulator_pid("emulator-5560", proc_root=fake_proc))
+            self.assertIsNone(find_emulator_pid("emulator-", proc_root=fake_proc))
+            self.assertIsNone(find_emulator_pid_in_procfs("", fake_proc))
             self.assertEqual(find_emulator_pid("emulator-5554", proc_root=fake_proc), 99999)
             self.assertEqual(find_emulator_pid(None, proc_root=fake_proc), 99999)
+
+        with patch.object(perf_telemetry, "psutil", object()):
+            self.assertIsNone(_find_emulator_pid_via_psutil(""))
+        with patch.object(perf_telemetry, "SubprocessRunner") as runner_cls:
+            self.assertIsNone(_find_emulator_pid_via_pgrep(""))
+            runner_cls.assert_not_called()
 
         fake_runner = FakeProcessRunner()
         _cleanup_stale_netsim(force=True, process_runner=fake_runner)
@@ -1556,6 +1569,36 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
                 "cold_boot_zygote_to_complete",
                 "cold_boot_pms_scan",
             ],
+        )
+
+
+    def test_cmdline_matches_port_respects_digit_boundaries(self):
+        self.assertTrue(cmdline_matches_port("qemu-system-x86_64 -port 5554", "5554"))
+        self.assertTrue(
+            cmdline_matches_port("qemu-system-x86_64 -ports 5554,5555", "5554")
+        )
+        self.assertTrue(cmdline_matches_port("qemu-system-x86_64 tcp:5554", "5554"))
+        self.assertTrue(
+            cmdline_matches_port("qemu-system-x86_64 host_port=5554", "5554")
+        )
+        self.assertTrue(
+            cmdline_matches_port("qemu-system-x86_64 host_port=5555", "5554")
+        )
+        self.assertFalse(
+            cmdline_matches_port(
+                "qemu-system-x86_64 -netdev user,hostfwd=tcp::5555-:5555", ""
+            )
+        )
+        self.assertFalse(cmdline_matches_port("qemu-system-x86_64 -port 55540", "5554"))
+        self.assertFalse(
+            cmdline_matches_port("qemu-system-x86_64 -ports 55540,55541", "5554")
+        )
+        self.assertFalse(cmdline_matches_port("qemu-system-x86_64 tcp:55541", "5554"))
+        self.assertFalse(
+            cmdline_matches_port("qemu-system-x86_64 host_port=55540", "5554")
+        )
+        self.assertFalse(
+            cmdline_matches_port("qemu-system-x86_64 host_port=55550", "5554")
         )
 
 

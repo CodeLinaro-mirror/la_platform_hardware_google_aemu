@@ -21,19 +21,26 @@ Supports Linux (KVM), macOS (HVF), and Windows (WHPX/AEHD) via:
   4. Linux perf stat / perf record and macOS sample call-stack profilers
 """
 
-from dataclasses import asdict, dataclass, field
 import glob
 import logging
 import os
-import platform
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 from core.process import SubprocessRunner
+from lib.perf_telemetry_proc import (
+    ProcSnapshot,
+    WorkloadTelemetry,
+    cmdline_matches_port,
+    get_clk_tck,
+    compute_proc_telemetry,
+    find_emulator_pid_in_procfs,
+    take_procfs_snapshot,
+)
 
 try:
     import psutil
@@ -65,131 +72,6 @@ KVM_DEBUGFS_COUNTERS = (
 )
 
 
-@dataclass
-class ProcSnapshot:
-    """Point-in-time snapshot of a host emulator process from /proc/<pid> or psutil."""
-
-    pid: int
-    timestamp: float
-    utime_ticks: int = 0
-    stime_ticks: int = 0
-    rss_mib: float = 0.0
-    peak_rss_mib: float = 0.0
-    rss_anon_mib: float = 0.0
-    rss_shmem_mib: float = 0.0
-    voluntary_ctxt_switches: int = 0
-    nonvoluntary_ctxt_switches: int = 0
-    thread_ticks: Dict[str, int] = field(default_factory=dict)
-    vcpu_guest_ticks: int = 0
-    vcpu_kernel_ticks: int = 0
-    vcpu_userspace_ticks: int = 0
-
-
-@dataclass
-class WorkloadTelemetry:
-    """Aggregated host/guest resource telemetry captured during a workload window."""
-
-    wall_duration_s: float = 0.0
-    host_cpu_pct: float = 0.0
-    host_user_cpu_pct: float = 0.0
-    host_sys_cpu_pct: float = 0.0
-    host_cpu_ms: float = 0.0
-    rss_mib: float = 0.0
-    peak_rss_mib: float = 0.0
-    voluntary_ctxt_switches_delta: int = 0
-    nonvoluntary_ctxt_switches_delta: int = 0
-    vcpu_guest_cpu_pct: float = 0.0
-    vcpu_kvm_kernel_cpu_pct: float = 0.0
-    vcpu_qemu_userspace_cpu_pct: float = 0.0
-    top_threads_cpu_pct: Dict[str, float] = field(default_factory=dict)
-    kvm_exits: Dict[str, int] = field(default_factory=dict)
-    guest_irqs: Dict[str, int] = field(default_factory=dict)
-    perf_stat: Dict[str, float] = field(default_factory=dict)
-    top_symbols: List[Dict[str, Any]] = field(default_factory=list)
-    perfetto_slices: List[Dict[str, Any]] = field(default_factory=list)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-
-def _get_clk_tck() -> int:
-    try:
-        return int(os.sysconf("SC_CLK_TCK"))
-    except (AttributeError, ValueError, OSError):
-        return 100
-
-
-def parse_proc_stat_line_ex(stat_content: str) -> Tuple[str, int, int, int]:
-    """Parses /proc/<pid>/stat or /proc/<pid>/task/<tid>/stat content including guest_time.
-
-    Returns (comm, utime_ticks, stime_ticks, guest_time_ticks).
-    In Linux /proc/[pid]/stat:
-      - field 3 (rest[0]) is state
-      - field 14 (rest[11]) is utime (includes guest_time)
-      - field 15 (rest[12]) is stime
-      - field 43 (rest[40]) is guest_time
-    """
-    txt = stat_content.strip()
-    lpar = txt.find("(")
-    rpar = txt.rfind(")")
-    if lpar == -1 or rpar == -1 or rpar <= lpar:
-        raise ValueError(f"Malformed /proc stat line: {txt[:80]!r}")
-    comm = txt[lpar + 1 : rpar].strip()
-    rest = txt[rpar + 1 :].strip().split()
-    if len(rest) < 13:
-        raise ValueError(f"Truncated /proc stat fields: {txt[:80]!r}")
-    utime = int(rest[11])
-    stime = int(rest[12])
-    guest_time = int(rest[40]) if len(rest) >= 41 and rest[40].lstrip("-").isdigit() else 0
-    return comm, utime, stime, max(0, guest_time)
-
-
-def parse_proc_stat_line(stat_content: str) -> Tuple[str, int, int]:
-    """Parses /proc/<pid>/stat or /proc/<pid>/task/<tid>/stat content.
-
-    Handles thread names (comm) containing spaces or parentheses.
-    Returns (comm, utime_ticks, stime_ticks).
-    """
-    comm, utime, stime, _ = parse_proc_stat_line_ex(stat_content)
-    return comm, utime, stime
-
-
-def parse_proc_status(status_content: str) -> Dict[str, float]:
-    """Parses memory and context-switch counters from /proc/<pid>/status."""
-    out: Dict[str, float] = {}
-    for line in status_content.splitlines():
-        if ":" not in line:
-            continue
-        key, val = line.split(":", 1)
-        key = key.strip()
-        val = val.strip()
-        if key in ("VmRSS", "VmHWM", "RssAnon", "RssShmem"):
-            parts = val.split()
-            if parts and parts[0].isdigit():
-                out[key] = int(parts[0]) / 1024.0  # kB -> MiB
-        elif key in ("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"):
-            if val.isdigit():
-                out[key] = float(val)
-    return out
-
-
-def normalize_thread_name(comm: str, tid: int, pid: int) -> str:
-    """Normalizes QEMU/AEMU thread names for clean aggregation across runs."""
-    name = comm.strip()
-    if not name:
-        return f"tid-{tid}"
-    if tid == pid and name.startswith("qemu-system"):
-        return "qemu-main"
-    # Keep vCPU threads distinct (e.g. 'CPU 0/KVM', 'CPU 1/KVM')
-    if name.startswith("CPU ") and ("/KVM" in name or "/HVF" in name or "/WHPX" in name):
-        return name
-    # Group numbered worker pool threads (e.g. 'worker-3' -> 'worker-*')
-    m = re.match(r"^([a-zA-Z0-9_-]+?)[-_]\d+$", name)
-    if m and not name.startswith("CPU"):
-        return f"{m.group(1)}-*"
-    return name
-
-
 def _take_psutil_snapshot(pid: int) -> Optional[ProcSnapshot]:
     """Cross-platform host process snapshot via psutil (macOS, Windows, and Linux fallback)."""
     if psutil is None:
@@ -197,7 +79,7 @@ def _take_psutil_snapshot(pid: int) -> Optional[ProcSnapshot]:
     try:
         proc = psutil.Process(pid)
         now = time.perf_counter()
-        hz = _get_clk_tck()
+        hz = get_clk_tck()
         cpu_t = proc.cpu_times()
         utime_ticks = int(getattr(cpu_t, "user", 0.0) * hz)
         stime_ticks = int(getattr(cpu_t, "system", 0.0) * hz)
@@ -243,144 +125,12 @@ def _take_psutil_snapshot(pid: int) -> Optional[ProcSnapshot]:
 
 def take_proc_snapshot(pid: int, proc_root: str = "/proc") -> Optional[ProcSnapshot]:
     """Captures a point-in-time CPU, thread, vCPU split, and RSS snapshot of `pid`."""
-    proc_dir = os.path.join(proc_root, str(pid))
-    stat_path = os.path.join(proc_dir, "stat")
+    stat_path = os.path.join(proc_root, str(pid), "stat")
     if not os.path.exists(stat_path):
         if proc_root == "/proc":
             return _take_psutil_snapshot(pid)
         return None
-
-    now = time.perf_counter()
-    try:
-        with open(stat_path, "r", encoding="utf-8", errors="replace") as f:
-            _, utime, stime, proc_guest = parse_proc_stat_line_ex(f.read())
-    except Exception as e:
-        logger.debug("Failed reading %s: %s", stat_path, e)
-        return None
-
-    status_metrics: Dict[str, float] = {}
-    status_path = os.path.join(proc_dir, "status")
-    try:
-        with open(status_path, "r", encoding="utf-8", errors="replace") as f:
-            status_metrics = parse_proc_status(f.read())
-    except Exception as exc:
-        logging.getLogger(__name__).debug("Ignored error in take_proc_snapshot: %s", exc)
-
-    thread_ticks: Dict[str, int] = {}
-    vcpu_guest_ticks = 0
-    vcpu_kernel_ticks = 0
-    vcpu_userspace_ticks = 0
-
-    task_dir = os.path.join(proc_dir, "task")
-    if os.path.isdir(task_dir):
-        try:
-            for tid_str in os.listdir(task_dir):
-                if not tid_str.isdigit():
-                    continue
-                tid = int(tid_str)
-                t_stat_path = os.path.join(task_dir, tid_str, "stat")
-                try:
-                    with open(
-                        t_stat_path, "r", encoding="utf-8", errors="replace"
-                    ) as tf:
-                        t_comm, t_u, t_s, t_guest = parse_proc_stat_line_ex(tf.read())
-                    norm_name = normalize_thread_name(t_comm, tid, pid)
-                    thread_ticks[norm_name] = (
-                        thread_ticks.get(norm_name, 0) + t_u + t_s
-                    )
-                    if t_guest > 0 or (
-                        t_comm.startswith("CPU ") and "/KVM" in t_comm
-                    ):
-                        vcpu_guest_ticks += t_guest
-                        vcpu_kernel_ticks += t_s
-                        vcpu_userspace_ticks += max(0, t_u - t_guest)
-                except Exception as exc:
-                    logging.getLogger(__name__).debug("Ignored error in take_proc_snapshot: %s", exc)
-                    continue
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Ignored error in take_proc_snapshot: %s", exc)
-
-    if vcpu_guest_ticks == 0 and proc_guest > 0:
-        vcpu_guest_ticks = proc_guest
-
-    return ProcSnapshot(
-        pid=pid,
-        timestamp=now,
-        utime_ticks=utime,
-        stime_ticks=stime,
-        rss_mib=round(status_metrics.get("VmRSS", 0.0), 2),
-        peak_rss_mib=round(status_metrics.get("VmHWM", 0.0), 2),
-        rss_anon_mib=round(status_metrics.get("RssAnon", 0.0), 2),
-        rss_shmem_mib=round(status_metrics.get("RssShmem", 0.0), 2),
-        voluntary_ctxt_switches=int(
-            status_metrics.get("voluntary_ctxt_switches", 0)
-        ),
-        nonvoluntary_ctxt_switches=int(
-            status_metrics.get("nonvoluntary_ctxt_switches", 0)
-        ),
-        thread_ticks=thread_ticks,
-        vcpu_guest_ticks=vcpu_guest_ticks,
-        vcpu_kernel_ticks=vcpu_kernel_ticks,
-        vcpu_userspace_ticks=vcpu_userspace_ticks,
-    )
-
-
-def compute_proc_telemetry(
-    before: Optional[ProcSnapshot],
-    after: Optional[ProcSnapshot],
-    clk_tck: Optional[int] = None,
-    top_n_threads: int = 8,
-) -> WorkloadTelemetry:
-    """Computes CPU%, CPU-ms, vCPU 3-way split, RSS, and per-thread CPU% between two snapshots."""
-    if not before or not after or after.timestamp <= before.timestamp:
-        return WorkloadTelemetry()
-
-    hz = float(clk_tck or _get_clk_tck())
-    elapsed_s = after.timestamp - before.timestamp
-    d_utime_s = max(0, after.utime_ticks - before.utime_ticks) / hz
-    d_stime_s = max(0, after.stime_ticks - before.stime_ticks) / hz
-    d_total_s = d_utime_s + d_stime_s
-
-    host_cpu_pct = (d_total_s / elapsed_s) * 100.0
-    host_user_pct = (d_utime_s / elapsed_s) * 100.0
-    host_sys_pct = (d_stime_s / elapsed_s) * 100.0
-    host_cpu_ms = d_total_s * 1000.0
-
-    d_vcpu_guest_s = max(0, after.vcpu_guest_ticks - before.vcpu_guest_ticks) / hz
-    d_vcpu_kern_s = max(0, after.vcpu_kernel_ticks - before.vcpu_kernel_ticks) / hz
-    d_vcpu_user_s = max(0, after.vcpu_userspace_ticks - before.vcpu_userspace_ticks) / hz
-
-    thread_deltas: List[Tuple[str, float]] = []
-    for t_name, after_ticks in after.thread_ticks.items():
-        before_ticks = before.thread_ticks.get(t_name, 0)
-        d_ticks = max(0, after_ticks - before_ticks)
-        if d_ticks > 0:
-            t_pct = ((d_ticks / hz) / elapsed_s) * 100.0
-            if t_pct >= 0.1:
-                thread_deltas.append((t_name, round(t_pct, 2)))
-
-    thread_deltas.sort(key=lambda item: item[1], reverse=True)
-    top_threads = dict(thread_deltas[:top_n_threads])
-
-    return WorkloadTelemetry(
-        wall_duration_s=round(elapsed_s, 4),
-        host_cpu_pct=round(host_cpu_pct, 2),
-        host_user_cpu_pct=round(host_user_pct, 2),
-        host_sys_cpu_pct=round(host_sys_pct, 2),
-        host_cpu_ms=round(host_cpu_ms, 2),
-        rss_mib=after.rss_mib,
-        peak_rss_mib=max(before.peak_rss_mib, after.peak_rss_mib, after.rss_mib),
-        voluntary_ctxt_switches_delta=max(
-            0, after.voluntary_ctxt_switches - before.voluntary_ctxt_switches
-        ),
-        nonvoluntary_ctxt_switches_delta=max(
-            0, after.nonvoluntary_ctxt_switches - before.nonvoluntary_ctxt_switches
-        ),
-        vcpu_guest_cpu_pct=round((d_vcpu_guest_s / elapsed_s) * 100.0, 2),
-        vcpu_kvm_kernel_cpu_pct=round((d_vcpu_kern_s / elapsed_s) * 100.0, 2),
-        vcpu_qemu_userspace_cpu_pct=round((d_vcpu_user_s / elapsed_s) * 100.0, 2),
-        top_threads_cpu_pct=top_threads,
-    )
+    return take_procfs_snapshot(pid, proc_root=proc_root)
 
 
 def take_kvm_debugfs_snapshot(
@@ -541,20 +291,47 @@ def is_nested_virtualization(proc_root: str = "/proc") -> bool:
     return False
 
 
-def _cmdline_matches_port(cmd_joined: str, port_str: str) -> bool:
-    """Returns True when a `qemu-system` command line targets console/adb `port_str`."""
-    if (
-        f"-port {port_str}" in cmd_joined
-        or f"-ports {port_str}," in cmd_joined
-        or f"tcp:{port_str}" in cmd_joined
-        or f"host_port={port_str}" in cmd_joined
-    ):
-        return True
-    if port_str.isdigit():
-        adb_port = int(port_str) + 1
-        if f"host_port={adb_port}" in cmd_joined:
-            return True
-    return False
+def _find_emulator_pid_via_psutil(port_str: Optional[str]) -> Optional[int]:
+    if psutil is None or port_str == "":
+        return None
+    try:
+        ps_candidates: List[int] = []
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            name = (proc.info.get("name") or "").lower()
+            cmdline = proc.info.get("cmdline") or []
+            cmd_joined = " ".join(cmdline)
+            if "qemu-system" not in name and "qemu-system" not in cmd_joined:
+                continue
+            if port_str is None:
+                ps_candidates.append(int(proc.info["pid"]))
+            elif cmdline_matches_port(cmd_joined, port_str):
+                return int(proc.info["pid"])
+        if ps_candidates:
+            return sorted(ps_candidates)[-1]
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Ignored error in find_emulator_pid: %s", exc)
+    return None
+
+
+def _find_emulator_pid_via_pgrep(port_str: Optional[str]) -> Optional[int]:
+    if port_str == "":
+        return None
+    if port_str is not None:
+        esc = re.escape(port_str)
+        adb_alt = f"|host_port={int(port_str) + 1}" if port_str.isdigit() else ""
+        pgrep_pattern = (
+            f"qemu-system.*(-port[s]? {esc}|tcp:{esc}|host_port={esc}{adb_alt})([^0-9]|$)"
+        )
+    else:
+        pgrep_pattern = "qemu-system"
+    try:
+        res = SubprocessRunner().run(["pgrep", "-f", pgrep_pattern], check=False)
+        pids = [int(ln.strip()) for ln in res.stdout.splitlines() if ln.strip().isdigit()]
+        if pids:
+            return pids[-1]
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Ignored error in find_emulator_pid: %s", exc)
+    return None
 
 
 def find_emulator_pid(
@@ -565,88 +342,20 @@ def find_emulator_pid(
     When `serial` specifies a port, only processes whose command line explicitly matches that
     port are returned; unrelated `qemu-system` instances on the host are never returned.
     """
-    port_str = None
-    if serial and serial.startswith("emulator-"):
-        port_str = serial.split("-", 1)[1]
-
-    candidates: List[Tuple[int, str]] = []
-    if os.path.isdir(proc_root):
-        try:
-            for entry in os.listdir(proc_root):
-                if not entry.isdigit():
-                    continue
-                pid = int(entry)
-                cmdline_path = os.path.join(proc_root, entry, "cmdline")
-                try:
-                    with open(cmdline_path, "rb") as f:
-                        raw = f.read()
-                    if not raw:
-                        continue
-                    args = [
-                        part.decode("utf-8", errors="replace")
-                        for part in raw.split(b"\x00")
-                        if part
-                    ]
-                    if not args:
-                        continue
-                    exe_base = os.path.basename(args[0])
-                    if "qemu-system" in exe_base:
-                        cmd_joined = " ".join(args)
-                        if port_str:
-                            if _cmdline_matches_port(cmd_joined, port_str):
-                                return pid
-                        else:
-                            candidates.append((pid, cmd_joined))
-                except Exception as exc:
-                    logging.getLogger(__name__).debug("Ignored error in find_emulator_pid: %s", exc)
-                    continue
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Ignored error in find_emulator_pid: %s", exc)
-
-    if candidates:
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        return candidates[0][0]
-
-    # Cross-platform psutil discovery for Windows and macOS
-    if proc_root == "/proc" and psutil is not None:
-        try:
-            ps_candidates: List[int] = []
-            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-                name = (proc.info.get("name") or "").lower()
-                cmdline = proc.info.get("cmdline") or []
-                cmd_joined = " ".join(cmdline)
-                if "qemu-system" in name or "qemu-system" in cmd_joined:
-                    if port_str:
-                        if _cmdline_matches_port(cmd_joined, port_str):
-                            return int(proc.info["pid"])
-                    else:
-                        ps_candidates.append(int(proc.info["pid"]))
-            if ps_candidates:
-                return sorted(ps_candidates)[-1]
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Ignored error in find_emulator_pid: %s", exc)
-
-    # Fallback to pgrep on macOS / non-procfs when proc_root is not available
+    port_str = (
+        serial.split("-", 1)[1] if serial and serial.startswith("emulator-") else None
+    )
+    if port_str == "":
+        return None
+    proc_pid = find_emulator_pid_in_procfs(port_str, proc_root)
+    if proc_pid is not None:
+        return proc_pid
+    if proc_root == "/proc":
+        ps_pid = _find_emulator_pid_via_psutil(port_str)
+        if ps_pid is not None:
+            return ps_pid
     if not os.path.isdir(proc_root):
-        pgrep_pattern = (
-            f"qemu-system.*(-port[s]? {port_str}|tcp:{port_str})"
-            if port_str
-            else "qemu-system"
-        )
-        try:
-            res = SubprocessRunner().run(
-                ["pgrep", "-f", pgrep_pattern],
-                check=False,
-            )
-            pids = [
-                int(line.strip())
-                for line in res.stdout.splitlines()
-                if line.strip().isdigit()
-            ]
-            if pids:
-                return pids[-1]
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Ignored error in find_emulator_pid: %s", exc)
+        return _find_emulator_pid_via_pgrep(port_str)
     return None
 
 
@@ -659,7 +368,6 @@ def sample_host_cpu_pct(pid: int, window_sec: float = 1.0) -> float:
         if s2 is not None:
             return compute_proc_telemetry(s1, s2).host_cpu_pct
 
-    # Fallback to `ps` for macOS
     try:
         res = SubprocessRunner().run(
             ["ps", "-p", str(pid), "-o", "%cpu"],
