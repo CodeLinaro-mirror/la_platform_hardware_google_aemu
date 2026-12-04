@@ -116,7 +116,7 @@ LEGACY_SOURCE_DIRECTORY_IMPORTERS: Final[frozenset[str]] = frozenset({
     "src/commands/tidy/check_cmd.py",
     "src/commands/tidy/fix_cmd.py",
     "src/commands/update_cmd.py",
-    "src/commands/workflow.py",
+    "src/commands/workflow/__init__.py",
     "workflows/ui/server.py",
 })
 
@@ -131,7 +131,7 @@ RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/launch.py": 1,
     "src/commands/sbom.py": 2,
     "src/commands/update_cmd.py": 2,
-    "src/commands/workflow.py": 2,
+    "src/commands/workflow/__init__.py": 2,
     "src/core/process.py": 1,
     "src/core/process_group.py": 1,
     "src/install/installer.py": 2,
@@ -286,7 +286,6 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/sbom.py": 970,
     "src/commands/stability/__init__.py": 672,
     "src/commands/update_prebuilt.py": 564,
-    "src/commands/workflow.py": 619,
     "src/core/context.py": 836,
     "src/core/git.py": 912,
     "src/core/process.py": 489,

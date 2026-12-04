@@ -3,6 +3,7 @@
 import io
 import os
 import sys
+import tempfile
 import unittest
 
 SRC_DIR = os.path.join(
@@ -611,6 +612,116 @@ steps:
                 )
             rc = run_workflow_main(script_path, ["--help"])
             self.assertEqual(rc, 0)
+
+    def test_scan_workflow_directories_handles_invalid_yaml_metadata(self):
+        from commands.workflow.discovery import scan_workflow_directories
+
+        default_desc = "Automated development workflow"
+        with tempfile.TemporaryDirectory() as td:
+            null_desc_dir = os.path.join(td, "null_desc_wf")
+            os.makedirs(null_desc_dir)
+            null_yaml = os.path.join(null_desc_dir, "workflow.yaml")
+            with open(null_yaml, "w", encoding="utf-8") as fh:
+                fh.write("name: custom-null-desc-wf\ndescription: null\n")
+
+            list_root_dir = os.path.join(td, "list_root_wf")
+            os.makedirs(list_root_dir)
+            list_yaml = os.path.join(list_root_dir, "workflow.yaml")
+            with open(list_yaml, "w", encoding="utf-8") as fh:
+                fh.write("- not-a-mapping\n")
+
+            bad_name_dir = os.path.join(td, "non_str_name_wf")
+            os.makedirs(bad_name_dir)
+            bad_name_yaml = os.path.join(bad_name_dir, "workflow.yaml")
+            with open(bad_name_yaml, "w", encoding="utf-8") as fh:
+                fh.write("name: 123\ndescription: Valid **desc**\n")
+
+            blank_dir = os.path.join(td, "blank_meta_wf")
+            os.makedirs(blank_dir)
+            blank_yaml = os.path.join(blank_dir, "workflow.yaml")
+            with open(blank_yaml, "w", encoding="utf-8") as fh:
+                fh.write('name: "   "\ndescription: "  **  "\n')
+
+            script_dir = os.path.join(td, "script_punct_wf")
+            os.makedirs(script_dir)
+            with open(os.path.join(script_dir, "main.py"), "w", encoding="utf-8") as fh:
+                fh.write("pass\n")
+            with open(os.path.join(script_dir, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("# Title\n\n***\nActual **summary** line\n")
+
+            empty_readme_dir = os.path.join(td, "script_empty_readme_wf")
+            os.makedirs(empty_readme_dir)
+            with open(os.path.join(empty_readme_dir, "main.py"), "w", encoding="utf-8") as fh:
+                fh.write("pass\n")
+            with open(
+                os.path.join(empty_readme_dir, "README.md"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write("# Title\n___\n")
+
+            catalog = scan_workflow_directories([td])
+            self.assertIn("custom-null-desc-wf", catalog)
+            self.assertNotIn("null-desc-wf", catalog)
+            self.assertEqual(catalog["custom-null-desc-wf"]["description"], default_desc)
+            self.assertIn("list-root-wf", catalog)
+            self.assertEqual(catalog["list-root-wf"]["description"], default_desc)
+            self.assertIn("non-str-name-wf", catalog)
+            self.assertEqual(catalog["non-str-name-wf"]["description"], "Valid desc")
+            self.assertIn("blank-meta-wf", catalog)
+            self.assertEqual(catalog["blank-meta-wf"]["description"], default_desc)
+            self.assertEqual(
+                catalog["script-punct-wf"]["description"], "Actual summary line"
+            )
+            self.assertEqual(
+                catalog["script-empty-readme-wf"]["description"], default_desc
+            )
+
+    def test_scan_workflow_directories_logs_bad_yaml_and_handles_invalid_utf8_and_unicode(self):
+        """Verifies malformed/non-mapping YAML warnings, bad UTF-8 READMEs, and Unicode paths."""
+        from commands.workflow.discovery import _DEFAULT_WORKFLOW_DESC, scan_workflow_directories
+
+        with tempfile.TemporaryDirectory() as td:
+            syntax_dir = os.path.join(td, "bad_syntax_wf")
+            os.makedirs(syntax_dir)
+            with open(os.path.join(syntax_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("name: [unterminated\n")
+
+            list_dir = os.path.join(td, "list_warn_wf")
+            os.makedirs(list_dir)
+            with open(os.path.join(list_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("- item1\n")
+
+            bad_desc_dir = os.path.join(td, "bad_desc_wf")
+            os.makedirs(bad_desc_dir)
+            with open(os.path.join(bad_desc_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("name: 99\ndescription: 123\n")
+
+            bad_utf8_dir = os.path.join(td, "bad_utf8_readme_wf")
+            os.makedirs(bad_utf8_dir)
+            with open(os.path.join(bad_utf8_dir, "main.py"), "w", encoding="utf-8") as fh:
+                fh.write("pass\n")
+            with open(os.path.join(bad_utf8_dir, "README.md"), "wb") as fh:
+                fh.write(b"# Header\n\xff\xfe invalid utf8\n")
+
+            uni_dir = os.path.join(td, "wf_测试_🚀")
+            os.makedirs(uni_dir)
+            with open(os.path.join(uni_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("name: flujo-café-🚀\ndescription: Resumen **中文**\n")
+
+            with self.assertLogs("commands.workflow.discovery", level="WARNING") as logs:
+                catalog = scan_workflow_directories([td])
+
+            joined_logs = "\n".join(logs.output)
+            self.assertIn("bad_syntax_wf", joined_logs)
+            self.assertIn("list_warn_wf", joined_logs)
+            self.assertIn("got list", joined_logs)
+            self.assertIn("field 'description' must be a string", joined_logs)
+            self.assertIn("field 'name' must be a string", joined_logs)
+
+            self.assertEqual(catalog["bad-syntax-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["list-warn-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["bad-desc-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["bad-utf8-readme-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["flujo-café-🚀"]["description"], "Resumen 中文")
 
 
 class FormalWorkflowSpecsTest(unittest.TestCase):
