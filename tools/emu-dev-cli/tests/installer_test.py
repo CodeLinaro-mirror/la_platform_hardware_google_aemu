@@ -22,10 +22,12 @@ import io
 import os
 from pathlib import Path
 import platform
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import types
 import unittest
 from unittest.mock import MagicMock, patch
@@ -35,6 +37,8 @@ SRC_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"
 )
 
+import install
+import install.env_setup
 from install import installer as installer_mod
 from install.installer import (
     RELEASE_SRC_ASSET_EXTENSIONS,
@@ -54,6 +58,11 @@ from install.resource_monitor_bundle import (
 from install.sidecar_restart import restart_running_harness_sidecars
 from lib import resource_monitor as rm
 from commands.update_cmd import BAZEL_TARGET, _resolve_installer_hooks, run_update_cmd
+from lib.workspace import (
+    EMU_DEV_CLI_REPO_RELPATH,
+    WorkspacePathResolver,
+    get_default_release_dir,
+)
 from testlib.plugin_bundle_fixtures import can_create_symlinks
 
 
@@ -953,6 +962,203 @@ class InstallerTest(unittest.TestCase):
                 )
             self.assertTrue(report["installed"])
             self.assertEqual(report["restarted_sidecar_pids"], [424242])
+
+    def _register_import_state_cleanup(self) -> str:
+        prefix = "_emu_dev_cli_source_install_"
+        orig_sys_path = list(sys.path)
+        orig_install_path = list(install.__path__)
+        orig_mods = {k: v for k, v in sys.modules.items() if k.startswith(prefix)}
+
+        def _restore_import_state():
+            sys.path[:] = orig_sys_path
+            install.__path__[:] = orig_install_path
+            for key in [k for k in sys.modules if k.startswith(prefix)]:
+                sys.modules.pop(key, None)
+            sys.modules.update(orig_mods)
+
+        self.addCleanup(_restore_import_state)
+        return prefix
+
+    def test_resolve_installer_hooks_loads_real_installer_with_legacy_workspace(self):
+        """Verifies real installer.py + env_setup.py load with exact lib.workspace parity."""
+        prefix = self._register_import_state_cleanup()
+        legacy_ws = types.ModuleType("lib.workspace")
+        legacy_ws.WorkspacePathResolver = WorkspacePathResolver
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            src_install = Path(SRC_DIR) / "install"
+            dst_src = root / "hardware/google/aemu/tools/emu-dev-cli/src"
+            dst_install = dst_src / "install"
+            dst_install.mkdir(parents=True, exist_ok=True)
+            (dst_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            for src_file in src_install.glob("*.py"):
+                shutil.copy2(src_file, dst_install / src_file.name)
+            env_patch = {
+                "HOME": str(root),
+                "USERPROFILE": str(root),
+                "LOCALAPPDATA": str(root / "local_appdata"),
+            }
+            with patch.dict(sys.modules, {"lib.workspace": legacy_ws}), patch.dict(
+                os.environ, env_patch
+            ), patch("lib.bazel.BazelRunner.query_artifacts", return_value=[]):
+                wrapper_fn, skill_fn = _resolve_installer_hooks(str(root))
+                self.assertTrue(
+                    wrapper_fn.__module__.startswith("_emu_dev_cli_source_installer")
+                )
+                self.assertTrue(skill_fn.__module__.startswith(prefix))
+                fresh_env = sys.modules[skill_fn.__module__]
+                self.assertEqual(fresh_env.EMU_DEV_CLI_REPO_RELPATH, EMU_DEV_CLI_REPO_RELPATH)
+                self.assertEqual(
+                    fresh_env.get_default_release_dir(is_windows=False),
+                    get_default_release_dir(is_windows=False),
+                )
+                self.assertEqual(
+                    fresh_env.get_default_release_dir(is_windows=True),
+                    get_default_release_dir(is_windows=True),
+                )
+                with patch.dict(os.environ, {"LOCALAPPDATA": ""}):
+                    empty_env_dir = fresh_env.get_default_release_dir(is_windows=True)
+                    self.assertEqual(empty_env_dir, get_default_release_dir(is_windows=True))
+                    self.assertTrue(empty_env_dir.is_absolute())
+                fake_bin = root / "fake_bin"
+                fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                wrapper_fn(
+                    str(fake_bin),
+                    str(root / "bin" / "emu-dev-cli"),
+                    source_dir=str(root),
+                )
+                expected_release = get_default_release_dir(
+                    is_windows=platform.system().lower() == "windows"
+                )
+                self.assertTrue((expected_release / "lib" / "__main__.py").is_file())
+
+    def test_resolve_installer_hooks_reloads_fresh_install_submodules(self):
+        """Verifies _resolve_installer_hooks loads fresh sibling modules over sys.modules."""
+        self.assertIn("install.env_setup", sys.modules)
+        self._register_import_state_cleanup()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            src_install = Path(SRC_DIR) / "install"
+            dst_install = root / "hardware/google/aemu/tools/emu-dev-cli/src/install"
+            dst_install.mkdir(parents=True, exist_ok=True)
+            for src_file in src_install.glob("*.py"):
+                shutil.copy2(src_file, dst_install / src_file.name)
+            release_root = str(root / "release")
+            (dst_install / "env_setup.py").write_text(
+                textwrap.dedent(f"""\
+                    from pathlib import Path
+                    EMU_DEV_CLI_REPO_RELPATH = (
+                        "hardware", "google", "aemu", "tools", "emu-dev-cli"
+                    )
+                    def get_default_release_dir(is_windows=None):
+                        return Path({release_root!r})
+                    def default_user_release_dir():
+                        return Path({release_root!r})
+                    def get_release_package_directory(dest_path):
+                        return {release_root!r}
+                    def resolve_source_directory(source_dir=None):
+                        return source_dir or {release_root!r}
+                    def resolve_launcher_binary(): return "/tmp/fresh"
+                    def detect_default_install_path(): return "/tmp/fresh"
+                    def get_fallback_install_path(): return "/tmp/fallback"
+                    def install_skill(source_dir=None): return ["fresh_sibling_skill"]
+                    def print_path_instructions(path): pass
+                """),
+                encoding="utf-8",
+            )
+            wrapper_fn, skill_fn = _resolve_installer_hooks(str(root))
+            self.assertEqual(skill_fn(), ["fresh_sibling_skill"])
+
+    def test_env_setup_honors_sudo_identity_and_user_fs_fallback(self):
+        """Verifies env_setup routes default identity and OSError fallback through user_fs."""
+        from install.user_home_fs import (
+            PosixDirFdUserFs,
+            TargetUserIdentity,
+            WindowsStandardUserFs,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            alice_home = root / "alice"
+            alice_home.mkdir()
+            if hasattr(os, "geteuid") and sys.platform != "win32":
+                alice_ident = TargetUserIdentity(
+                    os.geteuid(), os.getegid(), "alice", alice_home, True, "linux"
+                )
+                ufs = PosixDirFdUserFs(alice_ident, allow_sticky_tmp_parent=True)
+            else:
+                alice_ident = TargetUserIdentity(
+                    0, 0, "alice", alice_home, False, "win32"
+                )
+                ufs = WindowsStandardUserFs(alice_ident)
+
+            # Calling get_release_package_directory() with no explicit identity still
+            # resolves via resolve_target_user_identity (honoring SUDO_UID).
+            with patch.dict(
+                install.env_setup._FS_OPS,
+                {"resolve_target_user_identity": lambda: alice_ident},
+            ), patch("install.env_setup.platform.system", return_value="Linux"):
+                rel = installer_mod.get_release_package_directory("/usr/local/bin/emu-dev-cli")
+                self.assertTrue(Path(rel).is_relative_to(alice_home))
+
+            # When ~/.android/bin creation fails with OSError and only user_fs is passed,
+            # detect_default_install_path falls back inside user_fs.identity.home_dir.
+            calls: list[str] = []
+
+            def _fail_first_then_ok(path, _ufs=None):
+                calls.append(str(path))
+                if len(calls) == 1:
+                    raise OSError("readonly .android")
+                os.makedirs(path, exist_ok=True)
+
+            with patch.dict(
+                install.env_setup._FS_OPS,
+                {"ensure_managed_dir": _fail_first_then_ok},
+            ), patch("install.env_setup.platform.system", return_value="Linux"):
+                chosen = installer_mod.detect_default_install_path(user_fs=ufs)
+            self.assertEqual(
+                Path(chosen), alice_home / ".local" / "bin" / "emu-dev-cli"
+            )
+
+    def test_resolve_launcher_binary_and_windows_default_release_skill_paths(self):
+        """Verifies resolve_launcher_binary normalization and Windows/Unicode skill discovery."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            uni_dir = root / "rel_测试_🚀"
+            uni_dir.mkdir()
+            cc_bin = uni_dir / "emu-dev-cli"
+            cc_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            runfiles_backend = str(
+                uni_dir / "emu-dev-cli-backend.runfiles" / "_main" / "src" / "__main__.py"
+            )
+            with patch.dict(
+                os.environ, {"EMU_DEV_CLI_LAUNCHER_EXE": runfiles_backend}
+            ):
+                self.assertEqual(
+                    installer_mod.resolve_launcher_binary(), str(cc_bin)
+                )
+
+            missing_cc = str(root / "only" / "emu-dev-cli-backend")
+            with patch.dict(os.environ, {"EMU_DEV_CLI_LAUNCHER_EXE": ""}), patch.object(
+                sys, "argv", [missing_cc]
+            ):
+                self.assertEqual(
+                    install.env_setup.resolve_launcher_binary(),
+                    os.path.normpath(missing_cc),
+                )
+
+            win_appdata = root / "appdata_中文_🚀"
+            win_skill_dir = win_appdata / "Google" / "EmuDevCLI" / "lib" / "skills"
+            win_skill_dir.mkdir(parents=True)
+            win_skill = win_skill_dir / "SKILL.md"
+            win_skill.write_text("# Windows Skill 中文\n", encoding="utf-8")
+            with patch("install.env_setup.platform.system", return_value="Windows"), patch.dict(
+                os.environ, {"LOCALAPPDATA": str(win_appdata)}
+            ), patch.object(
+                WorkspacePathResolver, "find_file", return_value=None
+            ):
+                cands = install.env_setup._candidate_skill_paths(None)
+                self.assertIn(str(win_skill), cands)
 
     def test_release_src_asset_extensions_bundle_core_web_json_and_js(self):
         """Verifies copy_src_to_release_lib bundles `.json` and `.js` core/web assets."""

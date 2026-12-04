@@ -50,7 +50,6 @@ from lib.version import (
     inspect_source_version,
     write_installed_version,
 )
-from lib.workspace import WorkspacePathResolver
 
 # Imported at module load so an older `emu-dev-cli update` process with warm
 # `lib.{bazel,source_config,version}` modules raises `ImportError` before any
@@ -95,54 +94,34 @@ def _load_install_sibling(module_name: str):
 
 
 if __name__ == "install.installer":
+    from install import env_setup as _env_setup
     from install import legacy_cleanup as _legacy_cleanup
     from install import sidecar_restart as _sidecar_restart
 else:
+    _env_setup = _load_install_sibling("env_setup")
     _legacy_cleanup = _load_install_sibling("legacy_cleanup")
     _sidecar_restart = _load_install_sibling("sidecar_restart")
 
+if hasattr(_env_setup, "configure_user_fs_ops"):
+    _env_setup.configure_user_fs_ops(
+        resolve_session_user_fs=resolve_session_user_fs,
+        resolve_target_user_identity=resolve_target_user_identity,
+        ensure_managed_dir=ensure_managed_dir,
+        collect_skill_candidates=collect_skill_candidates,
+        read_first_skill_content=read_first_skill_content,
+        safe_write_text=safe_write_text,
+    )
+
 cleanup_legacy_workspace_files = _legacy_cleanup.cleanup_legacy_workspace_files
+_default_user_release_dir = _env_setup.default_user_release_dir
+detect_default_install_path = _env_setup.detect_default_install_path
+get_fallback_install_path = _env_setup.get_fallback_install_path
+get_release_package_directory = _env_setup.get_release_package_directory
+install_skill = _env_setup.install_skill
+print_path_instructions = _env_setup.print_path_instructions
+resolve_launcher_binary = _env_setup.resolve_launcher_binary
+resolve_source_directory = _env_setup.resolve_source_directory
 
-
-def detect_default_install_path(
-    target_identity: TargetUserIdentity | None = None,
-    user_fs: UserHomeFs | None = None,
-):
-    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
-    system = platform.system().lower()
-    if system == "windows":
-        local_appdata = os.environ.get(
-            "LOCALAPPDATA", str(ident.home_dir / "AppData" / "Local"))
-        emu_dev_dir = Path(local_appdata) / "Google" / "EmuDevCLI"
-        ensure_managed_dir(emu_dev_dir, ufs)
-        return str(emu_dev_dir / "emu-dev-cli.exe")
-    else:
-        try:
-            android_bin = os.path.join(str(ident.home_dir), ".android", "bin")
-            ensure_managed_dir(android_bin, ufs)
-            return os.path.join(android_bin, "emu-dev-cli")
-        except OSError:
-            fallback = get_fallback_install_path(target_identity=ident)
-            ensure_managed_dir(os.path.dirname(fallback), ufs)
-            return fallback
-
-
-def get_fallback_install_path(target_identity: TargetUserIdentity |
-                              None = None):
-    ident = (target_identity
-             if target_identity is not None else resolve_target_user_identity())
-    home_str = str(ident.home_dir)
-    if platform.system().lower() == "windows":
-        return os.path.join(home_str, "bin", "emu-dev-cli.exe")
-    return os.path.join(home_str, ".local", "bin", "emu-dev-cli")
-
-
-def get_release_package_directory(dest_path,
-                                  target_identity: TargetUserIdentity |
-                                  None = None):
-    """Returns the dedicated release package root directory."""
-    del dest_path
-    return str(_default_user_release_dir(target_identity=target_identity))
 
 
 def copy_src_to_release_lib(src_dir,
@@ -154,20 +133,6 @@ def copy_src_to_release_lib(src_dir,
                                  RELEASE_SRC_ASSET_EXTENSIONS,
                                  user_fs=user_fs)
 
-
-def resolve_source_directory(source_dir=None):
-    if source_dir:
-        for cand in (
-            os.path.join(
-                source_dir, "hardware", "google", "aemu", "tools", "emu-dev-cli", "src"
-            ),
-            os.path.join(source_dir, "tools", "emu-dev-cli", "src"),
-            os.path.join(source_dir, "src"),
-            source_dir,
-        ):
-            if os.path.isfile(os.path.join(cand, "__main__.py")):
-                return cand
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def resolve_built_artifact(
@@ -336,20 +301,6 @@ def install_launcher_wrapper(
     return None
 
 
-def _default_user_release_dir(
-    target_identity: TargetUserIdentity | None = None,) -> Path:
-    """Returns the real user release root without test mocks on `get_release_package_directory`."""
-    ident = (target_identity
-             if target_identity is not None else resolve_target_user_identity())
-    home_dir = str(ident.home_dir)
-    if platform.system().lower() == "windows":
-        local_appdata = os.environ.get(
-            "LOCALAPPDATA", os.path.join(home_dir, "AppData", "Local")
-        )
-        return Path(local_appdata) / "Google" / "EmuDevCLI"
-    return Path(home_dir) / ".android" / "emu-dev-cli"
-
-
 
 def restart_running_harness_sidecars(
     plugin_dir: Path,
@@ -496,43 +447,6 @@ def install_launcher_with_sudo(
     return res.returncode == 0
 
 
-def install_skill(
-    source_dir=None,
-    *,
-    target_identity: TargetUserIdentity | None = None,
-    user_fs: UserHomeFs | None = None,
-):
-    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
-    home_dir = str(ident.home_dir)
-    target_dirs = [
-        os.path.join(home_dir, ".gemini", "config", "skills", "emu_dev_cli"),
-        os.path.join(home_dir, ".gemini", "skills", "emu_dev_cli"),
-    ]
-    ws_skill = WorkspacePathResolver(
-        "emu-main-next", home_dir=ident.home_dir).find_file(
-            "hardware/google/aemu/tools/emu-dev-cli/skills/SKILL.md")
-    candidates = collect_skill_candidates(source_dir, __file__, home_dir,
-                                          ws_skill)
-    content = read_first_skill_content(candidates, user_fs=ufs)
-    if not content:
-        searched = ", ".join(c for c in candidates if c)
-        sys.stderr.write(
-            f"⚠️ Warning: Could not locate skills/SKILL.md to install (searched: {searched}). "
-            "Configure the workspace path with 'emu-dev-cli source-directory set emu-main-next <path>' or pass --source-dir.\n"
-        )
-        return []
-    installed_files = []
-    for target_dir in target_dirs:
-        try:
-            skill_file = os.path.join(target_dir, "SKILL.md")
-            safe_write_text(skill_file, content, ufs)
-            installed_files.append(skill_file)
-        except OSError as e:
-            sys.stderr.write(
-                f"⚠️ Warning: Could not install skill to {target_dir}: {e}\n"
-            )
-    return installed_files
-
 
 def reconcile_agent_assets(
     dest_path: str | Path,
@@ -583,40 +497,6 @@ def reconcile_agent_assets(
 
 
 
-def print_path_instructions(installed_bin_path):
-    installed_dir = os.path.dirname(str(installed_bin_path))
-    path_dirs = [
-        os.path.normpath(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p
-    ]
-    norm_installed_dir = os.path.normpath(installed_dir)
-
-    if norm_installed_dir in path_dirs:
-        print(f"  ✓ Directory {installed_dir} is already in your PATH.")
-        return
-
-    system = platform.system().lower()
-    print("-" * 50)
-    print(
-        f"⚠️  To use 'emu-dev-cli' from any terminal, add its directory to your PATH:"
-    )
-    if system == "windows":
-        print(f"\n  In PowerShell, run:")
-        print(
-            f'    [Environment]::SetEnvironmentVariable("Path", $env:Path + ";{installed_dir}", "User")'
-        )
-        print(f"\n  Or in Command Prompt (cmd), run:")
-        print(f'    setx PATH "%PATH%;{installed_dir}"')
-    else:
-        shell_rc = "~/.bashrc"
-        user_shell = os.environ.get("SHELL", "")
-        if "zsh" in user_shell:
-            shell_rc = "~/.zshrc"
-        print(f"\n  Run the following command in your terminal:")
-        print(
-            f"    echo 'export PATH=\"{installed_dir}:$PATH\"' >> {shell_rc} && source {shell_rc}"
-        )
-    print("-" * 50)
-
 
 from core.command import Command, CommandResult, bind_command
 from core.context import ExecutionContext
@@ -655,15 +535,7 @@ def run_install_cmd(args) -> CommandResult:
     dest_path = getattr(args, "path", None) or detect_default_install_path(
         target_identity=ident, user_fs=ufs)
 
-    built_bin = os.path.normpath(
-        os.environ.get("EMU_DEV_CLI_LAUNCHER_EXE") or sys.argv[0]
-    )
-    if ".runfiles" in built_bin:
-        built_bin = built_bin.split(".runfiles", 1)[0]
-    if "emu-dev-cli-backend" in built_bin:
-        candidate_cc_bin = built_bin.replace("emu-dev-cli-backend", "emu-dev-cli")
-        if os.path.exists(candidate_cc_bin):
-            built_bin = candidate_cc_bin
+    built_bin = resolve_launcher_binary()
 
     final_installed = None
     try:
