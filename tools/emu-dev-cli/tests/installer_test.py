@@ -16,6 +16,7 @@
 
 import argparse
 import contextlib
+import importlib.util
 import io
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -31,8 +33,8 @@ SRC_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"
 )
 
+from install import installer as installer_mod
 from install.installer import (
-    KNOWN_LEGACY_SHA256_HASHES,
     RELEASE_SRC_ASSET_EXTENSIONS,
     cleanup_legacy_workspace_files,
     copy_src_to_release_lib,
@@ -48,6 +50,7 @@ from install.resource_monitor_bundle import (
 )
 from lib import resource_monitor as rm
 from commands.update_cmd import BAZEL_TARGET, _resolve_installer_hooks, run_update_cmd
+from testlib.plugin_bundle_fixtures import can_create_symlinks
 
 
 class InstallerTest(unittest.TestCase):
@@ -382,6 +385,197 @@ class InstallerTest(unittest.TestCase):
             self.assertIn(".gemini/settings.json", res["removed_files"])
             self.assertEqual(res["kept_files"], [])
             self.assertFalse(gemini_dir.exists())
+
+    def test_cleanup_legacy_workspace_files_policy_toml_crlf_and_unicode_paths(self):
+        """Verifies CRLF policy TOML variants, invalid UTF-8 tolerance, and non-ASCII paths."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            policies_tpl = (
+                root / "hardware" / "google" / "aemu" / "agents" / ".gemini" / "policies"
+            )
+            policies_tpl.mkdir(parents=True)
+            (policies_tpl / "base.toml").write_bytes(b'name = "base"\r\n')
+            (policies_tpl / "bad.toml").write_bytes(b"\xff\xfeinvalid")
+            agents_tpl = root / "hardware" / "google" / "aemu" / "agents"
+            (agents_tpl / "AGENTS.md").write_text("# Legacy UTF-8\n", encoding="utf-8")
+
+            ws_policies = root / ".gemini" / "policies"
+            ws_policies.mkdir(parents=True)
+            variant_text = (
+                'name = "base"\n'
+                '\n[[rule]]\ntoolName = "run_shell_command"\n'
+                'commandPrefix = ["bazel "]\ndecision = "allow"\npriority = 100\n'
+            )
+            (ws_policies / "base.toml").write_text(
+                variant_text, encoding="utf-8", newline="\n"
+            )
+
+            unicode_dir = root / ".gemini" / "täst_中文_🚀"
+            unicode_dir.mkdir(parents=True)
+            (unicode_dir / "José.md").write_text("# Legacy UTF-8\n", encoding="utf-8")
+            (unicode_dir / "custom_中文.md").write_text("custom\n", encoding="utf-8")
+
+            res = cleanup_legacy_workspace_files(root, quiet=True)
+            self.assertEqual(
+                sorted(res["removed_files"]),
+                [".gemini/policies/base.toml", ".gemini/täst_中文_🚀/José.md"],
+            )
+            self.assertEqual(res["kept_files"], [".gemini/täst_中文_🚀/custom_中文.md"])
+
+    def test_dynamic_sibling_loading_missing_spec_and_sys_modules_rollback(self):
+        """Verifies non-package installer loading, missing-spec ImportError, and rollback."""
+        installer_path = Path(installer_mod.__file__).resolve()
+        fresh_name = "_test_dynamic_installer_reload"
+        spec = importlib.util.spec_from_file_location(fresh_name, str(installer_path))
+        self.assertIsNotNone(spec)
+        try:
+            loaded = installer_mod._exec_fresh_module(fresh_name, spec)
+            self.assertTrue(callable(loaded.cleanup_legacy_workspace_files))
+            self.assertEqual(
+                loaded._legacy_cleanup.__name__, "_emu_dev_cli_source_install_legacy_cleanup"
+            )
+        finally:
+            sys.modules.pop(fresh_name, None)
+            sys.modules.pop("_emu_dev_cli_source_install_legacy_cleanup", None)
+
+        with patch("importlib.util.spec_from_file_location", return_value=None):
+            with self.assertRaises(ImportError) as err_ctx:
+                installer_mod._load_install_sibling("missing_mod")
+        self.assertIn("emu-dev-cli update", str(err_ctx.exception))
+
+        sentinel = types.ModuleType("_test_rollback_mod")
+        sys.modules["_test_rollback_mod"] = sentinel
+        boom_spec = types.SimpleNamespace(
+            loader=types.SimpleNamespace(
+                exec_module=MagicMock(side_effect=RuntimeError("exec boom"))
+            )
+        )
+        try:
+            with patch(
+                "importlib.util.module_from_spec",
+                return_value=types.ModuleType("_test_rollback_mod"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    installer_mod._exec_fresh_module("_test_rollback_mod", boom_spec)
+            self.assertIs(sys.modules.get("_test_rollback_mod"), sentinel)
+        finally:
+            sys.modules.pop("_test_rollback_mod", None)
+
+    def test_cleanup_legacy_workspace_files_removes_symlinks_and_records_unlink_errors(self):
+        """Verifies cleanup unlinks file/broken/dir symlinks safely and records unlink errors."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            ext_file = root / "external_keep.txt"
+            ext_file.write_text("keep", encoding="utf-8")
+            ext_dir = root / "external_dir"
+            ext_dir.mkdir()
+            (ext_dir / "nested.txt").write_text("keep_dir", encoding="utf-8")
+
+            gemini_dir = root / ".gemini"
+            gemini_dir.mkdir()
+            os.symlink(ext_file, gemini_dir / "file_link.md")
+            os.symlink(root / "missing_target", gemini_dir / "broken_link.md")
+            os.symlink(ext_dir, gemini_dir / "dir_link", target_is_directory=True)
+            os.symlink(
+                root / "missing_dir",
+                gemini_dir / "broken_dir_link",
+                target_is_directory=True,
+            )
+
+            res = cleanup_legacy_workspace_files(root, quiet=True)
+            self.assertEqual(
+                sorted(res["removed_files"]),
+                [
+                    ".gemini/broken_dir_link",
+                    ".gemini/broken_link.md",
+                    ".gemini/dir_link",
+                    ".gemini/file_link.md",
+                ],
+            )
+            self.assertEqual(res["kept_files"], [])
+            self.assertFalse(gemini_dir.exists())
+            self.assertEqual(ext_file.read_text(encoding="utf-8"), "keep")
+            self.assertEqual((ext_dir / "nested.txt").read_text(encoding="utf-8"), "keep_dir")
+
+            gemini_dir.mkdir()
+            win_broken_dir = gemini_dir / "win_broken_dir"
+            os.symlink(root / "missing_win_dir", win_broken_dir, target_is_directory=True)
+            is_real_windows = platform.system().lower() == "windows"
+            orig_lstat = Path.lstat
+            orig_rmdir = Path.rmdir
+            orig_unlink = Path.unlink
+            rmdir_calls: list[Path] = []
+
+            def _fake_win_lstat(path_self: Path):
+                st = orig_lstat(path_self)
+                if path_self == win_broken_dir:
+                    return types.SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x10)
+                return st
+
+            def _fake_win_rmdir(path_self: Path) -> None:
+                if path_self == win_broken_dir:
+                    rmdir_calls.append(path_self)
+                    (orig_rmdir if is_real_windows else orig_unlink)(path_self)
+                    return
+                orig_rmdir(path_self)
+
+            with patch(
+                "install.legacy_cleanup.platform.system", return_value="Windows"
+            ), patch.object(Path, "lstat", _fake_win_lstat), patch.object(
+                Path, "rmdir", _fake_win_rmdir
+            ), patch.object(
+                Path, "unlink", side_effect=AssertionError("expected rmdir on Windows dir link")
+            ):
+                win_res = cleanup_legacy_workspace_files(root, quiet=True)
+            self.assertEqual(win_res["removed_files"], [".gemini/win_broken_dir"])
+            self.assertEqual(rmdir_calls, [win_broken_dir])
+            self.assertFalse(gemini_dir.exists())
+
+            gemini_dir.mkdir()
+            os.symlink(ext_file, gemini_dir / "locked_link.md")
+            with patch("install.legacy_cleanup.Path.unlink", side_effect=OSError("busy")):
+                err_res = cleanup_legacy_workspace_files(root, quiet=True)
+            self.assertEqual(err_res["removed_files"], [])
+            self.assertEqual(err_res["kept_files"], [".gemini/locked_link.md"])
+            self.assertTrue((gemini_dir / "locked_link.md").is_symlink())
+
+    def test_cleanup_legacy_windows_file_symlink_to_dir_uses_unlink(self):
+        """Verifies a Windows file symlink targeting a directory uses unlink, not rmdir."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            ext_dir = root / "external_dir"
+            ext_dir.mkdir()
+            gemini_dir = root / ".gemini"
+            gemini_dir.mkdir()
+            file_to_dir = gemini_dir / "file_link_to_dir"
+            os.symlink(ext_dir, file_to_dir, target_is_directory=False)
+            orig_lstat = Path.lstat
+            orig_unlink = Path.unlink
+            unlink_calls: list[Path] = []
+
+            def _fake_file_lstat(path_self: Path):
+                st = orig_lstat(path_self)
+                if path_self == file_to_dir:
+                    return types.SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x400)
+                return st
+
+            def _track_unlink(path_self: Path) -> None:
+                unlink_calls.append(path_self)
+                orig_unlink(path_self)
+
+            with patch(
+                "install.legacy_cleanup.platform.system", return_value="Windows"
+            ), patch.object(Path, "lstat", _fake_file_lstat), patch.object(
+                Path, "unlink", _track_unlink
+            ):
+                res = cleanup_legacy_workspace_files(root, quiet=True)
+            self.assertEqual(res["removed_files"], [".gemini/file_link_to_dir"])
+            self.assertEqual(unlink_calls, [file_to_dir])
+            self.assertTrue(ext_dir.is_dir())
 
     def test_resolve_installer_hooks_loads_updated_installer_from_source_dir(self):
         """Verifies _resolve_installer_hooks loads fresh installer.py from source_dir."""

@@ -289,7 +289,7 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/core/context.py": 836,
     "src/core/git.py": 912,
     "src/core/process.py": 489,
-    "src/install/installer.py": 1151,
+    "src/install/installer.py": 929,
     "src/install/pstack_bundle_sync.py": 482,
     "src/lib/ath_api.py": 1227,
     "src/lib/build_profile_analyzer.py": 1280,
@@ -415,5 +415,13 @@ LAYER_IMPORT_POLICIES: Final[tuple[LayerImportPolicy, ...]] = (
             "src/install/pstack_bundle_transform.py": frozenset({"yaml"}),
         }),
         min_matched_files=2,
+    ),
+    LayerImportPolicy(
+        policy_id="layer_install_dynamic_siblings",
+        exact_paths=frozenset({
+            "src/install/legacy_cleanup.py",
+        }),
+        forbidden_top_level=frozenset({"install"}),
+        min_matched_files=1,
     ),
 )
