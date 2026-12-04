@@ -1902,6 +1902,23 @@ class TestAdversarialHardeningRegressions(unittest.TestCase):
                       by_code["BUGGY_FIXED_SIGNATURE_MISMATCH"].message)
         self.assertTrue(by_code["BUGGY_FIXED_SIGNATURE_MISMATCH"].remediation)
 
+    def test_extract_declared_user_enums_worklist_propagation(self) -> None:
+        src = (
+            "namespace NS\n"
+            "structure Outer where\n  mid : NS.Middle\n  mid_short : Middle\n"
+            "structure Middle where\n  a : Inner\n  b : Inner\n"
+            "structure Inner where\n  flag : Bool\n"
+            "structure CycleA where\n  b : CycleB\n"
+            "structure CycleB where\n  a : CycleA\n"
+            "structure Blocked where\n  inner : Inner\n  count : Nat\n"
+            "end NS\n"
+        )
+        enums = oracle.extract_declared_user_enums(src)
+        for name in ("NS.Inner", "Inner", "NS.Middle", "Middle", "NS.Outer", "Outer"):
+            self.assertIn(name, enums)
+        for name in ("NS.CycleA", "CycleA", "NS.CycleB", "CycleB", "NS.Blocked", "Blocked"):
+            self.assertNotIn(name, enums)
+
 
 if __name__ == "__main__":
     unittest.main()
