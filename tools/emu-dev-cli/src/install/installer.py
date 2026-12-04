@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import platform
 import shlex
-import signal
 import subprocess
 import sys
 
@@ -97,8 +96,10 @@ def _load_install_sibling(module_name: str):
 
 if __name__ == "install.installer":
     from install import legacy_cleanup as _legacy_cleanup
+    from install import sidecar_restart as _sidecar_restart
 else:
     _legacy_cleanup = _load_install_sibling("legacy_cleanup")
+    _sidecar_restart = _load_install_sibling("sidecar_restart")
 
 cleanup_legacy_workspace_files = _legacy_cleanup.cleanup_legacy_workspace_files
 
@@ -349,162 +350,36 @@ def _default_user_release_dir(
     return Path(home_dir) / ".android" / "emu-dev-cli"
 
 
-def _matching_sidecar_pid_from_proc(
-    entry: os.DirEntry[str],
-    sidecars_dir: Path,
-    self_pid: int,
-    proc_root: Path,
-) -> int | None:
-    """Returns PID when `entry` is a running `server.py` inside `sidecars_dir`."""
-    if not entry.name.isdigit():
-        return None
-    pid = int(entry.name)
-    if pid == self_pid:
-        return None
-    try:
-        link_target = os.readlink(proc_root / entry.name / "cwd").removeprefix("\\\\?\\")
-        proc_cwd = Path(link_target).resolve()
-        if proc_cwd.is_relative_to(sidecars_dir):
-            return pid
-    except OSError:
-        pass
-    try:
-        raw_cmd = (proc_root / entry.name / "cmdline").read_bytes().decode(
-            "utf-8", errors="ignore"
-        )
-        for token in raw_cmd.split("\x00"):
-            if "server.py" in token and Path(token).resolve().is_relative_to(sidecars_dir):
-                return pid
-    except OSError:
-        return None
-    return None
-
-
-def _capture_sidecar_launch_spec(proc_root: Path, pid: int) -> dict | None:
-    """Captures `cmdline`, `cwd`, and `environ` of a running sidecar process before restart."""
-    pdir = proc_root / str(pid)
-    try:
-        raw_cmd = (pdir / "cmdline").read_bytes().decode("utf-8", errors="ignore")
-        cmdline = [tok for tok in raw_cmd.split("\x00") if tok]
-        if not cmdline:
-            return None
-        cwd = str(Path(os.readlink(pdir / "cwd")).resolve())
-        env = os.environ.copy()
-        try:
-            raw_env = (pdir / "environ").read_bytes().decode("utf-8", errors="ignore")
-            parsed_env = {}
-            for item in raw_env.split("\x00"):
-                if "=" in item:
-                    k, v = item.split("=", 1)
-                    if k:
-                        parsed_env[k] = v
-            if parsed_env:
-                env = parsed_env
-        except OSError:
-            pass
-        return {"cmdline": cmdline, "cwd": cwd, "env": env}
-    except OSError:
-        return None
-
-
-def _respawn_sidecar_if_needed(
-    spec: dict,
-    old_pid: int,
-    sidecars_dir: Path,
-    scan_root: Path,
-    *,
-    target_identity: TargetUserIdentity | None = None,
-) -> None:
-    """Waits briefly for `old_pid` to exit and respawns `spec` if not already respawned."""
-    import time
-
-    for _ in range(12):
-        try:
-            os.kill(old_pid, 0)
-            time.sleep(0.05)
-        except OSError:
-            break
-    time.sleep(0.1)
-    self_pid = os.getpid()
-    try:
-        for entry in os.scandir(scan_root):
-            new_pid = _matching_sidecar_pid_from_proc(entry, sidecars_dir, self_pid, scan_root)
-            if new_pid is not None and new_pid != old_pid:
-                try:
-                    new_cwd = str(Path(os.readlink(scan_root / str(new_pid) / "cwd")).resolve())
-                    if new_cwd == spec["cwd"]:
-                        return
-                except OSError:
-                    continue
-    except OSError:
-        pass
-    ident = (target_identity
-             if target_identity is not None else resolve_target_user_identity())
-    extra_kwargs = ident.build_subprocess_kwargs(base_env=spec["env"])
-    spawn_env = extra_kwargs.pop("env", spec["env"])
-    try:
-        subprocess.Popen(
-            spec["cmdline"],
-            cwd=spec["cwd"],
-            env=spawn_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            **extra_kwargs,
-        )
-    except OSError:
-        pass
-
 
 def restart_running_harness_sidecars(
     plugin_dir: Path,
     proc_root: Path | None = None,
+    kill_fn=None,
+    popen_fn=None,
+    sleep_fn=None,
     *,
     target_identity: TargetUserIdentity | None = None,
 ) -> list[int]:
     """Terminates running `aemu-harness` sidecars owned by `target_identity`."""
-    sidecars_dir = (Path(plugin_dir) / "sidecars").resolve()
-    scan_root = Path(proc_root) if proc_root else Path("/proc")
-    if not sidecars_dir.is_dir() or not scan_root.is_dir():
-        return []
-
-    ident = (target_identity
-             if target_identity is not None else resolve_target_user_identity())
-    restarted_pids: list[int] = []
-    specs_to_respawn: list[tuple[int, dict]] = []
-    self_pid = os.getpid()
-    try:
-        entries = list(os.scandir(scan_root))
-    except OSError:
-        return []
-
-    for entry in entries:
-        pid = _matching_sidecar_pid_from_proc(entry, sidecars_dir, self_pid, scan_root)
-        if pid is None:
-            continue
-        if sys.platform != "win32" and not proc_pid_matches_uid(
-                scan_root, pid, ident.uid):
-            continue
-        spec = _capture_sidecar_launch_spec(scan_root, pid) if proc_root is None else None
-        if spec is not None and "ANTIGRAVITY_SIDECAR_WEB_PORT" in (spec.get("env") or {}):
-            # Managed by Jetski SidecarManager; do not send raw SIGTERM (causes 'signal: terminated' UI error).
-            continue
-        try:
-            os.kill(pid, signal.SIGTERM)
-            restarted_pids.append(pid)
-            if spec is not None:
-                specs_to_respawn.append((pid, spec))
-        except OSError:
-            continue
-
-    for old_pid, spec in specs_to_respawn:
-        _respawn_sidecar_if_needed(spec,
-                                   old_pid,
-                                   sidecars_dir,
-                                   scan_root,
-                                   target_identity=ident)
-    return restarted_pids
+    ident = (
+        target_identity
+        if target_identity is not None
+        else resolve_target_user_identity()
+    )
+    pid_filter = (
+        (lambda root, pid: proc_pid_matches_uid(root, pid, ident.uid))
+        if sys.platform != "win32"
+        else None
+    )
+    return _sidecar_restart.restart_running_harness_sidecars(
+        plugin_dir,
+        proc_root=proc_root,
+        kill_fn=kill_fn or os.kill,
+        popen_fn=popen_fn or subprocess.Popen,
+        sleep_fn=sleep_fn,
+        pid_filter_fn=pid_filter,
+        spawn_kwargs_fn=lambda env: ident.build_subprocess_kwargs(base_env=env),
+    )
 
 
 def _load_fresh_plugin_installer_module(release_dir: str | None):

@@ -16,11 +16,13 @@
 
 import argparse
 import contextlib
+import errno
 import importlib.util
 import io
 import os
 from pathlib import Path
 import platform
+import signal
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,7 @@ from install.installer import (
     copy_src_to_release_lib,
     install_launcher_wrapper,
     install_skill,
+    refresh_installed_harness_plugin,
     resolve_built_artifact,
 )
 from install.resource_monitor_bundle import (
@@ -48,6 +51,7 @@ from install.resource_monitor_bundle import (
     built_runfiles_candidates,
     copy_resource_monitor_to_release_lib,
 )
+from install.sidecar_restart import restart_running_harness_sidecars
 from lib import resource_monitor as rm
 from commands.update_cmd import BAZEL_TARGET, _resolve_installer_hooks, run_update_cmd
 from testlib.plugin_bundle_fixtures import can_create_symlinks
@@ -597,33 +601,351 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(wrapper_fn("bin", "dest"), "fresh_wrapper")
             self.assertEqual(skill_fn(), ["fresh_skill"])
 
-    def test_restart_running_harness_sidecars_and_refresh_plugin(self):
-        """Verifies sidecar restart detection via procfs and plugin refresh."""
-        import signal
-        from install.installer import (
-            refresh_installed_harness_plugin,
-            restart_running_harness_sidecars,
-        )
-
+    def test_restart_sidecars_recovers_from_unresolvable_cmdline_tokens_and_respawns(self):
+        """Verifies sidecar matching survives overlong cmdline tokens and respawns cleanly."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir).resolve()
             plugin_dir = root / "plugins" / "aemu-harness"
             gerrit_sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
             gerrit_sidecar_dir.mkdir(parents=True)
-            (gerrit_sidecar_dir / "server.py").write_text("# old __EMU_DEV_CLI_SRC_DIR__\n")
+            (gerrit_sidecar_dir / "server.py").write_text("# old\n", encoding="utf-8")
 
             fake_proc = root / "proc"
+            overlong_segment = b"a" * 300
             (fake_proc / "424242").mkdir(parents=True)
             os.symlink(gerrit_sidecar_dir, fake_proc / "424242" / "cwd")
             (fake_proc / "999999").mkdir(parents=True)
             os.symlink(root, fake_proc / "999999" / "cwd")
+            (fake_proc / "888888").mkdir(parents=True)
+            os.symlink(root, fake_proc / "888888" / "cwd")
+            (fake_proc / "888888" / "cmdline").write_bytes(
+                b"python3\x00/" + overlong_segment + b"/server.py\x00"
+            )
+            (fake_proc / "777777").mkdir(parents=True)
+            os.symlink(root, fake_proc / "777777" / "cwd")
+            sidecar_script = str(gerrit_sidecar_dir / "server.py").encode("utf-8")
+            (fake_proc / "777777" / "cmdline").write_bytes(
+                b"python3\x00/" + overlong_segment + b"/server.py\x00" + sidecar_script + b"\x00"
+            )
+            (fake_proc / "777777" / "environ").write_bytes(b"PATH=/usr/bin\x00")
 
-            with patch("install.installer.os.kill") as mock_kill:
-                restarted = restart_running_harness_sidecars(plugin_dir, proc_root=fake_proc)
-                self.assertEqual(restarted, [424242])
-                mock_kill.assert_called_once_with(424242, signal.SIGTERM)
+            def _fake_kill(pid, sig):
+                if sig == 0:
+                    raise ProcessLookupError(pid)
 
-            with patch("install.installer.restart_running_harness_sidecars", return_value=[424242]):
+            mock_kill = MagicMock(side_effect=_fake_kill)
+            mock_popen = MagicMock()
+            restarted = restart_running_harness_sidecars(
+                plugin_dir,
+                proc_root=fake_proc,
+                kill_fn=mock_kill,
+                popen_fn=mock_popen,
+                sleep_fn=lambda _: None,
+            )
+            signaled_pids = sorted(
+                c.args[0] for c in mock_kill.call_args_list if c.args[1] == signal.SIGTERM
+            )
+            self.assertEqual(sorted(restarted), [424242, 777777])
+            self.assertEqual(signaled_pids, [424242, 777777])
+            mock_popen.assert_called_once()
+            spawn_cmd = mock_popen.call_args.args[0]
+            spawn_kwargs = mock_popen.call_args.kwargs
+            self.assertEqual(spawn_cmd[0], "python3")
+            self.assertEqual(spawn_cmd[-1], str(gerrit_sidecar_dir / "server.py"))
+            self.assertEqual(spawn_kwargs["cwd"], str(root))
+            self.assertTrue(spawn_kwargs["start_new_session"])
+
+    def test_restart_sidecars_skips_externally_managed_and_respawns_shared_cwd(self):
+        """Verifies host-managed sidecars are never killed and do not block sibling respawn."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins_中文_🚀" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            sidecar_script = str(sidecar_dir / "server.py").encode("utf-8")
+
+            fake_proc = root / "proc"
+            (fake_proc / "666666").mkdir(parents=True)
+            os.symlink(sidecar_dir, fake_proc / "666666" / "cwd")
+            (fake_proc / "666666" / "cmdline").write_bytes(
+                b"python3\x00" + sidecar_script + b"\x00"
+            )
+            (fake_proc / "666666" / "environ").write_bytes(
+                b"ANTIGRAVITY_SIDECAR_WEB_PORT=8080\x00"
+            )
+            (fake_proc / "555555").mkdir(parents=True)
+            os.symlink(sidecar_dir, fake_proc / "555555" / "cwd")
+            (fake_proc / "555555" / "cmdline").write_bytes(
+                b"python3\x00" + sidecar_script + b"\x00"
+            )
+
+            def _fake_kill(pid, sig):
+                if sig == 0:
+                    raise ProcessLookupError(pid)
+
+            mock_kill = MagicMock(side_effect=_fake_kill)
+            mock_popen = MagicMock()
+            with patch.dict(os.environ, {"ANTIGRAVITY_SIDECAR_WEB_PORT": "9999"}):
+                restarted = restart_running_harness_sidecars(
+                    plugin_dir,
+                    proc_root=fake_proc,
+                    kill_fn=mock_kill,
+                    popen_fn=mock_popen,
+                    sleep_fn=lambda _: None,
+                )
+            signaled_pids = [
+                c.args[0] for c in mock_kill.call_args_list if c.args[1] == signal.SIGTERM
+            ]
+            self.assertEqual(restarted, [555555])
+            self.assertEqual(signaled_pids, [555555])
+            mock_popen.assert_called_once()
+            self.assertNotIn("ANTIGRAVITY_SIDECAR_WEB_PORT", mock_popen.call_args.kwargs["env"])
+
+    def test_restart_sidecars_anchors_relative_cmdline_to_proc_cwd(self):
+        """Verifies relative server.py tokens resolve against proc cwd, not installer cwd."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            (sidecar_dir / "server.py").write_text("# sidecar\n", encoding="utf-8")
+            other_dir = root / "other_app"
+            other_dir.mkdir()
+            (other_dir / "server.py").write_text("# unrelated\n", encoding="utf-8")
+
+            fake_proc = root / "proc"
+            (fake_proc / "111111").mkdir(parents=True)
+            os.symlink(other_dir, fake_proc / "111111" / "cwd")
+            (fake_proc / "111111" / "cmdline").write_bytes(b"python3\x00server.py\x00")
+
+            (fake_proc / "222222").mkdir(parents=True)
+            os.symlink(plugin_dir, fake_proc / "222222" / "cwd")
+            (fake_proc / "222222" / "cmdline").write_bytes(
+                b"python3\x00sidecars/aemu_gerrit_ui/server.py\x00"
+            )
+
+            def _fake_kill(pid, sig):
+                if sig == 0:
+                    raise ProcessLookupError(pid)
+
+            mock_kill = MagicMock(side_effect=_fake_kill)
+            mock_popen = MagicMock()
+            orig_cwd = os.getcwd()
+            os.chdir(sidecar_dir)
+            try:
+                restarted = restart_running_harness_sidecars(
+                    plugin_dir,
+                    proc_root=fake_proc,
+                    kill_fn=mock_kill,
+                    popen_fn=mock_popen,
+                    sleep_fn=lambda _: None,
+                )
+            finally:
+                os.chdir(orig_cwd)
+
+            signaled_pids = [
+                c.args[0] for c in mock_kill.call_args_list if c.args[1] == signal.SIGTERM
+            ]
+            self.assertEqual(restarted, [222222])
+            self.assertEqual(signaled_pids, [222222])
+            mock_popen.assert_called_once()
+
+    def test_restart_sidecars_skips_respawn_when_process_stays_alive(self):
+        """Verifies respawn is skipped if old_pid never exits after SIGTERM polling."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            sidecar_script = str(sidecar_dir / "server.py").encode("utf-8")
+
+            fake_proc = root / "proc"
+            (fake_proc / "333333").mkdir(parents=True)
+            os.symlink(sidecar_dir, fake_proc / "333333" / "cwd")
+            (fake_proc / "333333" / "cmdline").write_bytes(
+                b"python3\x00" + sidecar_script + b"\x00"
+            )
+
+            mock_kill = MagicMock(return_value=None)
+            mock_popen = MagicMock()
+            restarted = restart_running_harness_sidecars(
+                plugin_dir,
+                proc_root=fake_proc,
+                kill_fn=mock_kill,
+                popen_fn=mock_popen,
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(restarted, [333333])
+            mock_popen.assert_not_called()
+
+    def test_restart_sidecars_skips_duplicate_when_surviving_pid_matches(self):
+        """Verifies a surviving signaled PID suppresses respawning an exited duplicate."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            sidecar_script = str(sidecar_dir / "server.py").encode("utf-8")
+
+            fake_proc = root / "proc"
+            for pid_str in ("444444", "555555"):
+                (fake_proc / pid_str).mkdir(parents=True)
+                os.symlink(sidecar_dir, fake_proc / pid_str / "cwd")
+                (fake_proc / pid_str / "cmdline").write_bytes(
+                    b"python3\x00" + sidecar_script + b"\x00"
+                )
+
+            def _fake_kill(pid, sig):
+                if sig == 0 and pid == 444444:
+                    raise ProcessLookupError(pid)
+
+            mock_kill = MagicMock(side_effect=_fake_kill)
+            mock_popen = MagicMock()
+            restarted = restart_running_harness_sidecars(
+                plugin_dir,
+                proc_root=fake_proc,
+                kill_fn=mock_kill,
+                popen_fn=mock_popen,
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(sorted(restarted), [444444, 555555])
+            mock_popen.assert_not_called()
+
+    def test_restart_sidecars_skips_respawn_when_kill_probe_raises_eperm(self):
+        """Verifies EPERM from kill(pid, 0) is treated as alive and skips respawn."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            sidecar_script = str(sidecar_dir / "server.py").encode("utf-8")
+
+            fake_proc = root / "proc"
+            (fake_proc / "333333").mkdir(parents=True)
+            os.symlink(sidecar_dir, fake_proc / "333333" / "cwd")
+            (fake_proc / "333333" / "cmdline").write_bytes(
+                b"python3\x00" + sidecar_script + b"\x00"
+            )
+
+            def _eperm_probe(_pid, sig):
+                if sig == 0:
+                    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+            mock_popen = MagicMock()
+            restarted = restart_running_harness_sidecars(
+                plugin_dir,
+                proc_root=fake_proc,
+                kill_fn=_eperm_probe,
+                popen_fn=mock_popen,
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(restarted, [333333])
+            mock_popen.assert_not_called()
+
+    def test_restart_sidecars_skips_respawn_when_kill_probe_raises_non_esrch_oserror(self):
+        """Verifies non-ESRCH OSError from kill(pid, 0) fails closed and skips respawn."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            sidecar_script = str(sidecar_dir / "server.py").encode("utf-8")
+
+            fake_proc = root / "proc"
+            (fake_proc / "333333").mkdir(parents=True)
+            os.symlink(sidecar_dir, fake_proc / "333333" / "cwd")
+            (fake_proc / "333333" / "cmdline").write_bytes(
+                b"python3\x00" + sidecar_script + b"\x00"
+            )
+
+            def _einval_probe(_pid, sig):
+                if sig == 0:
+                    raise OSError(errno.EINVAL, "Invalid argument")
+
+            mock_popen = MagicMock()
+            restarted = restart_running_harness_sidecars(
+                plugin_dir,
+                proc_root=fake_proc,
+                kill_fn=_einval_probe,
+                popen_fn=mock_popen,
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(restarted, [333333])
+            mock_popen.assert_not_called()
+
+    def test_restart_sidecars_respawns_direct_child_after_sigterm(self):
+        """Verifies a direct-child sidecar that becomes a zombie after SIGTERM still respawns."""
+        if (
+            not can_create_symlinks()
+            or not hasattr(os, "waitpid")
+            or not hasattr(os, "WNOHANG")
+        ):
+            self.skipTest("Requires POSIX waitpid and symlink support")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            sidecar_script = str(sidecar_dir / "server.py").encode("utf-8")
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import time; print('ready', flush=True); time.sleep(60)",
+                ],
+                stdout=subprocess.PIPE,
+            )
+            try:
+                assert proc.stdout is not None
+                self.assertEqual(proc.stdout.readline(), b"ready\n")
+                fake_proc = root / "proc"
+                pid_dir = fake_proc / str(proc.pid)
+                pid_dir.mkdir(parents=True)
+                os.symlink(sidecar_dir, pid_dir / "cwd")
+                (pid_dir / "cmdline").write_bytes(
+                    b"python3\x00" + sidecar_script + b"\x00"
+                )
+
+                mock_popen = MagicMock()
+                restarted = restart_running_harness_sidecars(
+                    plugin_dir,
+                    proc_root=fake_proc,
+                    popen_fn=mock_popen,
+                )
+                self.assertEqual(restarted, [proc.pid])
+                mock_popen.assert_called_once()
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+    def test_refresh_installed_harness_plugin_delegates_sidecar_restart(self):
+        """Verifies refresh_installed_harness_plugin installs bundle and restarts sidecars."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            plugin_dir.mkdir(parents=True)
+            with patch(
+                "install.sidecar_restart.restart_running_harness_sidecars",
+                return_value=[424242],
+            ):
                 report = refresh_installed_harness_plugin(
                     str(root / "bin" / "emu-dev-cli"),
                     release_dir=str(root / "release"),
@@ -746,15 +1068,22 @@ class InstallerTest(unittest.TestCase):
 
     def test_respawn_sidecar_forwards_dropped_subprocess_kwargs(self):
         """Verifies sidecar respawn applies dropped-privilege kwargs under sudo."""
-        from install.installer import _respawn_sidecar_if_needed
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        from install.installer import restart_running_harness_sidecars
         from install.user_home_fs import TargetUserIdentity
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir).resolve()
-            sidecars_dir = root / "sidecars"
-            sidecars_dir.mkdir()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
             proc_root = root / "proc"
-            proc_root.mkdir()
+            pdir = proc_root / "999999"
+            pdir.mkdir(parents=True)
+            os.symlink(sidecar_dir, pdir / "cwd")
+            (pdir / "cmdline").write_bytes(b"python3\x00server.py\x00")
+            (pdir / "environ").write_bytes(b"PATH=/usr/bin\x00SUDO_UID=1001\x00")
             sudo_ident = TargetUserIdentity(
                 uid=1001,
                 gid=200,
@@ -763,25 +1092,28 @@ class InstallerTest(unittest.TestCase):
                 is_sudo_escalated=True,
                 platform_name="linux",
             )
-            spec = {
-                "cmdline": ["python3", "server.py"],
-                "cwd": str(sidecars_dir),
-                "env": {
-                    "PATH": "/usr/bin",
-                    "SUDO_UID": "1001"
-                },
-            }
+
+            def _fake_kill(pid, sig):
+                if sig == 0:
+                    raise ProcessLookupError(pid)
+
             with patch(
+                    "install.installer.proc_pid_matches_uid",
+                    return_value=True,
+            ), patch(
                     "install.installer.os.kill",
-                    side_effect=ProcessLookupError()
+                    side_effect=_fake_kill,
             ), patch("install.installer.subprocess.Popen") as mock_popen, patch(
                     "install.user_home_identity._default_getgrouplist",
-                    return_value=[200]), patch("time.sleep"):
-                _respawn_sidecar_if_needed(spec,
-                                           999999,
-                                           sidecars_dir,
-                                           proc_root,
-                                           target_identity=sudo_ident)
+                    return_value=[200],
+            ):
+                restarted = restart_running_harness_sidecars(
+                    plugin_dir,
+                    proc_root=proc_root,
+                    sleep_fn=lambda _: None,
+                    target_identity=sudo_ident,
+                )
+            self.assertEqual(restarted, [999999])
             mock_popen.assert_called_once()
             pkw = mock_popen.call_args.kwargs
             self.assertEqual(pkw["user"], 1001)
