@@ -44,10 +44,12 @@ from install import installer as installer_mod
 from install.installer import (
     cleanup_legacy_workspace_files,
     copy_src_to_release_lib,
+    install_launcher_with_sudo,
     install_launcher_wrapper,
     install_skill,
     refresh_installed_harness_plugin,
     resolve_built_artifact,
+    run_install_cmd,
 )
 from install.release_copy import (
     RELEASE_SRC_ASSET_EXTENSIONS,
@@ -987,6 +989,14 @@ class InstallerTest(unittest.TestCase):
         self.addCleanup(_restore_import_state)
         return prefix
 
+    def _isolate_home_outside_tmpdir(self) -> None:
+        """Points `HOME`/`USERPROFILE` at a sibling temp dir so test temp roots stay unmanaged."""
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env_patch = patch.dict(os.environ, {"HOME": home.name, "USERPROFILE": home.name})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
     def test_resolve_installer_hooks_loads_real_installer_with_legacy_workspace(self):
         """Verifies real installer.py + env_setup.py load with exact lib.workspace parity."""
         prefix = self._register_import_state_cleanup()
@@ -1034,6 +1044,7 @@ class InstallerTest(unittest.TestCase):
                     str(fake_bin),
                     str(root / "bin" / "emu-dev-cli"),
                     source_dir=str(root),
+                    refresh_plugin=False,
                 )
                 expected_release = get_default_release_dir(
                     is_windows=platform.system().lower() == "windows"
@@ -1044,6 +1055,7 @@ class InstallerTest(unittest.TestCase):
         """Verifies _resolve_installer_hooks loads fresh sibling modules over sys.modules."""
         self.assertIn("install.env_setup", sys.modules)
         self._register_import_state_cleanup()
+        self._isolate_home_outside_tmpdir()
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir).resolve()
             src_install = Path(SRC_DIR) / "install"
@@ -1060,9 +1072,9 @@ class InstallerTest(unittest.TestCase):
                     )
                     def get_default_release_dir(is_windows=None):
                         return Path({release_root!r})
-                    def default_user_release_dir():
+                    def default_user_release_dir(target_identity=None):
                         return Path({release_root!r})
-                    def get_release_package_directory(dest_path):
+                    def get_release_package_directory(dest_path, target_identity=None):
                         return {release_root!r}
                     def resolve_source_directory(source_dir=None):
                         return source_dir or {release_root!r}
@@ -1076,6 +1088,75 @@ class InstallerTest(unittest.TestCase):
             )
             wrapper_fn, skill_fn = _resolve_installer_hooks(str(root))
             self.assertEqual(skill_fn(), ["fresh_sibling_skill"])
+            self.assertIn("install.release_copy", sys.modules)
+            marker_file = root / "release_copy_marker.txt"
+            (dst_install / "release_copy.py").write_text(
+                textwrap.dedent(f"""\
+                    from pathlib import Path
+                    def is_same_file_target(src, dst): return False
+                    def safe_copy2(src, dst): pass
+                    def safe_unlink(path): pass
+                    def copy_executable(src, dst): pass
+                    def copy_src_to_release_lib(src_dir, release_lib_dir):
+                        Path({str(marker_file)!r}).write_text("fresh_release_copy")
+                    def stage_auxiliary_binary(*args, **kwargs): pass
+                    def stage_launcher_runfiles(built_bin, release_lib_dir): pass
+                """),
+                encoding="utf-8",
+            )
+            wrapper_fn, _ = _resolve_installer_hooks(str(root))
+            fake_src = root / "fake_src"
+            fake_bin = root / "fake_bin"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            with patch("lib.bazel.BazelRunner.query_artifacts", return_value=[]):
+                wrapper_fn(
+                    str(fake_bin),
+                    str(root / "dest/emu-dev-cli"),
+                    source_dir=str(fake_src),
+                    refresh_plugin=False,
+                )
+            self.assertEqual(marker_file.read_text(encoding="utf-8"), "fresh_release_copy")
+
+    def test_run_install_cmd_preserves_harness_report_on_restart_error(self):
+        """Verifies run_install_cmd preserves plugin metadata if sidecar restart raises."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            plugin_dir = root / "fake_plugin"
+            mod_dir = release_dir / "lib" / "install"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "plugin_bundle_installer.py").write_text(
+                "from pathlib import Path\n"
+                "def get_default_plugin_dest_dir(home_dir=None):\n"
+                f"    return Path({str(plugin_dir)!r})\n"
+                "def install_harness_plugin(**kwargs):\n"
+                f"    return {{'installed': True, 'plugin_dir': {str(plugin_dir)!r}}}\n",
+                encoding="utf-8",
+            )
+            args = argparse.Namespace(path=str(root / "bin/emu-dev-cli"), json=True)
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch(
+                "install.installer.install_launcher_wrapper"
+            ) as mock_wrapper, patch(
+                "install.installer.install_skill", return_value=[]
+            ), patch("install.installer.ensure_codesearch_urls_config"), patch(
+                "install.installer.get_all_source_directories", return_value=[]
+            ), patch(
+                "install.sidecar_restart.restart_running_harness_sidecars",
+                side_effect=RuntimeError("restart failed"),
+            ) as mock_restart:
+                res = run_install_cmd(args)
+            mock_restart.assert_called_once()
+            self.assertEqual(mock_restart.call_args.args, (plugin_dir,))
+            mock_wrapper.assert_called_once()
+            self.assertFalse(mock_wrapper.call_args.kwargs["refresh_plugin"])
+            report = res.data["harness_plugin"]
+            self.assertTrue(report.get("installed"))
+            self.assertEqual(report.get("plugin_dir"), str(plugin_dir))
 
     def test_env_setup_honors_sudo_identity_and_user_fs_fallback(self):
         """Verifies env_setup routes default identity and OSError fallback through user_fs."""
@@ -1292,6 +1373,554 @@ class InstallerTest(unittest.TestCase):
             self.assertFalse(dst_link.is_symlink())
             self.assertEqual(dst_link.read_text(encoding="utf-8"), "target_body")
             self.assertEqual(src_file.read_text(encoding="utf-8"), "target_body")
+
+    def test_link_launcher_destination_preserves_symlinked_parent_alias(self):
+        """Verifies install_launcher_wrapper does not clobber release_bin via symlink alias."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        self._isolate_home_outside_tmpdir()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            release_dir.mkdir()
+            bin_name = (
+                "emu-dev-cli.exe" if platform.system().lower() == "windows" else "emu-dev-cli"
+            )
+            release_bin = release_dir / bin_name
+            release_bin.write_text("compiled_launcher", encoding="utf-8")
+            alias_dir = root / "release_alias"
+            os.symlink(release_dir, alias_dir)
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('py')\n", encoding="utf-8")
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None):
+                install_launcher_wrapper(
+                    str(release_bin),
+                    str(alias_dir / bin_name),
+                    source_dir=str(fake_src),
+                )
+
+            self.assertFalse(release_bin.is_symlink())
+            self.assertEqual(release_bin.read_text(encoding="utf-8"), "compiled_launcher")
+
+    def test_install_launcher_with_sudo_skips_py_source_and_same_file_alias(self):
+        """Verifies sudo install never overwrites release_bin with .py or symlink alias."""
+        if platform.system().lower() == "windows":
+            self.skipTest("sudo launcher install is POSIX-only")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            release_dir.mkdir()
+            release_bin = release_dir / "emu-dev-cli"
+            release_bin.write_text("compiled_launcher", encoding="utf-8")
+            alias_dir = root / "release_alias"
+            os.symlink(release_dir, alias_dir)
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            main_py = fake_src / "__main__.py"
+            main_py.write_text("print('py')\n", encoding="utf-8")
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None), patch(
+                "install.installer.subprocess.run"
+            ) as mock_run:
+                ok = install_launcher_with_sudo(
+                    str(main_py),
+                    str(alias_dir / "emu-dev-cli"),
+                    source_dir=str(fake_src),
+                )
+
+            self.assertTrue(ok)
+            mock_run.assert_not_called()
+            self.assertFalse(release_bin.is_symlink())
+            self.assertEqual(release_bin.read_text(encoding="utf-8"), "compiled_launcher")
+
+    def test_install_launcher_with_sudo_skips_matching_symlink(self):
+        """Verifies sudo install returns True without spawning sudo when symlink matches."""
+        if platform.system().lower() == "windows":
+            self.skipTest("sudo launcher install is POSIX-only")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            release_dir.mkdir()
+            built_bin = root / "fresh_launcher"
+            built_bin.write_text("compiled", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            matching = root / "matching_link"
+            os.symlink(release_dir / "emu-dev-cli", matching)
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None), patch(
+                "install.installer.subprocess.run"
+            ) as mock_run:
+                ok = install_launcher_with_sudo(
+                    str(built_bin),
+                    str(matching),
+                    source_dir=str(fake_src),
+                    refresh_plugin=False,
+                )
+
+            self.assertTrue(ok)
+            mock_run.assert_not_called()
+
+    def test_install_launcher_with_sudo_creates_parent_dir_and_copies_binary(self):
+        """Verifies sudo install copies compiled binary and runs mkdir -p + ln -sfn."""
+        if platform.system().lower() == "windows":
+            self.skipTest("sudo launcher install is POSIX-only")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            fresh_bin = root / "fresh_launcher"
+            fresh_bin.write_text("fresh_compiled", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('py')\n", encoding="utf-8")
+            dest_path = root / "new_dest_dir" / "emu-dev-cli"
+            ok_proc = subprocess.CompletedProcess(["sudo"], 0)
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None), patch(
+                "install.installer.subprocess.run", return_value=ok_proc
+            ) as mock_run:
+                ok = install_launcher_with_sudo(
+                    str(fresh_bin), str(dest_path), source_dir=str(fake_src)
+                )
+
+            self.assertTrue(ok)
+            release_bin = release_dir / "emu-dev-cli"
+            self.assertEqual(release_bin.read_text(encoding="utf-8"), "fresh_compiled")
+            sudo_argv = mock_run.call_args.args[0]
+            self.assertEqual(sudo_argv[:3], ["sudo", "sh", "-c"])
+            self.assertIn(f"mkdir -p {dest_path.parent}", sudo_argv[3])
+            self.assertIn("ln -sfn ", sudo_argv[3])
+            self.assertIn(f"rm -f {dest_path} && cp ", sudo_argv[3])
+            self.assertIn(str(release_bin), sudo_argv[3])
+            self.assertIn(str(dest_path), sudo_argv[3])
+
+    def test_install_launcher_with_sudo_returns_false_on_nonzero_exit_or_missing_sudo(self):
+        """Verifies sudo install returns False when sudo exits non-zero or is absent."""
+        if platform.system().lower() == "windows":
+            self.skipTest("sudo launcher install is POSIX-only")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            fresh_bin = root / "fresh_launcher"
+            fresh_bin.write_text("fresh_compiled", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('py')\n", encoding="utf-8")
+            dest = str(root / "dest" / "emu-dev-cli")
+            fail_proc = subprocess.CompletedProcess(["sudo"], 1)
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None):
+                with patch("install.installer.subprocess.run", return_value=fail_proc):
+                    self.assertFalse(
+                        install_launcher_with_sudo(
+                            str(fresh_bin), dest, source_dir=str(fake_src)
+                        )
+                    )
+                with patch(
+                    "install.installer.subprocess.run",
+                    side_effect=FileNotFoundError("sudo"),
+                ):
+                    self.assertFalse(
+                        install_launcher_with_sudo(
+                            str(fresh_bin), dest, source_dir=str(fake_src)
+                        )
+                    )
+
+    def test_refresh_installed_harness_plugin_skips_restart_when_installed_false(self):
+        """Verifies plugin refresh skips restarting sidecars when install reports False."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            plugin_dir = root / "plugins" / "aemu-harness"
+            plugin_dir.mkdir(parents=True)
+            mod_dir = release_dir / "lib" / "install"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "plugin_bundle_installer.py").write_text(
+                "def install_harness_plugin(**kwargs):\n"
+                "    return {'installed': False}\n",
+                encoding="utf-8",
+            )
+            with patch(
+                "install.sidecar_restart.restart_running_harness_sidecars"
+            ) as mock_restart:
+                report = refresh_installed_harness_plugin(
+                    str(root / "bin" / "emu-dev-cli"),
+                    release_dir=str(release_dir),
+                    target_plugin_dir=plugin_dir,
+                )
+            self.assertEqual(report, {"installed": False})
+            mock_restart.assert_not_called()
+
+    def test_refresh_installed_harness_plugin_reports_loader_and_dest_dir_failures(self):
+        """Verifies plugin refresh reports loader and dest-dir lookup errors as installed=False."""
+        broken_installers = (
+            (
+                "broken_loader",
+                "raise ImportError('broken release')\n",
+                "ImportError: broken release",
+            ),
+            (
+                "broken_dest_dir",
+                "def get_default_plugin_dest_dir(home_dir=None):\n"
+                "    raise OSError('home unreadable')\n",
+                "OSError: home unreadable",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            for release_name, installer_source, expected_error in broken_installers:
+                mod_dir = root / release_name / "lib" / "install"
+                mod_dir.mkdir(parents=True)
+                (mod_dir / "plugin_bundle_installer.py").write_text(
+                    installer_source, encoding="utf-8"
+                )
+                with patch(
+                    "install.sidecar_restart.restart_running_harness_sidecars"
+                ) as mock_restart:
+                    report = refresh_installed_harness_plugin(
+                        str(root / "bin" / "emu-dev-cli"),
+                        release_dir=str(root / release_name),
+                    )
+                self.assertEqual(
+                    report,
+                    {"installed": False, "refreshed": False, "error": expected_error},
+                )
+                mock_restart.assert_not_called()
+
+    def test_install_launcher_wrapper_keeps_matching_symlink_and_rejects_stale_locked(self):
+        """Verifies matching symlink no-ops without unlink and locked stale symlink raises."""
+        if not can_create_symlinks():
+            self.skipTest("Symlink creation requires elevated privileges on this host")
+        self._isolate_home_outside_tmpdir()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            release_dir.mkdir()
+            bin_name = (
+                "emu-dev-cli.exe" if platform.system().lower() == "windows" else "emu-dev-cli"
+            )
+            release_bin = release_dir / bin_name
+            release_bin.write_text("bin_v2", encoding="utf-8")
+            other_bin = root / "other_bin"
+            other_bin.write_text("old_target", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+
+            locked_dir = root / "locked_bin"
+            locked_dir.mkdir()
+            matching_link = locked_dir / bin_name
+            os.symlink(release_bin, matching_link)
+            stale_link = locked_dir / "stale-cli"
+            os.symlink(other_bin, stale_link)
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None), patch(
+                "install.release_copy.safe_unlink", side_effect=lambda _p: None
+            ):
+                install_launcher_wrapper(
+                    str(release_bin), str(matching_link), source_dir=str(fake_src)
+                )
+                with self.assertRaises(PermissionError):
+                    install_launcher_wrapper(
+                        str(release_bin), str(stale_link), source_dir=str(fake_src)
+                    )
+
+            self.assertEqual(other_bin.read_text(encoding="utf-8"), "old_target")
+
+    def test_install_launcher_symlink_eperm_winerror_fallback_and_eacces_raise(self):
+        """Verifies EPERM/WinError-1314 copy fallback vs EACCES/WinError-5 propagation."""
+        class _WinPrivilegeError(PermissionError):
+            winerror = 1314
+
+        class _WinAccessDeniedError(PermissionError):
+            winerror = 5
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            release_dir.mkdir()
+            built_bin = root / "fresh_launcher"
+            built_bin.write_text("compiled", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            dest_eperm = root / "dest_eperm"
+            dest_win1314 = root / "dest_win1314"
+            dest_eacces = root / "dest_eacces"
+            dest_win5 = root / "dest_win5"
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch("install.installer.resolve_built_artifact", return_value=None):
+                with patch(
+                    "install.installer.os.symlink",
+                    side_effect=PermissionError(errno.EPERM, "Operation not permitted"),
+                ):
+                    install_launcher_wrapper(
+                        str(built_bin),
+                        str(dest_eperm),
+                        source_dir=str(fake_src),
+                        refresh_plugin=False,
+                    )
+                self.assertEqual(dest_eperm.read_text(encoding="utf-8"), "compiled")
+                if platform.system().lower() != "windows":
+                    self.assertEqual(stat.S_IMODE(os.stat(dest_eperm).st_mode), 0o755)
+
+                with patch(
+                    "install.installer.os.symlink",
+                    side_effect=_WinPrivilegeError(errno.EACCES, "privilege not held"),
+                ):
+                    install_launcher_wrapper(
+                        str(built_bin),
+                        str(dest_win1314),
+                        source_dir=str(fake_src),
+                        refresh_plugin=False,
+                    )
+                self.assertEqual(dest_win1314.read_text(encoding="utf-8"), "compiled")
+
+                with patch(
+                    "install.installer.os.symlink",
+                    side_effect=PermissionError(errno.EACCES, "Permission denied"),
+                ), self.assertRaises(PermissionError):
+                    install_launcher_wrapper(
+                        str(built_bin),
+                        str(dest_eacces),
+                        source_dir=str(fake_src),
+                        refresh_plugin=False,
+                    )
+
+                with patch(
+                    "install.installer.os.symlink",
+                    side_effect=_WinAccessDeniedError(errno.EACCES, "Access is denied"),
+                ), self.assertRaises(PermissionError):
+                    install_launcher_wrapper(
+                        str(built_bin),
+                        str(dest_win5),
+                        source_dir=str(fake_src),
+                        refresh_plugin=False,
+                    )
+
+    def test_install_launcher_rejects_existing_directory_and_fallback_uses_sudo(self):
+        """Verifies directory dest_path raises IsADirectoryError without sudo escalation."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            release_dir = root / "release"
+            release_dir.mkdir()
+            built_bin = root / "fresh_launcher"
+            built_bin.write_text("compiled", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            existing_dir = root / "bin_dir"
+            existing_dir.mkdir()
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(release_dir),
+            ), patch(
+                "install.installer.resolve_source_directory",
+                return_value=str(fake_src),
+            ), patch(
+                "install.installer._resolve_version_source_dir",
+                return_value=str(fake_src),
+            ), patch("install.installer.write_installed_version"), patch(
+                "install.installer.resolve_built_artifact", return_value=None
+            ), patch("install.installer.subprocess.run") as mock_sudo:
+                trailing_dir = str(root / "new_bin_dir") + os.sep
+                for bad_dest in (str(existing_dir), trailing_dir):
+                    with self.assertRaises(IsADirectoryError):
+                        installer_mod._install_launcher_with_fallback(
+                            str(built_bin), bad_dest
+                        )
+                    self.assertFalse(
+                        installer_mod._sudo_link_launcher(str(built_bin), bad_dest)
+                    )
+                self.assertFalse((root / "new_bin_dir").exists())
+            mock_sudo.assert_not_called()
+
+            fallback_dest = str(root / "fallback" / "emu-dev-cli")
+            with patch(
+                "install.installer.install_launcher_wrapper",
+                side_effect=[PermissionError("denied"), None],
+            ) as mock_wrap, patch(
+                "install.installer.install_launcher_with_sudo", return_value=False
+            ) as mock_sudo_install, patch(
+                "install.installer.get_fallback_install_path", return_value=fallback_dest
+            ):
+                chosen = installer_mod._install_launcher_with_fallback(
+                    str(built_bin), "/usr/local/bin/emu-dev-cli"
+                )
+            self.assertEqual(chosen, fallback_dest)
+            mock_sudo_install.assert_called_once()
+            self.assertEqual(mock_wrap.call_count, 2)
+
+    def test_user_fs_only_launcher_containment_atomic_failure_and_plugin_error_report(self):
+        """Verifies user_fs-only identity routing, atomic managed link preservation, and refresh errors."""
+        from install.user_home_fs import (
+            PosixDirFdUserFs,
+            TargetUserIdentity,
+            WindowsStandardUserFs,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            alice_home = root / "alice"
+            alice_home.mkdir()
+            if hasattr(os, "geteuid") and sys.platform != "win32":
+                alice_ident = TargetUserIdentity(
+                    os.geteuid(), os.getegid(), "alice", alice_home, True, "linux"
+                )
+                ufs = PosixDirFdUserFs(alice_ident, allow_sticky_tmp_parent=True)
+            else:
+                alice_ident = TargetUserIdentity(
+                    0, 0, "alice", alice_home, False, "win32"
+                )
+                ufs = WindowsStandardUserFs(alice_ident)
+
+            built_bin = root / "fresh_launcher"
+            built_bin.write_text("#!/bin/sh\necho v2\n", encoding="utf-8")
+            fake_src = root / "fake_src"
+            fake_src.mkdir()
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            dest_bin = alice_home / ".android" / "bin" / "emu-dev-cli"
+            dest_bin.parent.mkdir(parents=True)
+            dest_bin.write_text("old_launcher", encoding="utf-8")
+
+            # Managed path must not pre-unlink dest_bin before safe_symlink; if safe_symlink
+            # raises EACCES PermissionError, existing launcher remains intact.
+            # Keep Windows LOCALAPPDATA inside alice_home so release staging stays contained.
+            env_patch = {"LOCALAPPDATA": str(alice_home / "AppData" / "Local")}
+            with patch.dict(os.environ, env_patch), patch(
+                "install.installer.resolve_built_artifact", return_value=None
+            ), patch.dict(
+                installer_mod._STAGING_FS_OPS,
+                {"safe_symlink": MagicMock(side_effect=PermissionError(errno.EACCES, "denied"))},
+            ):
+                with self.assertRaises(PermissionError):
+                    install_launcher_wrapper(
+                        str(built_bin),
+                        str(dest_bin),
+                        source_dir=str(fake_src),
+                        user_fs=ufs,
+                        refresh_plugin=False,
+                    )
+                expected_rel = Path(
+                    installer_mod.get_release_package_directory(
+                        str(dest_bin), target_identity=alice_ident
+                    )
+                )
+            self.assertEqual(dest_bin.read_text(encoding="utf-8"), "old_launcher")
+            # Release tree was staged under alice_home (from ufs.identity), not real $HOME.
+            self.assertTrue(expected_rel.is_relative_to(alice_home))
+            self.assertTrue((expected_rel / "lib" / "__main__.py").is_file())
+
+            # refresh_installed_harness_plugin marks installed=False when install_harness_plugin raises.
+            plugin_dir = alice_home / "plugins" / "aemu-harness"
+            plugin_dir.mkdir(parents=True)
+            rel_dir = root / "bad_plugin_release"
+            mod_dir = rel_dir / "lib" / "install"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "plugin_bundle_installer.py").write_text(
+                "def install_harness_plugin(**kwargs):\n"
+                "    raise RuntimeError('corrupt manifest')\n",
+                encoding="utf-8",
+            )
+            err_report = refresh_installed_harness_plugin(
+                str(dest_bin),
+                release_dir=str(rel_dir),
+                target_plugin_dir=plugin_dir,
+                user_fs=ufs,
+            )
+            self.assertIs(err_report["installed"], False)
+            self.assertIs(err_report["refreshed"], False)
+            self.assertIn("corrupt manifest", err_report["error"])
+
+    def test_resolve_installer_hooks_tolerates_legacy_installer_fs_ops_and_sudo_refresh(self):
+        """Verifies dynamic self-update works with baseline installer_fs_ops/runfiles and sudo refresh."""
+        self._register_import_state_cleanup()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            src_install = Path(SRC_DIR) / "install"
+            dst_install = root / "hardware/google/aemu/tools/emu-dev-cli/src/install"
+            dst_install.mkdir(parents=True, exist_ok=True)
+            for src_file in src_install.glob("*.py"):
+                shutil.copy2(src_file, dst_install / src_file.name)
+
+            # Simulate pre-refactor sys.modules exposing only the baseline 30a2c698 symbols.
+            baseline_fs_ops = types.ModuleType("install.installer_fs_ops")
+            for sym in (
+                "collect_skill_candidates", "ensure_managed_dir", "is_managed_path",
+                "proc_pid_matches_uid", "read_first_skill_content", "reconcile_plugin_asset",
+                "resolve_session_user_fs", "safe_copy_file", "safe_symlink", "safe_write_text",
+            ):
+                setattr(baseline_fs_ops, sym, getattr(install.installer_fs_ops, sym))
+            baseline_runfiles = types.ModuleType("install.installer_runfiles")
+            for sym in (
+                "copy_src_tree_to_release_lib", "extract_built_runfiles", "install_companion_binary",
+            ):
+                setattr(baseline_runfiles, sym, getattr(install.installer_runfiles, sym))
+
+            with patch.dict(
+                sys.modules,
+                {
+                    "install.installer_fs_ops": baseline_fs_ops,
+                    "install.installer_runfiles": baseline_runfiles,
+                },
+            ):
+                wrapper_fn, skill_fn = _resolve_installer_hooks(str(root))
+            self.assertTrue(callable(wrapper_fn))
+            self.assertTrue(callable(skill_fn))
+
+            if platform.system().lower() != "windows":
+                fake_src = root / "fake_src"
+                fake_src.mkdir()
+                (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+                fresh_bin = root / "fresh_launcher"
+                fresh_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                default_rel = root / "default_rel"
+                dest = str(root / "sys_bin" / "emu-dev-cli")
+                ok_proc = subprocess.CompletedProcess(["sudo"], 0)
+                with patch(
+                    "install.installer.get_release_package_directory", return_value=str(default_rel)
+                ), patch(
+                    "install.installer._default_user_release_dir", return_value=default_rel
+                ), patch("install.installer.resolve_built_artifact", return_value=None), patch(
+                    "install.installer.subprocess.run", return_value=ok_proc
+                ), patch("install.installer.refresh_installed_harness_plugin") as mock_refresh:
+                    self.assertTrue(
+                        install_launcher_with_sudo(
+                            str(fresh_bin), dest, source_dir=str(fake_src), refresh_plugin=False
+                        )
+                    )
+                    mock_refresh.assert_not_called()
+                    self.assertTrue(
+                        install_launcher_with_sudo(
+                            str(fresh_bin), dest, source_dir=str(fake_src), refresh_plugin=True
+                        )
+                    )
+                    mock_refresh.assert_called_once()
 
     def test_safe_copy2_raises_permission_error_when_dst_symlink_remains(self):
         """Verifies safe_copy2 refuses to overwrite a symlink target if unlink fails."""
@@ -1522,7 +2151,7 @@ class InstallerTest(unittest.TestCase):
             cmd = mock_run.call_args.args[0]
             self.assertEqual(cmd[:3], ["sudo", "sh", "-c"])
             self.assertIn(f"mkdir -p {str(dest_path.parent)}", cmd[3])
-            self.assertIn("&& (ln -sf ", cmd[3])
+            self.assertIn("ln -sfn ", cmd[3])
 
     def test_restart_running_harness_sidecars_skips_foreign_uid(self):
         """Verifies sidecar restart does NOT SIGTERM processes owned by another UID."""

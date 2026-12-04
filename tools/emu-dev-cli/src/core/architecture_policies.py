@@ -290,7 +290,6 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/core/context.py": 836,
     "src/core/git.py": 912,
     "src/core/process.py": 489,
-    "src/install/installer.py": 608,
     "src/install/pstack_bundle_sync.py": 482,
     "src/lib/ath_api.py": 1227,
     "src/lib/build_profile_analyzer.py": 1280,

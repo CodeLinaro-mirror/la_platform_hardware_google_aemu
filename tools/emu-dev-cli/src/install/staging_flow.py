@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import platform
 import shlex
+from typing import Any
 
 from lib.source_config import get_source_directory
 
@@ -102,18 +103,12 @@ def stage_auxiliary_tools(
             continue
         if managed:
             fs_ops["install_companion_binary"](
-                src,
-                release_lib_dir,
-                f"{name}{exe_suffix}",
-                user_fs=ufs,
-                include_runfiles=copy_runfiles,
+                src, release_lib_dir, f"{name}{exe_suffix}",
+                user_fs=ufs, include_runfiles=copy_runfiles,
             )
         else:
             release_copy.stage_auxiliary_binary(  # type: ignore[attr-defined]
-                src,
-                release_lib_dir,
-                f"{name}{exe_suffix}",
-                copy_runfiles=copy_runfiles,
+                src, release_lib_dir, f"{name}{exe_suffix}", copy_runfiles=copy_runfiles
             )
 
 
@@ -160,26 +155,17 @@ def stage_release_tree(
     else:
         release_copy.stage_launcher_runfiles(built_bin, release_lib_dir)  # type: ignore[attr-defined]
     fs_ops["copy_resource_monitor_to_release_lib"](
-        src_dir,
-        release_lib_dir,
-        fs_ops["built_runfiles_candidates"](built_bin),
+        src_dir, release_lib_dir, fs_ops["built_runfiles_candidates"](built_bin),
         copy_fn=lambda src, dst: fs_ops["safe_copy_file"](src, dst, ufs),
         mkdir_fn=lambda path: fs_ops["ensure_managed_dir"](path, ufs),
     )
     stage_auxiliary_tools(
-        source_dir,
-        release_lib_dir,
-        ident,
-        ufs,
-        release_copy,
-        fs_ops,
-        resolve_artifact_fn=resolve_artifact_fn,
-        resolve_source_fn=resolve_source_fn,
+        source_dir, release_lib_dir, ident, ufs, release_copy, fs_ops,
+        resolve_artifact_fn=resolve_artifact_fn, resolve_source_fn=resolve_source_fn,
     )
     version_writer = (
         getattr(ufs, "atomic_write_text", None)
-        if fs_ops["is_managed_path"](release_dir, ufs)
-        else None
+        if fs_ops["is_managed_path"](release_dir, ufs) else None
     )
     write_version_fn(
         release_dir,
@@ -272,11 +258,175 @@ def build_sudo_link_shell_cmd(
     )
 
 
+def _refresh_failure_report(exc: Exception) -> dict[str, Any]:
+    """Builds the `installed=False` report callers surface as a failed plugin refresh."""
+    return {
+        "installed": False,
+        "refreshed": False,
+        "error": f"{type(exc).__name__}: {exc}",
+    }
+
+
+def refresh_harness_plugin_asset(
+    plugin_loader: Callable[[str | None], Any],
+    dest_path: str,
+    source_dir: str | None,
+    release_dir: str | None,
+    target_plugin_dir: Path | None,
+    home_dir: Path,
+    fs_adapter: object,
+    restart_fn: Callable[[Path], list[int]],
+    *,
+    pstack_skills: str | None = None,
+) -> dict[str, Any]:
+    """Re-installs `aemu-harness` when already installed and restarts sidecars."""
+    try:
+        mod = plugin_loader(release_dir)
+        plugin_dir = (
+            Path(target_plugin_dir)
+            if target_plugin_dir is not None
+            else mod.get_default_plugin_dest_dir(home_dir=home_dir)
+        )
+    except Exception as exc:
+        LOGGER.warning(
+            "Could not load harness plugin installer from '%s' (%s); "
+            "run 'emu-dev-cli harness install' to retry.",
+            release_dir or "<default>",
+            exc,
+        )
+        return _refresh_failure_report(exc)
+    if not plugin_dir.is_dir():
+        return {"refreshed": False, "plugin_dir": str(plugin_dir)}
+
+    cli_src_dir = os.path.join(release_dir, "lib") if release_dir else None
+    extra = {"pstack_skills": pstack_skills} if pstack_skills is not None else {}
+    try:
+        report = mod.install_harness_plugin(
+            target_dir=plugin_dir,
+            source_plugin_dir=source_dir,
+            cli_command=str(dest_path) if dest_path else None,
+            cli_src_dir=cli_src_dir,
+            fs=fs_adapter,
+            **extra,
+        )
+    except Exception as exc:
+        LOGGER.warning(
+            "Could not refresh harness plugin from '%s' (%s); "
+            "run 'emu-dev-cli harness install' to retry.",
+            release_dir or "<default>",
+            exc,
+        )
+        return _refresh_failure_report(exc)
+    if report.get("installed") is not False:
+        report["restarted_sidecar_pids"] = restart_fn(plugin_dir)
+    return report
+
+
+def reconcile_user_agent_assets(
+    dest_str: str,
+    rel_dir: str,
+    ident: object,
+    ufs: object,
+    *,
+    refresh_plugin_only: bool,
+    install_skill_fn: Callable[..., list[str]],
+    refresh_plugin_fn: Callable[..., dict[str, Any]],
+    reconcile_plugin_fn: Callable[..., dict[str, Any]],
+    plugin_loader: Callable[[str | None], Any],
+    fs_adapter: object,
+    restart_fn: Callable[[Path], list[int]],
+    ensure_codesearch_fn: Callable[..., object],
+    pstack_skills: str | None = None,
+) -> dict[str, Any]:
+    """Reconciles skills, `aemu-harness` plugin, sidecars, and codesearch config."""
+    home_dir = getattr(ident, "home_dir")
+    skill_files = install_skill_fn(target_identity=ident, user_fs=ufs)
+    extra = {"pstack_skills": pstack_skills} if pstack_skills is not None else {}
+    if refresh_plugin_only:
+        harness_report = refresh_plugin_fn(
+            dest_str, release_dir=rel_dir, target_identity=ident, user_fs=ufs, **extra
+        )
+    else:
+        harness_report = reconcile_plugin_fn(
+            plugin_loader, dest_str, rel_dir, None, None,
+            home_dir, fs_adapter, restart_fn, **extra,
+        )
+    ensure_codesearch_fn(
+        home_dir=home_dir, text_writer=getattr(ufs, "atomic_write_text")
+    )
+    return {
+        "skill_files": skill_files,
+        "harness_plugin": harness_report,
+        "codesearch_urls_updated": True,
+        "plugin_installed": bool(harness_report.get("installed")),
+    }
+
+
+def cleanup_registered_workspaces(
+    source_entries: list[Any],
+    cleanup_fn: Callable[..., dict[str, Any]],
+    *,
+    quiet: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Runs legacy workspace cleanup across all registered source directories."""
+    cleanup_reports: dict[str, dict[str, Any]] = {}
+    for entry in source_entries:
+        s_path = entry.get("path") if isinstance(entry, dict) else entry
+        if s_path and os.path.isdir(s_path):
+            cleanup_reports[s_path] = cleanup_fn(s_path, quiet=quiet)
+    return cleanup_reports
+
+
+def build_install_report_payload(
+    final_installed: str,
+    skill_files: list[str],
+    harness_report: dict[str, Any],
+    cleanup_reports: dict[str, Any],
+) -> tuple[dict[str, Any], bool]:
+    """Builds the structured `emu-dev-cli install` JSON result payload."""
+    plugin_installed = bool(harness_report.get("installed"))
+    payload: dict[str, Any] = {
+        "action": "install",
+        "launcher_path": str(final_installed),
+        "skill_files": skill_files,
+        "harness_plugin": harness_report,
+        "legacy_cleanup": cleanup_reports,
+    }
+    if not plugin_installed:
+        err = harness_report.get("error", "Failed to install aemu-harness plugin.")
+        payload.update(
+            {
+                "status": "error",
+                "error_message": err,
+                "exit_code": 1,
+                "summary": (
+                    "Installed emu_dev_cli release package, but failed to "
+                    f"install aemu-harness plugin: {err}"
+                ),
+            }
+        )
+        return payload, True
+    payload.update(
+        {
+            "status": "success",
+            "summary": (
+                "Successfully installed emu_dev_cli compiled release package, "
+                "skills, and aemu-harness plugin"
+            ),
+        }
+    )
+    return payload, False
+
+
 __all__ = [
+    "build_install_report_payload",
     "build_sudo_link_shell_cmd",
+    "cleanup_registered_workspaces",
     "is_directory_destination",
     "is_same_dir_target",
     "link_launcher_destination",
+    "reconcile_user_agent_assets",
+    "refresh_harness_plugin_asset",
     "should_refresh_plugin",
     "stage_auxiliary_tools",
     "stage_release_tree",

@@ -13,15 +13,21 @@
 # limitations under the License.
 """Installs the global emu-dev-cli launcher, skills, and aemu-harness plugin."""
 
+from __future__ import annotations
+
+import argparse
 import importlib.util
 import logging
 import os
 from pathlib import Path
 import platform
-import shlex
 import subprocess
 import sys
+import types
+from typing import Any
 
+from core.command import Command, CommandResult
+from core.context import ExecutionContext
 from install.installer_fs_ops import (
     collect_skill_candidates,
     ensure_managed_dir,
@@ -54,8 +60,7 @@ from lib.source_config import (
     get_source_directory,
 )
 from install.resource_monitor_bundle import (
-    built_runfiles_candidates,
-    copy_resource_monitor_to_release_lib,
+    built_runfiles_candidates, copy_resource_monitor_to_release_lib,
 )
 from lib.version import (
     UNKNOWN_COMMIT,
@@ -64,17 +69,16 @@ from lib.version import (
     write_installed_version,
 )
 
-# Imported at module load so an older `emu-dev-cli update` process with warm
-# `lib.{bazel,source_config,version}` modules raises `ImportError` before any
-# file mutations begin and falls back cleanly to its bundled installer hooks.
+logger = logging.getLogger(__name__)
 _LIB_API_SENTINELS = (
-    BAZEL_RUNNER_SUBPROCESS_KWARGS_API,
-    SOURCE_CONFIG_USER_HOME_FS_API,
-    VERSION_TEXT_WRITER_API_VERSION,
+    BAZEL_RUNNER_SUBPROCESS_KWARGS_API, SOURCE_CONFIG_USER_HOME_FS_API, VERSION_TEXT_WRITER_API_VERSION
 )
 
 
-def _exec_fresh_module(mod_name: str, spec) -> object:
+def _exec_fresh_module(mod_name: str, spec) -> types.ModuleType:
+    """Pre-registers `mod_name` for `@dataclass` and rolls back `sys.modules` on failure."""
+    if spec.loader is None:
+        raise ImportError(f"Module spec for '{mod_name}' has no loader")
     mod = importlib.util.module_from_spec(spec)
     prev = sys.modules.get(mod_name)
     sys.modules[mod_name] = mod
@@ -88,13 +92,8 @@ def _exec_fresh_module(mod_name: str, spec) -> object:
         raise
 
 
-def _load_install_sibling(module_name: str):
-    """Loads an `install` sibling from this file's directory during dynamic self-update.
-
-    Sibling modules loaded under `_emu_dev_cli_source_install_*` must remain mutually
-    independent and must not import one another via `install.<sibling>`, which would
-    silently resolve stale pre-update entries cached in `sys.modules`.
-    """
+def _load_install_sibling(module_name: str) -> types.ModuleType:
+    """Loads an `install` sibling from this file's directory during dynamic self-update."""
     sibling_path = Path(__file__).resolve().parent / f"{module_name}.py"
     fresh_name = f"_emu_dev_cli_source_install_{module_name}"
     spec = importlib.util.spec_from_file_location(fresh_name, str(sibling_path))
@@ -119,6 +118,16 @@ else:
     _sidecar_restart = _load_install_sibling("sidecar_restart")
     _staging_flow = _load_install_sibling("staging_flow")
 
+if hasattr(_env_setup, "configure_user_fs_ops"):
+    _env_setup.configure_user_fs_ops(
+        resolve_session_user_fs=resolve_session_user_fs,
+        resolve_target_user_identity=resolve_target_user_identity,
+        ensure_managed_dir=ensure_managed_dir,
+        collect_skill_candidates=collect_skill_candidates,
+        read_first_skill_content=read_first_skill_content,
+        safe_write_text=safe_write_text,
+    )
+
 RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = getattr(
     _release_copy,
     "RELEASE_SRC_ASSET_EXTENSIONS",
@@ -134,18 +143,6 @@ _STAGING_FS_OPS = {
     "safe_copy_file": safe_copy_file,
     "safe_symlink": safe_symlink,
 }
-
-if hasattr(_env_setup, "configure_user_fs_ops"):
-    _env_setup.configure_user_fs_ops(
-        resolve_session_user_fs=resolve_session_user_fs,
-        resolve_target_user_identity=resolve_target_user_identity,
-        ensure_managed_dir=ensure_managed_dir,
-        collect_skill_candidates=collect_skill_candidates,
-        read_first_skill_content=read_first_skill_content,
-        safe_write_text=safe_write_text,
-    )
-
-cleanup_legacy_workspace_files = _legacy_cleanup.cleanup_legacy_workspace_files
 _default_user_release_dir = _env_setup.default_user_release_dir
 detect_default_install_path = _env_setup.detect_default_install_path
 get_fallback_install_path = _env_setup.get_fallback_install_path
@@ -154,120 +151,75 @@ install_skill = _env_setup.install_skill
 print_path_instructions = _env_setup.print_path_instructions
 resolve_launcher_binary = _env_setup.resolve_launcher_binary
 resolve_source_directory = _env_setup.resolve_source_directory
+cleanup_legacy_workspace_files = _legacy_cleanup.cleanup_legacy_workspace_files
 
 
-
-def copy_src_to_release_lib(src_dir,
-                            release_lib_dir,
-                            user_fs: UserHomeFs | None = None):
-    """Copies python modules, workflows, docs, skills, and harness assets."""
+def copy_src_to_release_lib(
+    src_dir: str,
+    release_lib_dir: str,
+    user_fs: UserHomeFs | None = None,
+) -> None:
+    """Copies Python sources, workflows, docs, skills, and harness assets."""
     if _staging_flow.is_same_dir_target(src_dir, release_lib_dir):
         return
     if is_managed_path(release_lib_dir, user_fs):
-        copy_src_tree_to_release_lib(src_dir,
-                                     release_lib_dir,
-                                     RELEASE_SRC_ASSET_EXTENSIONS,
-                                     user_fs=user_fs)
+        copy_src_tree_to_release_lib(
+            src_dir, release_lib_dir, RELEASE_SRC_ASSET_EXTENSIONS, user_fs=user_fs
+        )
         return
     _release_copy.copy_src_to_release_lib(src_dir, release_lib_dir)
 
 
-
 def resolve_built_artifact(
-    source_workspace,
-    target,
-    binary_name=None,
+    source_workspace: str | Path,
+    target: str,
+    binary_name: str | None = None,
     *,
     target_identity: TargetUserIdentity | None = None,
-):
-    """Dynamically resolves built artifact via BazelRunner cquery."""
+) -> str | None:
+    """Dynamically resolves a built executable artifact via `BazelRunner.query_artifacts`."""
     del binary_name
     is_windows = platform.system().lower() == "windows"
     src_path = Path(source_workspace)
-
     try:
-        sub_kwargs = (target_identity.build_subprocess_kwargs()
-                      if target_identity is not None else
-                      resolve_target_user_identity().build_subprocess_kwargs())
-        runner = (BazelRunner(source_dir=src_path, subprocess_kwargs=sub_kwargs)
-                  if sub_kwargs else BazelRunner(source_dir=src_path))
-        artifacts = runner.query_artifacts([target], cwd=src_path)
-        for art in artifacts:
+        ident = target_identity or resolve_target_user_identity()
+        sub_kwargs = ident.build_subprocess_kwargs()
+        runner_kwargs = {"subprocess_kwargs": sub_kwargs} if sub_kwargs else {}
+        runner = BazelRunner(source_dir=src_path, **runner_kwargs)
+        for art in runner.query_artifacts([target], cwd=src_path):
             if art.is_file() and (is_windows or os.access(art, os.X_OK)):
                 return str(art)
-    except Exception as e:
-        sys.stderr.write(
-            f"ℹ️ Note: dynamic Bazel cquery for {target} failed ({e}).\n"
-        )
-
+    except Exception as exc:
+        logger.info("Dynamic Bazel cquery for %s failed: %s", target, exc)
     return None
 
 
 def _resolve_version_source_dir(
-    source_dir: str | None,
-    *,
-    target_identity: TargetUserIdentity | None = None,
+    source_dir: str | None, *, target_identity: TargetUserIdentity | None = None
 ) -> str | None:
-    """Resolves the source directory to inspect when recording `version.json`."""
     if source_dir is not None:
         return source_dir
     module_dir = str(Path(__file__).resolve().parent)
     if inspect_source_version(module_dir)["commit"] != UNKNOWN_COMMIT:
         return module_dir
-    ident = (target_identity
-             if target_identity is not None else resolve_target_user_identity())
+    ident = target_identity or resolve_target_user_identity()
     return get_source_directory("emu-main-next", home_dir=ident.home_dir)
 
 
-def install_launcher_wrapper(
-    built_bin,
-    dest_path,
-    source_dir=None,
-    *,
-    target_identity: TargetUserIdentity | None = None,
-    user_fs: UserHomeFs | None = None,
-    refresh_plugin: bool = True,
-    pstack_skills: str | None = None,
-):
-    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
-    release_dir = get_release_package_directory(dest_path,
-                                                target_identity=ident)
+def _stage_release_package(
+    built_bin: str, dest_path: str, source_dir: str | None,
+    ident: TargetUserIdentity, ufs: UserHomeFs,
+) -> tuple[str, str]:
+    """Stages the compiled launcher, `lib/` tree, runfiles, aux tools, and version metadata."""
+    release_dir = get_release_package_directory(dest_path, target_identity=ident)
     release_bin = _staging_flow.stage_release_tree(
-        built_bin,
-        release_dir,
-        source_dir,
-        ident,
-        ufs,
-        _release_copy,
-        _STAGING_FS_OPS,
-        copy_src_fn=copy_src_to_release_lib,
-        resolve_artifact_fn=resolve_built_artifact,
+        built_bin, release_dir, source_dir, ident, ufs, _release_copy, _STAGING_FS_OPS,
+        copy_src_fn=copy_src_to_release_lib, resolve_artifact_fn=resolve_built_artifact,
         resolve_source_fn=resolve_source_directory,
         resolve_version_source_fn=_resolve_version_source_dir,
         write_version_fn=write_installed_version,
     )
-    _staging_flow.link_launcher_destination(
-        release_bin,
-        str(dest_path),
-        ufs,
-        _release_copy,
-        _STAGING_FS_OPS,
-        symlink_fn=os.symlink,
-    )
-    default_dir = _default_user_release_dir(target_identity=ident)
-    if _staging_flow.should_refresh_plugin(release_dir, refresh_plugin,
-                                           default_dir):
-        extra = ({"pstack_skills": pstack_skills}
-                 if pstack_skills is not None else {})
-        return refresh_installed_harness_plugin(
-            str(dest_path),
-            source_dir=source_dir,
-            release_dir=release_dir,
-            target_identity=ident,
-            user_fs=ufs,
-            **extra,
-        )
-    return None
+    return release_dir, release_bin
 
 
 def restart_running_harness_sidecars(
@@ -280,11 +232,7 @@ def restart_running_harness_sidecars(
     target_identity: TargetUserIdentity | None = None,
 ) -> list[int]:
     """Terminates running `aemu-harness` sidecars owned by `target_identity`."""
-    ident = (
-        target_identity
-        if target_identity is not None
-        else resolve_target_user_identity()
-    )
+    ident = target_identity or resolve_target_user_identity()
     pid_filter = (
         (lambda root, pid: proc_pid_matches_uid(root, pid, ident.uid))
         if sys.platform != "win32"
@@ -301,30 +249,31 @@ def restart_running_harness_sidecars(
     )
 
 
-def _load_fresh_plugin_installer_module(release_dir: str | None):
+def _load_fresh_plugin_installer_module(release_dir: str | None) -> types.ModuleType:
     """Loads updated `plugin_bundle_installer.py` from `release_dir/lib`."""
-    import importlib.util
-
-    fresh_py = (Path(release_dir) / "lib" / "install" /
-                "plugin_bundle_installer.py") if release_dir else None
+    fresh_py = (
+        Path(release_dir) / "lib" / "install" / "plugin_bundle_installer.py"
+        if release_dir else None
+    )
     if fresh_py and fresh_py.is_file():
         mod_name = "_emu_dev_cli_fresh_plugin_installer"
         spec = importlib.util.spec_from_file_location(mod_name, str(fresh_py))
         if spec and spec.loader:
-            mod = importlib.util.module_from_spec(spec)
-            prev = sys.modules.get(mod_name)
-            # Register before exec_module so `@dataclass` works on Python 3.10+.
-            sys.modules[mod_name] = mod
-            try:
-                spec.loader.exec_module(mod)
-                return mod
-            except BaseException:
-                sys.modules.pop(mod_name, None)
-                if prev is not None:
-                    sys.modules[mod_name] = prev
-                raise
+            return _exec_fresh_module(mod_name, spec)
     from install import plugin_bundle_installer as mod
     return mod
+
+
+def _safe_restart_sidecars(plugin_dir: Path, ident: TargetUserIdentity) -> list[int]:
+    try:
+        return restart_running_harness_sidecars(plugin_dir, target_identity=ident)
+    except Exception as exc:
+        logger.warning(
+            "Installed harness plugin in '%s', but could not restart sidecars (%s); "
+            "restart running sidecars or reload Jetski.",
+            plugin_dir, exc,
+        )
+        return []
 
 
 def refresh_installed_harness_plugin(
@@ -336,84 +285,88 @@ def refresh_installed_harness_plugin(
     target_identity: TargetUserIdentity | None = None,
     user_fs: UserHomeFs | None = None,
     pstack_skills: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Re-installs `aemu-harness` if already present and restarts sidecars."""
-    try:
-        mod = _load_fresh_plugin_installer_module(release_dir)
-    except Exception as exc:
-        logging.getLogger(__name__).debug(
-            "Could not import plugin_bundle_installer: %s", exc)
-        return {"refreshed": False}
-
     ident, ufs = resolve_session_user_fs(target_identity, user_fs)
-    plugin_dir = (Path(target_plugin_dir) if target_plugin_dir else
-                  mod.get_default_plugin_dest_dir(home_dir=ident.home_dir))
-    if not plugin_dir.is_dir():
-        return {"refreshed": False, "plugin_dir": str(plugin_dir)}
-
-    cli_src_dir = os.path.join(release_dir, "lib") if release_dir else None
-    fs_adapter = build_plugin_bundle_fs_adapter(ufs)
-    extra = ({"pstack_skills": pstack_skills}
-             if pstack_skills is not None else {})
-    report = mod.install_harness_plugin(
-        target_dir=plugin_dir,
-        source_plugin_dir=source_dir,
-        cli_command=str(dest_path) if dest_path else None,
-        cli_src_dir=cli_src_dir,
-        fs=fs_adapter,
-        **extra,
+    return _staging_flow.refresh_harness_plugin_asset(
+        _load_fresh_plugin_installer_module, dest_path, source_dir, release_dir,
+        target_plugin_dir, ident.home_dir, build_plugin_bundle_fs_adapter(ufs),
+        lambda pdir: _safe_restart_sidecars(pdir, ident), pstack_skills=pstack_skills,
     )
-    report["restarted_sidecar_pids"] = restart_running_harness_sidecars(
-        plugin_dir, target_identity=ident)
-    return report
 
 
-def install_launcher_with_sudo(
-    built_bin,
-    dest_path,
-    source_dir=None,
+def _should_refresh_default_plugin(
+    release_dir: str, refresh_plugin: bool, ident: TargetUserIdentity
+) -> bool:
+    if not refresh_plugin:
+        return False
+    default_dir = _default_user_release_dir(target_identity=ident)
+    return _staging_flow.should_refresh_plugin(release_dir, True, default_dir)
+
+
+def install_launcher_wrapper(
+    built_bin: str,
+    dest_path: str,
+    source_dir: str | None = None,
     *,
     target_identity: TargetUserIdentity | None = None,
     user_fs: UserHomeFs | None = None,
-):
+    refresh_plugin: bool = True,
+    pstack_skills: str | None = None,
+) -> dict[str, Any] | None:
+    """Installs the compiled launcher, `src/` tree, runfiles, and version metadata."""
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
+    release_dir, release_bin = _stage_release_package(
+        built_bin, dest_path, source_dir, ident, ufs
+    )
+    _staging_flow.link_launcher_destination(
+        release_bin, str(dest_path), ufs, _release_copy, _STAGING_FS_OPS,
+        symlink_fn=os.symlink,
+    )
+    if _should_refresh_default_plugin(release_dir, refresh_plugin, ident):
+        extra = {"pstack_skills": pstack_skills} if pstack_skills is not None else {}
+        return refresh_installed_harness_plugin(
+            str(dest_path), source_dir=source_dir, release_dir=release_dir,
+            target_identity=ident, user_fs=ufs, **extra,
+        )
+    return None
+
+
+def _sudo_link_launcher(release_bin: str, dest_path: str) -> bool:
+    """Runs `mkdir -p` + `ln -sfn` via `sudo`, unlinking before `cp` fallback."""
+    plan = _staging_flow.build_sudo_link_shell_cmd(release_bin, dest_path, _release_copy)
+    if isinstance(plan, bool):
+        return plan
+    try:
+        return subprocess.run(["sudo", "sh", "-c", plan], check=False).returncode == 0
+    except OSError as exc:
+        logger.debug("Could not invoke sudo to link %s: %s", dest_path, exc)
+        return False
+
+
+def install_launcher_with_sudo(
+    built_bin: str,
+    dest_path: str,
+    source_dir: str | None = None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+    refresh_plugin: bool = True,
+) -> bool:
+    """Stages the release package and links `dest_path` using `sudo` on POSIX hosts."""
     if platform.system().lower() == "windows":
         return False
     ident, ufs = resolve_session_user_fs(target_identity, user_fs)
-    release_dir = get_release_package_directory(dest_path,
-                                                target_identity=ident)
-    release_lib_dir = os.path.join(release_dir, "lib")
-    ensure_managed_dir(release_dir, ufs)
-    ensure_managed_dir(release_lib_dir, ufs)
-
-    release_bin = os.path.join(release_dir, "emu-dev-cli")
-    safe_copy_file(built_bin, release_bin, ufs, mode=0o755)
-
-    src_dir = resolve_source_directory(source_dir)
-    copy_src_to_release_lib(src_dir, release_lib_dir, user_fs=ufs)
-    version_writer = (ufs.atomic_write_text if is_managed_path(
-        release_dir, ufs) else None)
-    write_installed_version(
-        release_dir,
-        source_dir=_resolve_version_source_dir(source_dir,
-                                               target_identity=ident),
-        text_writer=version_writer,
+    release_dir, release_bin = _stage_release_package(
+        built_bin, dest_path, source_dir, ident, ufs
     )
-
-    quoted_dest_dir = shlex.quote(
-        os.path.dirname(os.path.abspath(str(dest_path))))
-    quoted_release_bin = shlex.quote(release_bin)
-    quoted_dest = shlex.quote(str(dest_path))
-    cmd = [
-        "sudo",
-        "sh",
-        "-c",
-        (f"mkdir -p {quoted_dest_dir} && "
-         f"(ln -sf {quoted_release_bin} {quoted_dest} || "
-         f"cp {quoted_release_bin} {quoted_dest})"),
-    ]
-    res = subprocess.run(cmd, check=False)
-    return res.returncode == 0
-
+    ok = _sudo_link_launcher(release_bin, str(dest_path))
+    if ok and _should_refresh_default_plugin(release_dir, refresh_plugin, ident):
+        refresh_installed_harness_plugin(
+            str(dest_path), source_dir=source_dir, release_dir=release_dir,
+            target_identity=ident, user_fs=ufs,
+        )
+    return ok
 
 
 def reconcile_agent_assets(
@@ -424,50 +377,26 @@ def reconcile_agent_assets(
     target_identity: TargetUserIdentity | None = None,
     user_fs: UserHomeFs | None = None,
     pstack_skills: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Reconciles skills, `aemu-harness` plugin, sidecars, and user config."""
     ident, ufs = resolve_session_user_fs(target_identity, user_fs)
     dest_str = str(dest_path) if dest_path else ""
-    rel_dir = (str(release_dir) if release_dir is not None else
-               get_release_package_directory(dest_str, target_identity=ident))
-    skill_files = install_skill(target_identity=ident, user_fs=ufs)
-    extra = ({"pstack_skills": pstack_skills}
-             if pstack_skills is not None else {})
-    if refresh_plugin_only:
-        harness_report = refresh_installed_harness_plugin(
-            dest_str,
-            release_dir=rel_dir,
-            target_identity=ident,
-            user_fs=ufs,
-            **extra,
-        )
-    else:
-        harness_report = reconcile_plugin_asset(
-            _load_fresh_plugin_installer_module,
-            dest_str,
-            rel_dir,
-            None,
-            None,
-            ident.home_dir,
-            build_plugin_bundle_fs_adapter(ufs),
-            lambda pdir: restart_running_harness_sidecars(
-                pdir, target_identity=ident),
-            **extra,
-        )
-    ensure_codesearch_urls_config(home_dir=ident.home_dir,
-                                  text_writer=ufs.atomic_write_text)
-    return {
-        "skill_files": skill_files,
-        "harness_plugin": harness_report,
-        "codesearch_urls_updated": True,
-        "plugin_installed": bool(harness_report.get("installed")),
-    }
-
-
-
-
-from core.command import Command, CommandResult, bind_command
-from core.context import ExecutionContext
+    rel_dir = (
+        str(release_dir) if release_dir is not None
+        else get_release_package_directory(dest_str, target_identity=ident)
+    )
+    return _staging_flow.reconcile_user_agent_assets(
+        dest_str, rel_dir, ident, ufs,
+        refresh_plugin_only=refresh_plugin_only,
+        install_skill_fn=install_skill,
+        refresh_plugin_fn=refresh_installed_harness_plugin,
+        reconcile_plugin_fn=reconcile_plugin_asset,
+        plugin_loader=_load_fresh_plugin_installer_module,
+        fs_adapter=build_plugin_bundle_fs_adapter(ufs),
+        restart_fn=lambda pdir: _safe_restart_sidecars(pdir, ident),
+        ensure_codesearch_fn=ensure_codesearch_urls_config,
+        pstack_skills=pstack_skills,
+    )
 
 
 class InstallCommand(Command):
@@ -476,133 +405,76 @@ class InstallCommand(Command):
     name = "install"
     help = "Install emu-dev-cli global launcher and agent SKILL.md into user environment"
 
-    def configure_parser(self, parser) -> None:
+    def configure_parser(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
-            "--path",
-            type=str,
-            default=None,
-            help=
-            "Destination executable path (defaults to ~/.android/bin/emu-dev-cli)",
+            "--path", type=str, default=None,
+            help="Destination executable path (defaults to ~/.android/bin/emu-dev-cli)",
         )
         from install.pstack_skills_preference import add_pstack_skills_argument
         add_pstack_skills_argument(parser)
 
-    def execute(self, args, ctx: ExecutionContext) -> CommandResult:
+    def execute(self, args: argparse.Namespace, ctx: ExecutionContext) -> CommandResult:
         del ctx
         return run_install_cmd(args)
 
 
-def register_parser(subparsers):
-    cmd = InstallCommand()
-    return cmd.register(subparsers)
+def register_parser(subparsers: Any) -> argparse.ArgumentParser:
+    """Registers the `install` subcommand parser."""
+    return InstallCommand().register(subparsers)
 
 
-def run_install_cmd(args) -> CommandResult:
+def _install_launcher_with_fallback(
+    built_bin: str, dest_path: str,
+    ident: TargetUserIdentity | None = None, ufs: UserHomeFs | None = None,
+) -> str:
+    ident, ufs = resolve_session_user_fs(ident, ufs)
+    try:
+        install_launcher_wrapper(
+            built_bin, dest_path, target_identity=ident, user_fs=ufs, refresh_plugin=False
+        )
+        return dest_path
+    except PermissionError:
+        if install_launcher_with_sudo(
+            built_bin, dest_path, target_identity=ident, user_fs=ufs, refresh_plugin=False
+        ):
+            return dest_path
+        fallback = get_fallback_install_path(target_identity=ident)
+        install_launcher_wrapper(
+            built_bin, fallback, target_identity=ident, user_fs=ufs, refresh_plugin=False
+        )
+        return fallback
+
+
+def run_install_cmd(args: argparse.Namespace) -> CommandResult:
+    """Executes the `emu-dev-cli install` workflow and renders the install report."""
     json_mode = getattr(args, "json", False)
     ident, ufs = resolve_session_user_fs()
     dest_path = getattr(args, "path", None) or detect_default_install_path(
-        target_identity=ident, user_fs=ufs)
-
-    built_bin = resolve_launcher_binary()
-
-    final_installed = None
-    try:
-        install_launcher_wrapper(
-            built_bin,
-            dest_path,
-            target_identity=ident,
-            user_fs=ufs,
-            refresh_plugin=False,
-        )
-        final_installed = dest_path
-    except PermissionError:
-        if install_launcher_with_sudo(built_bin,
-                                      dest_path,
-                                      target_identity=ident,
-                                      user_fs=ufs):
-            final_installed = dest_path
-        else:
-            fallback = get_fallback_install_path(target_identity=ident)
-            install_launcher_wrapper(
-                built_bin,
-                fallback,
-                target_identity=ident,
-                user_fs=ufs,
-                refresh_plugin=False,
-            )
-            final_installed = fallback
-
-    from install.pstack_skills_preference import persist_pstack_skills_if_explicit
-
-    pstack_skills = getattr(args, "pstack_skills", None)
-    reconciled = reconcile_agent_assets(
-        str(final_installed or dest_path),
-        release_dir=get_release_package_directory(final_installed or dest_path,
-                                                  target_identity=ident),
-        target_identity=ident,
-        user_fs=ufs,
-        **({"pstack_skills": pstack_skills} if pstack_skills is not None else {}),
+        target_identity=ident, user_fs=ufs
     )
-    skill_files = reconciled["skill_files"]
-    harness_report = reconciled["harness_plugin"]
-    plugin_installed = bool(harness_report.get("installed"))
+    final_installed = _install_launcher_with_fallback(
+        resolve_launcher_binary(), dest_path, ident, ufs
+    )
+    from install.pstack_skills_preference import persist_pstack_skills_if_explicit
+    pstack_skills = getattr(args, "pstack_skills", None)
+    dest_for_rel = str(final_installed or dest_path)
+    rel_dir = get_release_package_directory(dest_for_rel, target_identity=ident)
+    extra_kw = {"pstack_skills": pstack_skills} if pstack_skills is not None else {}
+    reconciled = reconcile_agent_assets(
+        dest_for_rel, release_dir=rel_dir, target_identity=ident, user_fs=ufs, **extra_kw
+    )
+    skill_files, harness_report = reconciled["skill_files"], reconciled["harness_plugin"]
     persist_pstack_skills_if_explicit(
         harness_report, pstack_skills, user_fs=ufs, home_dir=ident.home_dir
     )
-
-    cleanup_reports = {}
-    all_sources = get_all_source_directories(home_dir=ident.home_dir)
-    for entry in all_sources:
-        s_path = entry.get("path") if isinstance(entry, dict) else entry
-        if s_path and os.path.isdir(s_path):
-            cleanup_reports[s_path] = cleanup_legacy_workspace_files(
-                s_path, quiet=json_mode
-            )
-
-    if not plugin_installed:
-        plugin_err = harness_report.get(
-            "error", "Failed to install aemu-harness plugin.")
-        result = print_result(
-            {
-                "status": "error",
-                "action": "install",
-                "summary":
-                    ("Installed emu_dev_cli release package, but failed to "
-                     f"install aemu-harness plugin: {plugin_err}"),
-                "error_message": plugin_err,
-                "exit_code": 1,
-                "launcher_path": str(final_installed),
-                "skill_files": skill_files,
-                "harness_plugin": harness_report,
-                "legacy_cleanup": cleanup_reports,
-            },
-            json_mode=json_mode,
-            is_error=True,
-        )
-        if final_installed and not json_mode:
-            print_path_instructions(final_installed)
-        return result
-
-    result = print_result(
-        {
-            "status":
-                "success",
-            "action":
-                "install",
-            "summary":
-                "Successfully installed emu_dev_cli compiled release package, skills, and aemu-harness plugin",
-            "launcher_path":
-                str(final_installed),
-            "skill_files":
-                skill_files,
-            "harness_plugin":
-                harness_report,
-            "legacy_cleanup":
-                cleanup_reports,
-        },
-        json_mode=json_mode,
+    cleanup_reports = _staging_flow.cleanup_registered_workspaces(
+        get_all_source_directories(home_dir=ident.home_dir),
+        cleanup_legacy_workspace_files, quiet=json_mode,
     )
-
+    payload, is_error = _staging_flow.build_install_report_payload(
+        str(final_installed), skill_files, harness_report, cleanup_reports
+    )
+    result = print_result(payload, json_mode=json_mode, is_error=is_error)
     if final_installed and not json_mode:
         print_path_instructions(final_installed)
     return result
