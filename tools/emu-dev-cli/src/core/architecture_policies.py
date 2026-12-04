@@ -290,7 +290,7 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/core/context.py": 836,
     "src/core/git.py": 912,
     "src/core/process.py": 489,
-    "src/install/installer.py": 640,
+    "src/install/installer.py": 608,
     "src/install/pstack_bundle_sync.py": 482,
     "src/lib/ath_api.py": 1227,
     "src/lib/build_profile_analyzer.py": 1280,
@@ -422,9 +422,11 @@ LAYER_IMPORT_POLICIES: Final[tuple[LayerImportPolicy, ...]] = (
         exact_paths=frozenset({
             "src/install/env_setup.py",
             "src/install/legacy_cleanup.py",
+            "src/install/release_copy.py",
             "src/install/sidecar_restart.py",
+            "src/install/staging_flow.py",
         }),
         forbidden_top_level=frozenset({"install"}),
-        min_matched_files=3,
+        min_matched_files=5,
     ),
 )

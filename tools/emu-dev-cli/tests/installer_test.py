@@ -41,7 +41,6 @@ import install
 import install.env_setup
 from install import installer as installer_mod
 from install.installer import (
-    RELEASE_SRC_ASSET_EXTENSIONS,
     cleanup_legacy_workspace_files,
     copy_src_to_release_lib,
     install_launcher_wrapper,
@@ -49,6 +48,7 @@ from install.installer import (
     refresh_installed_harness_plugin,
     resolve_built_artifact,
 )
+from install.release_copy import RELEASE_SRC_ASSET_EXTENSIONS
 from install.resource_monitor_bundle import (
     BUNDLED_MONITOR_REL_PATH,
     MONITOR_SCRIPT_NAME,
@@ -1729,6 +1729,109 @@ class InstallerTest(unittest.TestCase):
                 self.assertEqual(
                     stored["destinations"][canonical_dest_dir_key(plugin_dir)], "bundle"
                 )
+    def test_release_copy_symlink_chain_symlinked_release_lib_and_rmtree_callbacks(self):
+        """Verifies symlink-chain safety, symlinked release_lib guard, and rmtree recovery."""
+        from install import release_copy as rc
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            # 1. CPython 3.11 post-scandir FileNotFoundError and writable-dir os.unlink.
+            rc._force_remove_readonly(
+                os.rmdir,
+                str(root / "already_gone"),
+                (FileNotFoundError, FileNotFoundError("gone"), None),
+            )
+            dt_dir = root / "dt_unknown_dir"
+            dt_dir.mkdir()
+            (dt_dir / "nested.txt").write_text("x", encoding="utf-8")
+            rc._force_remove_readonly(
+                os.unlink,
+                str(dt_dir),
+                (IsADirectoryError, IsADirectoryError("is dir"), None),
+            )
+            self.assertFalse(dt_dir.exists())
+
+            if not can_create_symlinks():
+                return
+
+            # 2. src -> dst -> target symlink chain must not clobber dst/src.
+            target_file = root / "real_target.txt"
+            target_file.write_text("keep_me", encoding="utf-8")
+            dst_link = root / "mid_link"
+            src_link = root / "src_link"
+            os.symlink(target_file, dst_link)
+            os.symlink(dst_link, src_link)
+            self.assertTrue(rc.is_same_file_target(str(src_link), str(dst_link)))
+            rc.safe_copy2(str(src_link), str(dst_link))
+            self.assertTrue(dst_link.is_symlink())
+            self.assertEqual(src_link.read_text(encoding="utf-8"), "keep_me")
+
+            # 3. copy_src_to_release_lib when release_lib_dir is a symlink to src_dir.
+            repo_root = root / "repo"
+            src_dir = repo_root / "src"
+            src_dir.mkdir(parents=True)
+            (src_dir / "mod.py").write_text("x = 1\n", encoding="utf-8")
+            (repo_root / "workflows").mkdir()
+            (repo_root / "workflows" / "wf.yaml").write_text("name: wf\n", encoding="utf-8")
+            lib_link = root / "release_lib_link"
+            os.symlink(src_dir, lib_link, target_is_directory=True)
+            copy_src_to_release_lib(str(src_dir), str(lib_link))
+            self.assertFalse((src_dir / "workflows").exists())
+            from install.user_home_fs import (
+                PosixDirFdUserFs,
+                TargetUserIdentity,
+                WindowsStandardUserFs,
+            )
+            if hasattr(os, "geteuid") and sys.platform != "win32":
+                ident = TargetUserIdentity(
+                    os.geteuid(), os.getegid(), "tester", root, False, "linux"
+                )
+                ufs = PosixDirFdUserFs(ident, allow_sticky_tmp_parent=True)
+            else:
+                ident = TargetUserIdentity(0, 0, "tester", root, False, "win32")
+                ufs = WindowsStandardUserFs(ident)
+            copy_src_to_release_lib(str(src_dir), str(lib_link), user_fs=ufs)
+            self.assertTrue((src_dir / "mod.py").is_file())
+            self.assertFalse((src_dir / "workflows").exists())
+
+            # 4. Windows directory symlink passed to os.unlink in _force_remove_readonly.
+            win_target = root / "win_dir_target"
+            win_target.mkdir()
+            win_dir_link = root / "win_dir_link"
+            os.symlink(win_target, win_dir_link, target_is_directory=True)
+            orig_lstat = os.lstat
+            orig_rmdir = os.rmdir
+            orig_unlink = os.unlink
+            is_real_windows = platform.system().lower() == "windows"
+            rmdir_seen: list[str] = []
+
+            def _win_lstat(p: str):
+                st = orig_lstat(p)
+                return types.SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x10)
+
+            def _win_rmdir(p: str) -> None:
+                rmdir_seen.append(p)
+                (orig_rmdir if is_real_windows else orig_unlink)(p)
+
+            with patch("install.release_copy.platform.system", return_value="Windows"), patch(
+                "install.release_copy.os.lstat", side_effect=_win_lstat
+            ), patch("install.release_copy.os.rmdir", side_effect=_win_rmdir):
+                rc._force_remove_readonly(
+                    os.unlink,
+                    str(win_dir_link),
+                    (PermissionError, PermissionError("WinError 5"), None),
+                )
+            self.assertEqual(rmdir_seen, [str(win_dir_link)])
+            self.assertFalse(win_dir_link.is_symlink())
+
+            # 5. symlink_already_targets tolerates symlink loops (RuntimeError on Python <= 3.12).
+            from install.staging_flow import symlink_already_targets
+
+            loop_a = root / "loop_a"
+            loop_b = root / "loop_b"
+            os.symlink(loop_b, loop_a)
+            os.symlink(loop_a, loop_b)
+            self.assertFalse(symlink_already_targets(str(loop_a), str(target_file)))
 
     def test_copy_resource_monitor_to_release_lib_from_sibling_source(self):
         """Verifies bundling copies emulator_resource_monitor.py from sibling tools/ tree."""

@@ -1,3 +1,18 @@
+# Copyright 2026 The Android Open Source Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Installs the global emu-dev-cli launcher, skills, and aemu-harness plugin."""
+
 import importlib.util
 import logging
 import os
@@ -6,8 +21,6 @@ import platform
 import shlex
 import subprocess
 import sys
-
-RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = (".py", ".html", ".md", ".css", ".js", ".json")
 
 from install.installer_fs_ops import (
     collect_skill_candidates,
@@ -96,11 +109,31 @@ def _load_install_sibling(module_name: str):
 if __name__ == "install.installer":
     from install import env_setup as _env_setup
     from install import legacy_cleanup as _legacy_cleanup
+    from install import release_copy as _release_copy
     from install import sidecar_restart as _sidecar_restart
+    from install import staging_flow as _staging_flow
 else:
     _env_setup = _load_install_sibling("env_setup")
     _legacy_cleanup = _load_install_sibling("legacy_cleanup")
+    _release_copy = _load_install_sibling("release_copy")
     _sidecar_restart = _load_install_sibling("sidecar_restart")
+    _staging_flow = _load_install_sibling("staging_flow")
+
+RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = getattr(
+    _release_copy,
+    "RELEASE_SRC_ASSET_EXTENSIONS",
+    (".py", ".html", ".md", ".css", ".js", ".json"),
+)
+_STAGING_FS_OPS = {
+    "built_runfiles_candidates": built_runfiles_candidates,
+    "copy_resource_monitor_to_release_lib": copy_resource_monitor_to_release_lib,
+    "ensure_managed_dir": ensure_managed_dir,
+    "extract_built_runfiles": extract_built_runfiles,
+    "install_companion_binary": install_companion_binary,
+    "is_managed_path": is_managed_path,
+    "safe_copy_file": safe_copy_file,
+    "safe_symlink": safe_symlink,
+}
 
 if hasattr(_env_setup, "configure_user_fs_ops"):
     _env_setup.configure_user_fs_ops(
@@ -128,10 +161,15 @@ def copy_src_to_release_lib(src_dir,
                             release_lib_dir,
                             user_fs: UserHomeFs | None = None):
     """Copies python modules, workflows, docs, skills, and harness assets."""
-    copy_src_tree_to_release_lib(src_dir,
-                                 release_lib_dir,
-                                 RELEASE_SRC_ASSET_EXTENSIONS,
-                                 user_fs=user_fs)
+    if _staging_flow.is_same_dir_target(src_dir, release_lib_dir):
+        return
+    if is_managed_path(release_lib_dir, user_fs):
+        copy_src_tree_to_release_lib(src_dir,
+                                     release_lib_dir,
+                                     RELEASE_SRC_ASSET_EXTENSIONS,
+                                     user_fs=user_fs)
+        return
+    _release_copy.copy_src_to_release_lib(src_dir, release_lib_dir)
 
 
 
@@ -194,100 +232,31 @@ def install_launcher_wrapper(
     ident, ufs = resolve_session_user_fs(target_identity, user_fs)
     release_dir = get_release_package_directory(dest_path,
                                                 target_identity=ident)
-    release_lib_dir = os.path.join(release_dir, "lib")
-    ensure_managed_dir(release_dir, ufs)
-    ensure_managed_dir(release_lib_dir, ufs)
-
-    # 1. Stage compiled C++ launcher binary into release directory.
-    is_windows = platform.system().lower() == "windows"
-    release_bin = os.path.join(
-        release_dir, "emu-dev-cli.exe" if is_windows else "emu-dev-cli")
-    if (
-        os.path.exists(built_bin)
-        and os.path.abspath(built_bin) != os.path.abspath(release_bin)
-        and not built_bin.endswith(".py")
-    ):
-        safe_copy_file(built_bin,
-                       release_bin,
-                       ufs,
-                       mode=None if is_windows else 0o755)
-
-    # 2. Copy python source code and runfiles assets into release/lib/.
-    src_dir = resolve_source_directory(source_dir)
-    copy_src_to_release_lib(src_dir, release_lib_dir, user_fs=ufs)
-    extract_built_runfiles(built_bin, release_lib_dir, user_fs=ufs)
-
-    copy_resource_monitor_to_release_lib(
-        src_dir,
-        release_lib_dir,
-        built_runfiles_candidates(built_bin),
-        copy_fn=lambda src, dst: safe_copy_file(src, dst, ufs),
-        mkdir_fn=lambda path: ensure_managed_dir(path, ufs),
-    )
-
-    # Copy advisor / crashreport companion binaries if built.
-    source_workspace = source_dir or get_source_directory(
-        "emu-main-next", home_dir=ident.home_dir)
-    if not source_workspace or not os.path.exists(source_workspace):
-        source_workspace = resolve_source_directory(source_dir)
-
-    if source_workspace:
-        exe_suffix = ".exe" if is_windows else ""
-        advisor_src = resolve_built_artifact(
-            source_workspace,
-            target="@goldfish//emulator/crashreport/tool/advisor:advisor",
-            binary_name=f"advisor{exe_suffix}",
-            target_identity=ident,
-        )
-        if advisor_src and os.path.exists(advisor_src):
-            install_companion_binary(
-                advisor_src,
-                release_lib_dir,
-                f"advisor{exe_suffix}",
-                user_fs=ufs,
-                include_runfiles=True,
-            )
-        crashreport_src = resolve_built_artifact(
-            source_workspace,
-            target="@goldfish//emulator/crashreport/tool:crashreport",
-            binary_name=f"crashreport{exe_suffix}",
-            target_identity=ident,
-        )
-        if crashreport_src and os.path.exists(crashreport_src):
-            install_companion_binary(
-                crashreport_src,
-                release_lib_dir,
-                f"crashreport{exe_suffix}",
-                user_fs=ufs,
-            )
-
-    # 3. Create PATH executable symlink pointing to release_bin.
-    dest_dir = os.path.dirname(str(dest_path))
-    if dest_dir:
-        ensure_managed_dir(dest_dir, ufs)
-
-    if os.path.abspath(str(dest_path)) != os.path.abspath(release_bin):
-        try:
-            safe_symlink(release_bin, str(dest_path), ufs)
-        except OSError:
-            safe_copy_file(
-                release_bin,
-                str(dest_path),
-                ufs,
-                mode=None if is_windows else 0o755,
-            )
-
-    version_writer = (ufs.atomic_write_text if is_managed_path(
-        release_dir, ufs) else None)
-    write_installed_version(
+    release_bin = _staging_flow.stage_release_tree(
+        built_bin,
         release_dir,
-        source_dir=_resolve_version_source_dir(source_dir,
-                                               target_identity=ident),
-        text_writer=version_writer,
+        source_dir,
+        ident,
+        ufs,
+        _release_copy,
+        _STAGING_FS_OPS,
+        copy_src_fn=copy_src_to_release_lib,
+        resolve_artifact_fn=resolve_built_artifact,
+        resolve_source_fn=resolve_source_directory,
+        resolve_version_source_fn=_resolve_version_source_dir,
+        write_version_fn=write_installed_version,
     )
-
-    if (refresh_plugin and Path(release_dir).resolve()
-            == _default_user_release_dir(target_identity=ident).resolve()):
+    _staging_flow.link_launcher_destination(
+        release_bin,
+        str(dest_path),
+        ufs,
+        _release_copy,
+        _STAGING_FS_OPS,
+        symlink_fn=os.symlink,
+    )
+    default_dir = _default_user_release_dir(target_identity=ident)
+    if _staging_flow.should_refresh_plugin(release_dir, refresh_plugin,
+                                           default_dir):
         extra = ({"pstack_skills": pstack_skills}
                  if pstack_skills is not None else {})
         return refresh_installed_harness_plugin(
@@ -299,7 +268,6 @@ def install_launcher_wrapper(
             **extra,
         )
     return None
-
 
 
 def restart_running_harness_sidecars(
