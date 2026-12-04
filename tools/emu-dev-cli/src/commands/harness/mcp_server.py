@@ -97,8 +97,6 @@ def _execute_prepare_review_swarm(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Resolves Gerrit/Git arguments and prepares the 8-specialist review swarm bundle."""
     target = str(arguments.get("target") or "HEAD").strip()
     mode = str(arguments.get("mode") or "workflow").strip().lower()
-    # Keep remote Gerrit CL targets isolated from ambient `WORKSPACE_DIR` unless
-    # the caller explicitly supplied `repo_dir` or `workspace_dir`.
     env_dir = None if _is_remote_cl_target(target) else os.environ.get("WORKSPACE_DIR")
     raw_repo = first_repo_path(
         arguments.get("repo_dir"), arguments.get("workspace_dir"), env_dir

@@ -42,10 +42,8 @@ from core.shell_wrappers import NormalizedCommandHead, WrapperStep
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Maximum recursive expansion/interpreter nesting depth (`0` = top-level).
 MAX_SUBSTITUTION_DEPTH: Final[int] = 8
 
-# Security-sensitive environment variables tracked verbatim across frames.
 TRACKED_SECURITY_ENV_EXACT: Final[frozenset[str]] = (UNSAFE_GIT_ENV_VARS |
                                                      frozenset({
                                                          "GIT_CONFIG_COUNT",
@@ -53,7 +51,6 @@ TRACKED_SECURITY_ENV_EXACT: Final[frozenset[str]] = (UNSAFE_GIT_ENV_VARS |
                                                          "GIT_WORK_TREE",
                                                      }))
 
-# Security-sensitive environment variable prefixes tracked across frames.
 TRACKED_SECURITY_ENV_PREFIXES: Final[tuple[str, ...]] = (
     "AEMU_ALLOW_",
     "AEMU_SKIP_",
@@ -62,8 +59,6 @@ TRACKED_SECURITY_ENV_PREFIXES: Final[tuple[str, ...]] = (
     "GIT_CONFIG_VALUE_",
 )
 
-# POSIX-compatible shells whose literal `-c` / heredoc / herestring scripts
-# are recursively lowered into `ScannedShellSegment` entries.
 POSIX_SHELL_NAMES: Final[frozenset[str]] = frozenset({
     "ash",
     "bash",
@@ -75,14 +70,12 @@ POSIX_SHELL_NAMES: Final[frozenset[str]] = frozenset({
     "zsh",
 })
 
-# Strict POSIX shells where `&>` splits as `&` + `>` during recursion.
 STRICT_POSIX_SHELL_NAMES: Final[frozenset[str]] = frozenset({
     "ash",
     "dash",
     "sh",
 })
 
-# Builtin wrappers that still run `cd`/`export`/`unset` in the current frame.
 IN_PROCESS_WRAPPER_NAMES: Final[frozenset[str]] = frozenset({
     "builtin",
     "command",

@@ -170,7 +170,6 @@ def _is_cpp_digit_separator(text: str, pos: int, bound: int) -> bool:
     while k >= bound and (text[k] in _HEX_CHARS or
                           text[k] in ("'", "x", "X", "b", "B")):
         k -= 1
-    # Guard against `u8'x'` literal prefix where the run includes `u`.
     if k >= bound and (text[k].isalpha() or text[k] == "_"):
         return False
     return text[k + 1].isdigit()
@@ -306,9 +305,6 @@ def scan_number(
     if i < n and text[i] == "." and digits is not _BIN_CHARS:
         next_ch = text[i + 1] if i + 1 < n else ""
         if digits is _HEX_CHARS:
-            # Consume hex fraction (including empty `0x1.p0`) only if a valid
-            # `p`/`P` binary exponent follows so `0xFF.and` / `0xFF.plus` stay
-            # split at `.`.
             if next_ch in _HEX_CHARS:
                 probe = _digits(i + 1, _HEX_CHARS)
             elif next_ch in ("p", "P"):

@@ -198,8 +198,6 @@ def _resolve_non_locked_state(
         return _make_probe_result(RunnerLeaseStatus.UNLOCKED, reason)
 
     metadata = ops.read_lease(lease_path) or fallback_metadata
-    # Re-verify .run.lock after reading .lease.json in case a live runner
-    # acquired LOCK_EX (or cleanly exited) after the initial probe closed.
     recheck_state = ops.probe_lock(lock_path)
     if recheck_state is _LockProbeState.LOCKED:
         return None
@@ -245,9 +243,6 @@ def _classify_locked_owner(
         ops.sleep(_LEASE_PUBLISH_RETRY_BACKOFF_SEC)
         metadata = ops.read_lease(lease_path)
         if metadata is None:
-            # SessionExecutionLease.release() unlinks .lease.json before
-            # releasing .run.lock; re-probe so a releasing runner resolves to
-            # UNLOCKED instead of stalling auto-resume as ACTIVE_LIVE_OWNER.
             return _classify_locked_metadata(lock_path,
                                              None,
                                              process_runner=process_runner,
@@ -258,9 +253,6 @@ def _classify_locked_owner(
     if status is RunnerLeaseStatus.ACTIVE_LIVE_OWNER:
         return _make_probe_result(status, reason, metadata)
 
-    # Re-verify after a brief backoff so a recovering runner between flock()
-    # and stale-lease unlink(), or a clean exit right after reading .lease.json,
-    # is never misclassified as ORPHANED_DEAD_OWNER.
     ops.sleep(_LEASE_PUBLISH_RETRY_BACKOFF_SEC)
     reprobe_state = ops.probe_lock(lock_path)
     resolved = _resolve_non_locked_state(
@@ -273,16 +265,12 @@ def _classify_locked_owner(
     if resolved is not None:
         return resolved
 
-    # Always read .lease.json AFTER confirming LOCKED so a concurrent runner
-    # takeover between an unlocked reprobe and its lock confirmation never
-    # reuses a stale pre-lock snapshot.
     refreshed = ops.read_lease(lease_path)
     if reprobe_state is not _LockProbeState.LOCKED and refreshed is not None:
         status, reason = _evaluate_owner_liveness(refreshed,
                                                   process_runner=process_runner)
         if status is RunnerLeaseStatus.ACTIVE_LIVE_OWNER:
             return _make_probe_result(status, reason, refreshed)
-        # Takeover runner may still be between LOCK_EX and stale-lease unlink.
         ops.sleep(_LEASE_PUBLISH_RETRY_BACKOFF_SEC)
         refreshed = ops.read_lease(lease_path)
 

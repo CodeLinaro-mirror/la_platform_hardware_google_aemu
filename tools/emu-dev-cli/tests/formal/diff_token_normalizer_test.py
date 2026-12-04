@@ -56,9 +56,6 @@ _NORMALIZER_MODULE_FILES: tuple[str, ...] = (
     "diff_token_normalizer.py",
 )
 
-# Clean control corpus: comment/docstring/wrap-only edits across all supported
-# languages (note `.tsx`/`.jsx` intentionally fail closed as unsupported until
-# a balanced JSX/TSX lexical mode is implemented).
 _CLEAN_CONTROL_CORPUS: tuple[tuple[str, str, str], ...] = (
     (
         "tools/emu-dev-cli/src/sample.py",
@@ -112,7 +109,6 @@ _CLEAN_CONTROL_CORPUS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-# Adversarial mutation corpus: executable/unsafe deltas MUST fail closed.
 _ADVERSARIAL_MUTATIONS: tuple[tuple[
     str, str, str, NormalizationFallbackReason], ...] = (
         (
@@ -321,7 +317,6 @@ class DiffTokenNormalizerTest(unittest.TestCase):
             res.fallback_reason,
             NormalizationFallbackReason.INPUT_TOO_LARGE,
         )
-        # Explicit max_bytes override takes precedence over default_max_bytes.
         ok = dtn.compare_blobs_for_fast_skip("a.py",
                                              payload,
                                              payload,
@@ -385,7 +380,7 @@ class DiffTokenNormalizerTest(unittest.TestCase):
                                                  max_bytes=32)
         self.assertEqual(r_huge.fallback_reason,
                          NormalizationFallbackReason.INPUT_TOO_LARGE)
-        emoji = 's = "🚀测试"'  # > 12 UTF-8 bytes
+        emoji = 's = "🚀测试"'
         r_utf8 = dtn.compare_blobs_for_fast_skip("a.py",
                                                  emoji,
                                                  emoji,

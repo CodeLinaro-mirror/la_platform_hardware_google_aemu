@@ -108,8 +108,6 @@ def _collect_span_opcodes(
     for op in opcodes:
         tag, i1, i2, j1, j2 = op
         if tag == "insert":
-            # Strict `<` keeps insertions placed immediately before `o_lo` or
-            # immediately after `o_hi` as boundary shifts instead of mutations.
             if o_lo < i1 < o_hi and j2 > j1:
                 inserts.append(op)
         elif max(i1, o_lo) < min(i2, o_hi):
@@ -165,8 +163,6 @@ def _remap_with_tokens(
     new_e = max(c for _, c in matched)
     enc_s, enc_e = anchor.enclosing_start_line, anchor.enclosing_end_line
     if enc_s is not None and enc_e is not None:
-        # Since `enc_s <= start_line <= end_line <= enc_e`, `enc_c` always
-        # contains every line from `matched`, so no opcode fallback is needed.
         enc_c = [c for o, c in pairs if enc_s <= o <= enc_e]
         enc_s, enc_e = min(new_s, min(enc_c)), max(new_e, max(enc_c))
     remapped = anchor.with_lines(new_s,

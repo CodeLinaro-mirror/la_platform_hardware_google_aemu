@@ -278,7 +278,6 @@ class DistributionTest(unittest.TestCase):
                 len(inner_bytes),
             )
 
-        # Synthetic ZIP64 EOCD + ZIP64 extra field in CD entry
         z64_eocd = struct.pack(
             "<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, 512, 1024
         )
@@ -336,7 +335,6 @@ class DistributionTest(unittest.TestCase):
         )
         client._token_mgr.fetch_oauth2l_token = lambda: "fresh-tok"
 
-        # 401 -> refreshes token and succeeds; {"builds": null} safely returns []
         http.queue_get_error(401, "Unauthorized")
         http.queue_get_response({"builds": None})
         self.assertEqual(
@@ -345,24 +343,20 @@ class DistributionTest(unittest.TestCase):
         )
         self.assertEqual(client.token, "fresh-tok")
 
-        # limit <= 0 raises UsageError
         with self.assertRaises(UsageError):
             client.list_green_builds("git_emu-main-next", "emulator_linux_x64", 0)
 
-        # Persistent 401 raises AuthError with gcert remediation
         http.queue_get_error(401, "Unauthorized")
         with self.assertRaises(AuthError) as auth_cm:
             client.get_json("https://example.invalid/v4/builds")
         self.assertIn("gcert", auth_cm.exception.remediation or "")
 
-        # Range probe propagates AuthError instead of returning None
         http.queue_get_error(403, "Forbidden")
         with self.assertRaises(AuthError):
             client.get_inner_zip_size_via_range(
                 "17029403", "studio-linux", "outer.zip", "device-hub_pack.zip"
             )
 
-        # Range probe logs warning and returns None on non-auth 404
         http.queue_get_error(404, "Not Found")
         with self.assertLogs("commands.distribution.zip_inspector", level="WARNING"):
             self.assertIsNone(
@@ -376,7 +370,6 @@ class DistributionTest(unittest.TestCase):
         client = AbRestQueryClient(
             token="tok", http_transport=http, quota_project=""
         )
-        # Page 1 has only non-numeric buildId ('P123'): pagination must continue!
         http.queue_get_response(
             {
                 "builds": [{"buildId": "P123", "successful": True}],
@@ -396,7 +389,6 @@ class DistributionTest(unittest.TestCase):
         )
         self.assertEqual([b["buildId"] for b in builds], ["17029943"])
 
-        # Signed URL query secrets & userinfo must never leak in error or warning logs
         signed = (
             "https://user:secretpass@storage.googleapis.com/bucket/outer.zip"
             "?GoogleAccessId=svc@proj&Expires=999999&Signature=TOPSECRET"
@@ -417,7 +409,6 @@ class DistributionTest(unittest.TestCase):
         self.assertNotIn("GoogleAccessId", joined)
         self.assertNotIn("secretpass", joined)
 
-        # Also verify UrllibHttpTransport OSError path strips signed URL query params
         live_client = AbRestQueryClient(token="tok", quota_project="")
         with mock.patch(
             "urllib.request.urlopen",
@@ -443,7 +434,6 @@ class DistributionTest(unittest.TestCase):
             self.assertIn("gcert", str(cm.exception))
             self.assertIn("gs://my-bucket/obj.json", str(cm.exception))
 
-        # Retry failure on 401 must be wrapped in RuntimeError with URI & gcert
         def always_401(req, context=None, timeout=None):
             del context, timeout
             raise urllib.error.HTTPError(
@@ -489,7 +479,6 @@ class DistributionTest(unittest.TestCase):
                     )
                 self.assertEqual(mock_dl.call_args.kwargs["bucket"], "custom-bucket")
 
-            # Empty generated_at falls back to today's YYYY-MM-DD (never '.json')
             with mock.patch(
                 "commands.distribution.storage.upload_gcs_object",
                 side_effect=lambda **kw: f"gs://{kw['bucket']}/{kw['gcs_object_name']}",
@@ -604,7 +593,6 @@ class DistributionTest(unittest.TestCase):
             summary_file = unicode_dir / "dist_size_summary.json"
             summary_file.write_text(json.dumps(payload), encoding="utf-8")
 
-            # Pending g3 variant must not crash sizes (KeyError)
             args_sizes = parser.parse_args([
                 "--json",
                 "distribution",
@@ -621,7 +609,6 @@ class DistributionTest(unittest.TestCase):
             g3_row = next(r for r in out_sizes["records"] if r["variant"] == "g3")
             self.assertIsNone(g3_row["emu_main_next_zip_bytes"])
 
-            # Pending g3 variant in `files` must return error (not bogus success)
             args_g3 = parser.parse_args([
                 "distribution",
                 "files",
@@ -637,7 +624,6 @@ class DistributionTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(buf.getvalue())["status"], "error")
 
-            # Publish to non-ASCII output path
             out_html = unicode_dir / "dist_täst_🚀.html"
             args_pub = parser.parse_args([
                 "distribution",

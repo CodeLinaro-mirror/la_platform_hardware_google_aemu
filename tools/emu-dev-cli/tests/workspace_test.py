@@ -327,7 +327,6 @@ class WorkspacePathResolverTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Add a competing repo directory so preferred_repo_dirs precedence is verified.
             competing_pkg = root / "hardware" / "generic" / "goldfish" / "pkg"
             competing_pkg.mkdir(parents=True)
             (competing_pkg / "BUILD.bazel").write_text(
@@ -454,7 +453,6 @@ class WorkspacePathResolverTest(unittest.TestCase):
                 saved,
             )
 
-            # Second save creates .bak of the valid previous config
             source_config.set_source_directory(
                 "emu-main-dev",
                 os.path.join(tmp_dir, "dev_测试_🚀_é"),
@@ -462,7 +460,6 @@ class WorkspacePathResolverTest(unittest.TestCase):
             )
             self.assertTrue(os.path.isfile(f"{cfg_path}.bak"))
 
-            # Corrupt primary config; load_config recovers from .bak
             Path(cfg_path).write_text("{corrupt json", encoding="utf-8")
             recovered = source_config.load_config(
                 strict=True, config_path=cfg_path
@@ -471,9 +468,6 @@ class WorkspacePathResolverTest(unittest.TestCase):
                 recovered["source_directories"].get("emu-main-next"), saved
             )
 
-            # Remove .bak while primary config is still corrupt:
-            # ensure_codesearch_urls_config must NOT overwrite the corrupt
-            # file, and set_source_directory must raise CORRUPT_CONFIG_FILE.
             os.unlink(f"{cfg_path}.bak")
             source_config.ensure_codesearch_urls_config(config_path=cfg_path)
             self.assertEqual(

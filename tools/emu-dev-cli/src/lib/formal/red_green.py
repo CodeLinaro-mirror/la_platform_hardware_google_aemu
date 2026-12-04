@@ -185,7 +185,6 @@ def verify_red_green_pair(red_argv: Sequence[str],
         raise gate_error(
             "apply_fix must be callable or None.",
             "Pass a zero-argument callable or None for apply_fix.")
-    # Pre-validate GREEN inputs so errors surface BEFORE spawning RED/apply_fix.
     eff_green_argv = red_argv if green_argv is None else green_argv
     eff_green_cwd = red_cwd if green_cwd is None else green_cwd
     eff_green_env = red_env if green_env is None else green_env

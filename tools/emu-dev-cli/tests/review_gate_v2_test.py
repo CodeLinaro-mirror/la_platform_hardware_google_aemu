@@ -139,8 +139,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         ring2_schema = review_gate_schema.build_verifier_schema(has_ring2_exemption_claim=True)
         self.assertIn("exemption_decisions", ring2_schema["properties"])
         self.assertIn("exemption_decisions", ring2_schema["required"])
-        # New 6c-0b helpers live on their defining modules instead of chaining
-        # redundant re-exports through `review_gate_v2` and `review_swarm`.
         for sym in (
             "build_stage_funnel",
             "build_verifier_schema",
@@ -348,7 +346,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         )
         self.assertNotIn("pre_existing", cleaned[0]["findings"][0])
 
-        # Boolean lines MUST NOT be coerced to line 1 (including /COMMIT_MSG).
         bool_outputs = [{
             "specialist": "concurrency-and-safety-auditor",
             "findings": [
@@ -371,7 +368,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         agg_bool = filter_and_aggregate_findings(bool_outputs, {"b/driver.cc": [1]})
         self.assertEqual(agg_bool["findings"], [])
 
-        # Raw blocking finding claiming pre_existing=True directly is stripped.
         raw_blocking_spoof = [{
             "specialist": "concurrency-and-safety-auditor",
             "findings": [{
@@ -391,7 +387,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertEqual(agg_spoof["findings"][0]["file"], "b/driver.cc")
         self.assertNotIn("pre_existing", agg_spoof["findings"][0])
 
-        # Verified Stage 2 `downgrade_pre_existing` preserves `pre_existing=True`.
         env = self._seed_pre_existing_repo("pre_existing_agg")
         provider = GitBlobCommitFileProvider(env["repo"].path)
         outputs = [{
@@ -487,8 +482,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         s0 = review_gate_v2.run_deterministic_stage0(manifest, repo_dir=repo_dir)
         self.assertEqual(s0[0]["findings"], [])
 
-        # Whole-file Starlark syntax error at line 1 MUST survive `filter_and_aggregate_findings`
-        # anchored onto allowed line 3 even when `exc.lineno` is outside `[3]`.
         (pkg / "BUILD.bazel").write_text('cc_library(name = "broken",\n', encoding="utf-8")
         s0_syn = review_gate_v2.run_deterministic_stage0(manifest, repo_dir=repo_dir)
         self.assertTrue(
@@ -504,7 +497,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertTrue(comments[0]["unresolved"])
         self.assertIn("line 1", comments[0]["message"])
 
-        # Distant EOF line (50) beyond snap window also survives via nearest allowed line.
         eof_s0 = [{
             "specialist": "stage0-deterministic",
             "findings": [{
@@ -523,7 +515,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertEqual(agg_eof["blocking_count"], 1)
         self.assertEqual(agg_eof["findings"][0]["line"], 20)
 
-        # Removal-only BUILD.bazel anchors syntax error to PARENT side.
         agg_parent = filter_and_aggregate_findings(
             eof_s0, {}, removed_lines_by_file={"emulator/pkg/BUILD.bazel": [4]}
         )
@@ -784,8 +775,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["changed_lines_by_file"], {})
             self.assertEqual(manifest["removed_lines_by_file"], {"guard.cc": [1, 2, 3]})
-            # Drop optional `removed_lines_by_file` from legacy manifest to verify
-            # `WORKFLOW_SCRIPT_TEMPLATE` derives deletions automatically.
             manifest.pop("removed_lines_by_file")
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -846,9 +835,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
             "side",
             review_aggregation.SPECIALIST_FINDING_ITEM_SCHEMA["required"],
         )
-        # Explicit side="PARENT" overlapping with changed line 2 MUST stay PARENT,
-        # avoid collapsing with a REVISION finding at the same line/category,
-        # and reject out-of-bounds parent lines colliding with changed_lines_by_file.
         outputs = [{
             "specialist": "concurrency-and-safety-auditor",
             "findings": [
@@ -892,7 +878,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertEqual(len(comments), 2)
         self.assertTrue(any(c.get("side") == "PARENT" for c in comments))
 
-        # Out-of-bounds explicit side="PARENT" must NOT be admitted via post lines.
         oob_parent = filter_and_aggregate_findings(
             [{
                 "specialist": "concurrency-and-safety-auditor",
@@ -911,7 +896,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertEqual(oob_parent["total_findings"], 0)
         self.assertEqual(oob_parent["dropped_out_of_bounds"], 1)
 
-        # Out-of-bounds explicit side="REVISION" must NOT fall back to parent lines.
         oob_rev = filter_and_aggregate_findings(
             [{
                 "specialist": "concurrency-and-safety-auditor",
@@ -964,7 +948,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertNotIn("side", cm_comments[0])
         self.assertEqual(cm_comments[0]["line"], 7)
 
-        # Direct call to `build_gerrit_review_payload` also drops `side: "PARENT"`.
         direct_payload = review_aggregation.build_gerrit_review_payload(
             [{
                 "file": "/COMMIT_MSG",
@@ -995,8 +978,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
                 "suggested_fix": "Fix parentheses.",
             }],
         }]
-        # When `post={3}` is non-empty and `pre={1}`, prefer `post` (REVISION line 3),
-        # NOT `side: "PARENT"` line 1.
         agg_post = filter_and_aggregate_findings(
             stage0,
             {"BUILD.bazel": [3]},
@@ -1011,7 +992,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
             agg_post["gerrit_review_payload"]["comments"]["BUILD.bazel"][0],
         )
 
-        # Removal-only BUILD diff falls back to `pre` with `side: "PARENT"`.
         agg_pre = filter_and_aggregate_findings(
             stage0,
             {},
@@ -1053,7 +1033,6 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         self.assertIn("do_work();", ctx)
         self.assertIn("Paired Header `guard.h`", ctx)
 
-        # Trailing EOF deletion anchor (`ln == len(file_lines) + 1`) still renders.
         eof_diff = (
             "diff --git a/guard.cc b/guard.cc\n"
             "--- a/guard.cc\n+++ b/guard.cc\n"

@@ -143,7 +143,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
                 with _swap_attr(facade, "__file__", str(fake_facade)):
                     with self.assertRaises(ModuleNotFoundError):
                         facade._load_sibling_installer()
-                    # Also cover orphaned package attribute (absent in sys.modules).
                     sys.modules.pop("install.plugin_bundle_installer", None)
                     setattr(install_pkg, "plugin_bundle_installer", saved_mod)
                     with self.assertRaises(ModuleNotFoundError):
@@ -181,7 +180,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
                     self.assertNotIn("install.plugin_bundle_installer",
                                      sys.modules)
 
-                # Explicit PEP 302 halt on `install` re-raises without pop.
                 sys.modules["install"] = None  # type: ignore[assignment]
                 with _swap_attr(facade, "__file__", str(facade_b)):
                     with self.assertRaises(ModuleNotFoundError):
@@ -199,8 +197,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             empty_src = root / "empty_src"
-            # Empty `install` package so the first import creates `sys.modules["install"]`
-            # and raises ImportError when looking up `plugin_bundle_installer`.
             (empty_src / "install").mkdir(parents=True)
             (empty_src / "install" / "__init__.py").write_text("",
                                                                encoding="utf-8")
@@ -251,7 +247,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
                 with _swap_attr(facade, "__file__", str(fake_facade)):
                     loaded = facade._load_sibling_installer()
                     self.assertEqual(loaded.MARKER, "symlink_warm")
-                    # Re-invoking with the symlinked module cached keeps it.
                     cached = facade._load_sibling_installer()
                     self.assertIs(cached, loaded)
                 self.assertEqual(list(install_pkg.__path__), orig_path)
@@ -552,7 +547,6 @@ class SiblingBundleLoaderUnitTest(unittest.TestCase):
                 self.assertNotIn(key_stale, sys.modules)
                 self.assertFalse(hasattr(fake_pkg, "plugin_bundle_deleted"))
                 self.assertFalse(hasattr(fake_pkg, "plugin_bundle_orphan"))
-                # Non-file stand-ins and PEP 302 None sentinels stay intact.
                 self.assertIn(key_standin, sys.modules)
                 self.assertIn(key_none, sys.modules)
                 self.assertIsNone(sys.modules[key_none])

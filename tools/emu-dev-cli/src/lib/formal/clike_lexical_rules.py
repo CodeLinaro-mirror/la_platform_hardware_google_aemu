@@ -324,7 +324,6 @@ def is_go_statement_block_open(
         return _is_go_block_after_rbrace(tokens)
     if prev.value in (";", "{", ":") or prev.kind == "asi_semi":
         return True
-    # Walk back inside the current statement (same paren/bracket depth).
     depth = 0
     for idx in range(len(tokens) - 1, -1, -1):
         tok = tokens[idx]
@@ -359,8 +358,6 @@ def should_insert_asi_semi(
     if profile.supports_go_asi:
         if curr.value in profile.asi_suppressing_next_tokens:
             return False
-        # Per Go spec, semicolons are omitted before `}` of a statement block,
-        # NOT before `}` inside a composite literal like `[]int{1, 2\n}`.
         if curr.value == "}" and (not scope_stack or
                                   scope_stack[-1] == "go_block"):
             return False

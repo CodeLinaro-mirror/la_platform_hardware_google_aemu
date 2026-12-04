@@ -56,13 +56,11 @@ class TidyFixTest(unittest.TestCase):
         query_res.stdout = "@goldfish//emulator/libs/sockets:sockets\n@goldfish//emulator/launcher:launcher\n"
         mock_runner.cquery.return_value = query_res
 
-        # Level 1/2: returns package closure
         t1 = resolve_dependent_targets(
             mock_runner, "@goldfish//emulator/libs/sockets:tidy", level=2
         )
         self.assertEqual(t1, ["@goldfish//emulator/libs/sockets:all"])
 
-        # Level 3/4: returns package closure + direct reverse dependencies (rdeps)
         t3 = resolve_dependent_targets(
             mock_runner, "@goldfish//emulator/libs/sockets:tidy", level=3
         )
@@ -78,7 +76,6 @@ class TidyFixTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Diagnostic points to line 3 (the parameter 'data')
             diag = TidyDiagnostic(
                 name="readability-identifier-naming",
                 file_path=str(source_file),
@@ -104,13 +101,9 @@ class TidyFixTest(unittest.TestCase):
             self.assertTrue(success)
 
             result_lines = source_file.read_text(encoding="utf-8").splitlines()
-            # Line 1: global data must NOT be touched
             self.assertEqual(result_lines[0], "int data = 1;")
-            # Line 2: count must NOT be touched
             self.assertEqual(result_lines[1], "int count = 2;")
-            # Line 3: parameter data IS renamed
             self.assertEqual(result_lines[2], "void process(int raw_data, int len) {")
-            # Line 4: body data is NOT touched by seed rename (left for compiler oracle + agent)
             self.assertEqual(result_lines[3], "    int data_copy = data;")
 
     @patch("commands.tidy.fix_cmd.BazelRunner")
@@ -199,7 +192,6 @@ class TidyFixTest(unittest.TestCase):
         mock_oracle = MagicMock()
         mock_oracle_cls.return_value = mock_oracle
 
-        # Initial compile check fails, agent dispatched, verify check fails
         mock_fail_report = MagicMock(
             success=False,
             errors=[MagicMock(message="broken call")],
@@ -261,7 +253,6 @@ class TidyFixTest(unittest.TestCase):
         mock_tx = MagicMock()
         mock_tx_cls.return_value = mock_tx
 
-        # Force parse_fixes_yaml to raise an unhandled exception
 
         from lib.tidy_types import TidyDiagnostic
 
@@ -275,8 +266,8 @@ class TidyFixTest(unittest.TestCase):
         )
         mock_parse.side_effect = [
             [valid_diag],
-            [valid_diag],  # First call (before loop)
-            RuntimeError("Simulated JSON parsing crash"),  # Second call (inside loop)
+            [valid_diag],
+            RuntimeError("Simulated JSON parsing crash"),
         ]
 
         args = argparse.Namespace(
@@ -304,7 +295,6 @@ class TidyFixTest(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         handle_tidy_fix(args)
 
-        # The global exception wrapper must catch the crash and strictly roll back
         mock_tx.rollback_step.assert_called_once()
 
     @patch("commands.tidy.fix_cmd.resolve_report_targets", return_value=[])
@@ -399,7 +389,7 @@ class TidyFixTest(unittest.TestCase):
             raise AuthError("gate blocked")
 
         runner = FakeProcessRunner()
-        runner.queue_response(returncode=0, stdout="")  # git config push.negotiate
+        runner.queue_response(returncode=0, stdout="")
         prod_git = ProdGitService(
             runner,
             actor_policy=policy,
@@ -421,12 +411,10 @@ class TidyFixTest(unittest.TestCase):
     ):
         with tempfile.TemporaryDirectory() as tmpdir:
             repo_dir = Path(tmpdir).resolve()
-            # Default tx wraps live ProdGitService; passing process_runner= must
-            # route upload_cl through the injected runner instead of tx.git_service.
             tx = GitTransactionContext(workspace_root=repo_dir)
             runner = FakeProcessRunner()
-            runner.queue_response(returncode=0, stdout="")  # git config
-            runner.queue_response(returncode=0, stdout="uploaded\n")  # repo upload
+            runner.queue_response(returncode=0, stdout="")
+            runner.queue_response(returncode=0, stdout="uploaded\n")
             policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
             with patch.object(
                 tx, "finalize_and_squash", return_value="abcdef1234567890"
@@ -515,7 +503,6 @@ class TidyFixTest(unittest.TestCase):
                 defaults.update(overrides)
                 return argparse.Namespace(**defaults)
 
-            # Target-less --status finds active transaction inside goldfish sub-repo.
             single_cls = _make_fake_tx_cls({goldfish_dir: active_tx})
             with (
                 patch("commands.tidy.fix_cmd.get_source_directory", return_value=str(super_root)),
@@ -528,7 +515,6 @@ class TidyFixTest(unittest.TestCase):
                 self.assertTrue(payload["active"])
                 self.assertEqual(payload["target"], active_tx.target)
 
-                # Target-less --abort (text & JSON) aborts against goldfish sub-repo.
                 buf_abort = StringIO()
                 with patch("sys.stdout", buf_abort):
                     res_abort = handle_tidy_fix(_base_args(abort=True, json=False))
@@ -540,7 +526,6 @@ class TidyFixTest(unittest.TestCase):
                     res_abort_json = handle_tidy_fix(_base_args(abort=True, json=True))
                 self.assertTrue(res_abort_json.ok)
 
-            # Empty superproject returns active=False (text & JSON) and aborted=False.
             empty_cls = _make_fake_tx_cls({})
             with (
                 patch("commands.tidy.fix_cmd.get_source_directory", return_value=str(super_root)),
@@ -567,7 +552,6 @@ class TidyFixTest(unittest.TestCase):
                     res_none_j = handle_tidy_fix(_base_args(abort=True, json=True))
                 self.assertTrue(res_none_j.ok)
 
-            # Multiple active sub-repos fail closed with UsageError on --status / --continue.
             both_cls = _make_fake_tx_cls({goldfish_dir: active_tx, aemu_dir: active_tx})
             with (
                 patch("commands.tidy.fix_cmd.get_source_directory", return_value=str(super_root)),
@@ -578,7 +562,6 @@ class TidyFixTest(unittest.TestCase):
                 with self.assertRaisesRegex(UsageError, "Multiple active tidy"):
                     handle_tidy_fix(_base_args(continue_tx=True))
 
-            # Empty target returns root; symlinked duplicate candidate is deduped.
             self.assertEqual(
                 resolve_tidy_repo_dir(str(super_root), None, None), super_root
             )

@@ -286,7 +286,6 @@ class QuotesAndEscapesTest(unittest.TestCase):
                 _assert_invariants(self, res)
 
     def test_crlf_line_endings_opt_in_vs_strict_lf(self) -> None:
-        # With explicit allow_crlf=True, CRLF is normalized.
         merged = lex_shell_command("g\\\r\nit push",
                                    posix=True,
                                    allow_crlf=True)
@@ -302,14 +301,12 @@ class QuotesAndEscapesTest(unittest.TestCase):
                                 allow_crlf=True)
         self.assertEqual(cmt.comments[0].raw_text, "# note")
 
-        # Default LF-only POSIX mode (`allow_crlf=False`) does NOT merge `\<CR>`.
         raw = lex_shell_command("echo a\\\r\ngit push", posix=True)
         self.assertEqual([c.unquoted_command_head for c in raw.commands],
                          ["echo", "git"])
         self.assertTrue(raw.has_errors)
         self.assertTrue(any(i.kind == "crlf_ambiguity" for i in raw.issues))
 
-        # Backslash before CRLF inside double quote also triggers error.
         dq = lex_shell_command('echo "a\\\r\nb"', posix=True)
         self.assertTrue(dq.has_errors)
         self.assertTrue(any(i.kind == "crlf_ambiguity" for i in dq.issues))
@@ -498,7 +495,6 @@ y" "bare$" "$"''',
         self.assertTrue(w[5].has_tilde_prefix)
         self.assertFalse(w[6].has_tilde_prefix)
 
-        # Unicode NBSP is NOT a POSIX blank separator.
         nbsp = lex_shell_command("echo\u00a0测试_🚀_é", posix=True)
         self.assertEqual(len(nbsp.commands[0].word_tokens), 1)
         self.assertEqual(nbsp.commands[0].unquoted_command_head,
@@ -787,7 +783,6 @@ class BracesCompoundAndFunctionsTest(unittest.TestCase):
         self.assertEqual(sub.commands[1].frame_events_after,
                          (FrameEvent(FrameEventKind.POP_SUBSHELL),))
 
-        # `((git push))` retains `git` as head in BOTH Bash and POSIX modes.
         dbl = lex_shell_command("((git push))", posix=True)
         self.assertEqual(dbl.commands[0].header_kind,
                          CommandHeaderKind.ARITH_CMD)
@@ -1227,18 +1222,15 @@ class QaRegressionAndScalingTest(unittest.TestCase):
     """Adversarial regression suite covering QA findings #1-#24 and #26."""
 
     def test_single_quotes_in_dquote_heredoc_param_and_arith(self) -> None:
-        # Double-quoted `${x:-'$(git push)'}` must extract `$(git push)`.
         dq = lex_shell_command('echo "${x:-\'$(git push)\'}"', posix=True)
         self.assertEqual(dq.substitutions[0].children[0].inner_text, "git push")
         self.assertFalse(dq.has_errors, dq.issues)
 
-        # Heredoc `${x:-'$(git push)'}` must extract `$(git push)`.
         hd = lex_shell_command("cat <<EOF\n${x:-'$(git push)'}\nEOF\n",
                                posix=True)
         param = hd.heredocs[0].substitutions[0]
         self.assertEqual(param.children[0].inner_text, "git push")
 
-        # Unpaired `'` inside `"${...}"` flags cross-shell ambiguity at `}`.
         amb = lex_shell_command('echo "${x:-\'}"; git push; echo "\'}"',
                                 posix=True)
         self.assertEqual([c.unquoted_command_head for c in amb.commands],
@@ -1247,13 +1239,11 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         self.assertTrue(
             any(i.kind == "ambiguous_param_quote" for i in amb.issues))
 
-        # Arithmetic expansion keeps `'` literal and extracts `$(git push)`.
         ar = lex_shell_command("echo $((0 + '$(git push)'))", posix=True)
         self.assertEqual(ar.substitutions[0].children[0].inner_text, "git push")
         self.assertTrue(
             any(i.kind == "ambiguous_arith_quote" for i in ar.issues))
 
-        # `$'...'` and `$"..."` inside `$((...))`.
         ac = lex_shell_command(r"echo $(($'\''))", posix=True)
         self.assertTrue(
             any(i.kind == "ambiguous_arith_quote" for i in ac.issues))
@@ -1281,7 +1271,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         self.assertEqual([c.unquoted_command_head for c in alone.commands[1:]],
                          ["git", "true"])
 
-        # Same-line queued heredoc right before `(( 1 << true ))`.
         combo = lex_shell_command(
             "cat <<EOF && (( 1 << true ))\nbody\nEOF\ngit push\ntrue",
             posix=True,
@@ -1290,19 +1279,16 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         self.assertEqual(combo.heredocs[0].delimiter, "EOF")
         self.assertEqual(combo.commands[2].unquoted_command_head, "git")
 
-        # `if (( 1 << true ))` preserves the `if` prefix cleanly.
         if_ar = lex_shell_command("if (( 1 << true )); then git push; fi",
                                   posix=True)
         self.assertFalse(if_ar.has_errors, if_ar.issues)
         self.assertEqual(if_ar.commands[0].prefix_keywords[0].raw_text, "if")
 
-        # Unbalanced `'` inside `(( ... ))` emits `ambiguous_arith_quote`.
         ar_sq = lex_shell_command("(( 0 + '$(id)' ))", posix=True)
         self.assertTrue(
             any(i.kind == "ambiguous_arith_quote" for i in ar_sq.issues))
         self.assertEqual(ar_sq.substitutions[0].inner_text, "id")
 
-        # Additional token types inside `(( ... ))` (quotes, escapes, backticks).
         ar_mix = lex_shell_command(
             '(( "x" + `id` + $"l" + $ + \\1 + a\\x + 1\\\n2 ))', posix=True)
         self.assertEqual(ar_mix.commands[0].header_kind,
@@ -1310,7 +1296,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         ar_crlf = lex_shell_command("(( a\r\nb ))", posix=True, allow_crlf=True)
         self.assertEqual(ar_crlf.commands[0].header_kind,
                          CommandHeaderKind.ARITH_CMD)
-        # Bare `$` EOF and space inside `$(...)`, `${...}`, and compound close.
         self.assertTrue(lex_shell_command("echo $($", posix=True).has_errors)
         self.assertFalse(lex_shell_command("echo $($ )", posix=True).has_errors)
         self.assertTrue(lex_shell_command("echo ${x:$", posix=True).has_errors)
@@ -1325,7 +1310,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         self.assertEqual(len(r_trail.compound_redirects), 1)
         self.assertFalse(r_trail.has_errors, r_trail.issues)
 
-        # Inside `$(...)` too.
         in_sub = lex_shell_command(
             "echo $(for ((i=0; i<(1<<true); i++)); do git push; true; done)",
             posix=True,
@@ -1335,7 +1319,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
             'echo $( (( "x" + `id` + $"loc" + $y + \\1 )) )', posix=True)
         self.assertFalse(in_sub2.has_errors, in_sub2.issues)
 
-        # Unattached heredoc inside `[[ ... ]]` is retained and flagged.
         cond_hd = lex_shell_command("[[ <<EOF ]]\nbody\nEOF\n", posix=True)
         self.assertEqual(len(cond_hd.heredocs), 1)
         self.assertTrue(
@@ -1481,7 +1464,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         after = lex_shell_command("echo a | { cat; }; echo b", posix=True)
         self.assertTrue(after.commands[1].piped_from_previous)
         self.assertFalse(after.commands[2].piped_from_previous)
-        # `&&\n` preserves `&&` continuation separator across blank lines.
         lst = lex_shell_command("echo a &&\n\necho b", posix=True)
         self.assertEqual(lst.commands[1].separator_before, "&&")
 
@@ -1543,7 +1525,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         self.assertEqual(
             lex_shell_command("echo hi &>/dev/null", posix=True).issues, ())
 
-        # `<<\EOF` distinguishes backslash escape from quote flags.
         esc_hd = lex_shell_command("cat <<\\EOF\nhi\nEOF\n", posix=True)
         dtok = esc_hd.commands[0].redirects[0].target_token
         assert dtok is not None
@@ -1612,7 +1593,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
 
     def test_review_regressions_arith_heredoc_assign_and_func_body(
             self) -> None:
-        # Multiline `(( ... ))` with pending heredoc reads body after `))` line.
         ml_hd = lex_shell_command(
             "cat <<EOF && (( 1\n+ 2 )) && git push\nbody\nEOF\n",
             posix=True,
@@ -1635,7 +1615,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
         self.assertEqual(len(ml_trap.heredocs), 1)
         self.assertEqual(ml_trap.heredocs[0].body_text, "realbody\n")
 
-        # `(( ... ))` inside `$(...)` flags `ambiguous_arith_quote` on `'`.
         cmdsub_sq = lex_shell_command("echo $( (( 0 + '$(id)' )) )", posix=True)
         self.assertTrue(cmdsub_sq.has_errors)
         self.assertTrue(
@@ -1646,7 +1625,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
             lex_shell_command("echo $( (( 1 + $(echo 'hi') )) )",
                               posix=True).has_errors)
 
-        # Shared `$` scanner handles `$'...'` and `$"..."` in `$(...)` / `(( ))`.
         cmdsub_mix = lex_shell_command(
             "echo $( $'a)' $\"$(id)\" ) $( (( 1 + $\"$(date)\" )) )",
             posix=True,
@@ -1657,7 +1635,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
             [SubstitutionKind.LOCALE_QUOTE, SubstitutionKind.LOCALE_QUOTE],
         )
 
-        # NUL bytes inside dynamic tokens within `(( ... ))` propagate cleanly.
         for src in (
                 "(( 1 + $(echo 'a\x00b') ))",
                 '(( 1 + $"a\x00b" ))',
@@ -1669,7 +1646,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
                 self.assertTrue(r_nul.commands[0].word_tokens[-1].has_nul_byte,
                                 src)
 
-        # Array-subscript `=` never splits `assignment_value_raw` prematurely.
         for src, is_app, exp_raw in (
             ("a[k=1]=val", False, "val"),
             ("a[k=1]+=val", True, "val"),
@@ -1684,7 +1660,6 @@ class QaRegressionAndScalingTest(unittest.TestCase):
                 self.assertEqual(atok.assignment_value_raw, exp_raw)
                 self.assertEqual(atok.assignment_value_literal, "val")
 
-        # `f() (( ... ))` and `function f (( ... ))` classify as COMPOUND.
         for src, style in (
             ("f() (( 1 << 2 ))", FunctionStyle.POSIX),
             ("function f (( 1 << 2 ))", FunctionStyle.KEYWORD),

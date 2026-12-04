@@ -144,8 +144,6 @@ class RunnerLeaseProbeTest(unittest.TestCase):
 
     def test_read_only_probe_releases_shared_lock_before_reading_lease_json(
         self,) -> None:
-        # Verifies read-only probing drops LOCK_SH before reading .lease.json
-        # so a concurrent runner can immediately acquire LOCK_EX and publish.
         state_file = self.store.save_session_state(
             "nonblock1",
             WorkflowState(state="RUNNING", step=0),
@@ -227,10 +225,6 @@ class RunnerLeaseProbeTest(unittest.TestCase):
 
     def test_dead_owner_backoff_post_read_takeover_rereads_after_lock_confirm(
         self,) -> None:
-        # Regression test for Finding #1: Runner A unlocks during backoff so
-        # reprobe sees UNLOCKED, _resolve_non_locked_state reads stale dead
-        # metadata, and Runner B acquires LOCK_EX + publishes live metadata
-        # AFTER that read returns and BEFORE the lock re-check.
         handoff_sf = self.tmp_dir / "wf" / "STATE-post-read-handoff.yaml"
         runner_b = exec_lease_mod.SessionExecutionLease(handoff_sf)
         self.addCleanup(runner_b.release)
@@ -266,8 +260,6 @@ class RunnerLeaseProbeTest(unittest.TestCase):
 
     def test_dead_owner_backoff_post_read_takeover_pre_unlink_retries_once(
         self,) -> None:
-        # Runner B acquires LOCK_EX after the unlocked-reprobe read but BEFORE
-        # unlinking stale dead .lease.json; probe sleeps once and re-reads.
         with self.subTest(case="runner_b_publishes_live_during_retry_sleep"):
             sf = self.tmp_dir / "wf" / "STATE-takeover-pre-unlink-live.yaml"
             with _locked_lease(sf, _dead_metadata()) as (lock_path, lease_path,
@@ -321,8 +313,6 @@ class RunnerLeaseProbeTest(unittest.TestCase):
             self.assertEqual(probe.reason, "locked_publish_window")
 
     def test_dead_owner_backoff_pre_read_handoff_to_live_runner(self) -> None:
-        # Runner A unlocks during backoff, then Runner B acquires LOCK_EX and
-        # publishes live .lease.json before the recheck read begins.
         handoff_sf = self.tmp_dir / "wf" / "STATE-pre-read-handoff.yaml"
         runner_b = exec_lease_mod.SessionExecutionLease(handoff_sf)
         self.addCleanup(runner_b.release)
@@ -459,22 +449,18 @@ class RunnerLeaseProbeTest(unittest.TestCase):
             self.assertEqual(probe.reason, "lock_open_restricted")
 
     def test_empty_metadata_publish_and_release_window_outcomes(self) -> None:
-        # Covers _classify_locked_owner empty-metadata retry + _REPROBE_OUTCOMES
-        # dispatch for UNLOCKED, LOCKED, ABSENT, and RESTRICTED.
         state_file = self.store.save_session_state(
             "pubwin",
             WorkflowState(state="RUNNING", step=0),
             workflow_name="demo-wf",
         )
         with _locked_lease(state_file) as (lock_path, lease_path, release_lock):
-            # Still locked after backoff -> publish window fail-safe active.
             probe_locked = lease_mod._probe_lease_readonly(
                 lock_path, lease_path, ops=_ScriptedProbe().to_ops())
             self.assertEqual(probe_locked.status,
                              lease_mod.RunnerLeaseStatus.ACTIVE_LIVE_OWNER)
             self.assertEqual(probe_locked.reason, "locked_publish_window")
 
-            # Restricted on reprobe -> fail-safe active.
             probe_restricted = lease_mod._probe_lease_readonly(
                 lock_path,
                 lease_path,
@@ -487,7 +473,6 @@ class RunnerLeaseProbeTest(unittest.TestCase):
                              lease_mod.RunnerLeaseStatus.ACTIVE_LIVE_OWNER)
             self.assertEqual(probe_restricted.reason, "lock_open_restricted")
 
-            # Absent lock after backoff -> UNLOCKED / lock_file_absent.
             probe_absent = lease_mod._probe_lease_readonly(
                 lock_path,
                 lease_path,
@@ -500,7 +485,6 @@ class RunnerLeaseProbeTest(unittest.TestCase):
                              lease_mod.RunnerLeaseStatus.UNLOCKED)
             self.assertEqual(probe_absent.reason, "lock_file_absent")
 
-            # Released during backoff -> unlocked_after_release_window.
             probe_released = lease_mod._probe_lease_readonly(
                 lock_path,
                 lease_path,

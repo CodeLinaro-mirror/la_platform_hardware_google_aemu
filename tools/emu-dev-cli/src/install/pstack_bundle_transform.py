@@ -29,9 +29,6 @@ DECLARATIVE_PLUGIN_SUBDIRS: tuple[str, ...] = (
     "rules",
     "third_party",
 )
-# Excludes .py/.sh/.ts under DECLARATIVE_PLUGIN_SUBDIRS: _render_plugin_file
-# rewrites/chmods .py files, and architecture_ratchet_test.py scans every
-# non-test .py under tools/emu-dev-cli/.
 ALLOWED_DECLARATIVE_EXTS: frozenset[str] = frozenset(
     ".md .json .tsv .txt .svg .png".split())
 BINARY_ASSET_EXTS: frozenset[str] = frozenset({".png"})

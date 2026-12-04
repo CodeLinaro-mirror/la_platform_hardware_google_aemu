@@ -97,7 +97,6 @@ def measure_adb_ping_ms(adb: AdbDevice) -> Tuple[float, int]:
     if res.ok and "ok" in res.stdout:
         return round((time.perf_counter() - t0) * MS_PER_SECOND, 2), 0
 
-    # Attempt single recovery before letting caller classify hard failure
     adb.wait_for_device(timeout=10.0)
     t1 = time.perf_counter()
     retry = adb.shell(["echo", "ok"], timeout=10.0)
@@ -289,7 +288,6 @@ def run_dev_loop_cycle(
             probe.invalidate_install_state()
             notes.append("uninstalled_perf_probe_apk")
     else:
-        # Fallback gesture + latency measurement if perf_probe.apk is absent
         t_inp = time.perf_counter()
         swipe_res = ctx.adb.shell(
             ["input", "swipe", "300", "900", "300", "250", "250"], timeout=15.0
@@ -366,7 +364,6 @@ def run_snapshot_stress_cycle(
         ctx.last_saved_system_server_pid = saved_sys_pid
         expected_sys_pid = saved_sys_pid
 
-    # Mutate guest UI before restoring snapshot
     ctx.adb.shell(["input", "swipe", "280", "300", "280", "850", "180"], timeout=12.0)
 
     t_load = time.perf_counter()
@@ -428,7 +425,6 @@ def _exercise_screen_recording_if_available(
 
     fd, webm_path = tempfile.mkstemp(prefix="emu_stab_rec_", suffix=".webm")
     os.close(fd)
-    # Remove empty placeholder so the emulator creates a fresh WebM container
     try:
         os.unlink(webm_path)
     except OSError:
@@ -556,7 +552,6 @@ def run_ui_control_cycle(
         reader = threading.Thread(target=_stream_reader, args=(stub,), daemon=True)
         reader.start()
 
-        # 1. Rotate Portrait -> Landscape -> Reverse Landscape -> Portrait
         for z_deg in (90.0, -90.0, 0.0):
             stub.setPhysicalModel(
                 PhysicalModelValue(
@@ -568,7 +563,6 @@ def run_ui_control_cycle(
             )
             ctx.sleep_fn(0.15)
 
-        # 2. Sensor updates (ambient light + accelerometer)
         stub.setSensor(
             SensorValue(
                 target=SensorValue.LIGHT,
@@ -584,10 +578,8 @@ def run_ui_control_cycle(
             timeout=5.0,
         )
 
-        # 3. Foldable posture transition probe
         _exercise_posture_transitions(stub, ctx.sleep_fn, notes)
 
-        # 4. Trigger guest UI motion & screen recording
         ctx.adb.shell(
             ["input", "swipe", "300", "820", "300", "260", "220"], timeout=12.0
         )

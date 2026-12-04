@@ -89,7 +89,6 @@ class DotSvgLayoutTest(unittest.TestCase):
             self.assertEqual(rect.attrib["fill"], fill, nid)
             self.assertEqual(rect.attrib["stroke"], stroke, nid)
 
-        # Nodes in `rank = same` must share the same vertical layer coordinate.
         err_y = float(_node_rect_by_id(root, "err").attrib["y"])
         warn_y = float(_node_rect_by_id(root, "warn").attrib["y"])
         rep_y = float(_node_rect_by_id(root, "rep").attrib["y"])
@@ -131,8 +130,6 @@ class DotSvgLayoutTest(unittest.TestCase):
                     self.assertNotIn('class="legend"', svg)
                 else:
                     self.assertIn('class="legend"', svg)
-                # Opposite-direction edges share an undirected key so paths
-                # must NOT be identical overlapping coordinates.
                 edge_paths = [
                     p.attrib["d"] for g in root.iter(f"{{{SVG_XMLNS}}}g")
                     if g.attrib.get("class") == "edges"
@@ -140,7 +137,6 @@ class DotSvgLayoutTest(unittest.TestCase):
                 ]
                 self.assertEqual(len(edge_paths), len(set(edge_paths)))
 
-                # All edge arches and label pills stay within viewBox bounds.
                 vx, vy, vw, vh = (
                     float(tok) for tok in root.attrib["viewBox"].split())
                 for elem in root.iter(f"{{{SVG_XMLNS}}}rect"):

@@ -77,9 +77,6 @@ from lib.gerrit_api import DEFAULT_GERRIT_HOST
 
 DEFAULT_GERRIT_UI_PORT = 8085
 MAX_PORT_PROBES = DEFAULT_MAX_PORT_PROBES
-# Static, user-independent UI assets and the sidecar bridge script are public so browser
-# `<link>` and `<script src>` fetches succeed without leaking `?token=` into asset URLs.
-# The HTML page itself embeds the viewer's email and stays token-protected.
 PUBLIC_GET_ROUTES: frozenset[str] = frozenset({
     "/preload.js",
     ASSET_ROUTE_CSS,

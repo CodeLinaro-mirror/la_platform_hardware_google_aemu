@@ -231,9 +231,6 @@ KOTLIN_PROFILE: Final[LanguageLexicalProfile] = LanguageLexicalProfile(
     asi_before_unary_ops=frozenset({"++", "--"}),
 )
 
-# Note: `.tsx` / `.jsx` intentionally stay unmapped (`UNSUPPORTED_LANGUAGE`)
-# until a balanced JSX/TSX lexical mode handles `<tag>...</tag>` text nodes
-# so literal `//` URLs and `/* ... */` inside JSX text cannot be stripped.
 TYPESCRIPT_PROFILE: Final[LanguageLexicalProfile] = LanguageLexicalProfile(
     name="typescript",
     extensions=frozenset({".ts", ".mts", ".cts"}),

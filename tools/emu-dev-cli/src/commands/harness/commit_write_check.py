@@ -103,7 +103,6 @@ def _record_wrapper_assignments(
                 (is_unquoted_lhs and assignment_has_colon_tilde(tok))):
             tainted.add(base_name)
             continue
-        # Default GNU Bash expands unquoted `~` after `=` on `env`/`sudo` args.
         if token_assignment_has_unquoted_tilde(tok, op.name):
             expanded = expand_home_tilde_or_none(op.value, ctx.home_mutated)
             if expanded is None:
@@ -190,8 +189,6 @@ def _collect_tee_writes(
                          arg_tok.has_unquoted_glob or
                          has_unquoted_brace_expansion(arg_tok))
         if is_expandable:
-            # A dynamic/glob/brace token may expand to `--`, turning later `-x`
-            # option-looking words into file targets (`tee "$OPT" -a`).
             writes.append((arg_tok, seg_cwd, seg_taint))
             after_dd = True
             continue
@@ -199,7 +196,6 @@ def _collect_tee_writes(
         if lit == "--":
             after_dd = True
         elif lit.startswith("-") and lit != "-":
-            # In GNU `tee(1)`, `--output-error[=MODE]` only takes inline `=`.
             continue
         else:
             writes.append((arg_tok, seg_cwd, seg_taint))

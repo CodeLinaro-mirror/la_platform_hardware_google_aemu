@@ -57,7 +57,6 @@ _CONTROL_KEYWORDS: Final[frozenset[str]] = frozenset(
     "case coproc do done elif else esac fi for function if select then until "
     "while".split())
 
-# Shell-managed variables whose values change automatically at runtime.
 SHELL_DYNAMIC_VARS: Final[frozenset[str]] = frozenset({
     "BASH_REMATCH",
     "COPROC",

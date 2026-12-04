@@ -522,7 +522,6 @@ class GerritApiTest(unittest.TestCase):
             fake_git.recorded_commands,
         )
 
-        # When no_verify=True already, a stderr mentioning --no-verify must not retry again.
         fail_git = FakeGitService(repo_root=repo_path)
         fail_git.queue_repo_upload_response(
             returncode=1, stderr="Use --no-verify failed (测试_🚀_é)"
@@ -533,7 +532,7 @@ class GerritApiTest(unittest.TestCase):
 
     def test_upload_cl_enforces_prod_git_service_pre_push_hook(self) -> None:
         runner = FakeProcessRunner()
-        runner.queue_response(returncode=0, stdout="")  # git config push.negotiate
+        runner.queue_response(returncode=0, stdout="")
         policy = ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
 
         def _deny_hook(inv, pol, *, cwd=None) -> None:
@@ -543,14 +542,12 @@ class GerritApiTest(unittest.TestCase):
         git = ProdGitService(runner, actor_policy=policy, pre_push_hook=_deny_hook)
         with self.assertRaisesRegex(ExecutionError, "blocked by formal proof gate"):
             upload_cl(Path("/tmp/repo"), git_service=git, actor_policy=policy)
-        # Only git config ran; repo upload subprocess was blocked by pre_push_hook.
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(runner.calls[0].args[:2], ("git", "config"))
 
-        # Explicit runner with no git_service wraps ProdGitService.run_repo_upload cleanly.
         ok_runner = FakeProcessRunner()
-        ok_runner.queue_response(returncode=0, stdout="")  # git config
-        ok_runner.queue_response(returncode=0, stdout="done")  # repo upload
+        ok_runner.queue_response(returncode=0, stdout="")
+        ok_runner.queue_response(returncode=0, stdout="done")
         ok = upload_cl(
             Path("/tmp/repo"),
             process_runner=ok_runner,
@@ -559,13 +556,12 @@ class GerritApiTest(unittest.TestCase):
         self.assertEqual(ok["status"], "success")
         self.assertEqual(ok_runner.calls[1].args[0:2], ("repo", "upload"))
 
-        # AuthError from ProdGitService pre_push_hook propagates instead of wrapping.
         def _deny_auth_hook(inv, pol, *, cwd=None) -> None:
             del inv, pol, cwd
             raise AuthError("restricted actor denied")
 
         auth_runner = FakeProcessRunner()
-        auth_runner.queue_response(returncode=0, stdout="")  # git config
+        auth_runner.queue_response(returncode=0, stdout="")
         auth_git = ProdGitService(
             auth_runner,
             actor_policy=ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN),
@@ -584,7 +580,6 @@ class GerritApiTest(unittest.TestCase):
 
     def test_upload_cl_fails_fast_on_timeout_without_retrying(self) -> None:
         repo_path = Path("/tmp/repo_测试_🚀_é")
-        # Timed-out result with returncode=0 must raise instead of false green.
         zero_timeout_git = FakeGitService(repo_root=repo_path)
         zero_timeout_git.queue_repo_upload_response(
             returncode=0, timed_out=True, stderr="deadline exceeded"
@@ -593,7 +588,6 @@ class GerritApiTest(unittest.TestCase):
             upload_cl(repo_path, git_service=zero_timeout_git)
         self.assertEqual(len(zero_timeout_git.repo_upload_calls), 1)
 
-        # Timed-out exit with retry hint strings must NOT retry upload.
         retry_hint_git = FakeGitService(repo_root=repo_path)
         retry_hint_git.queue_repo_upload_response(
             returncode=124,
@@ -675,7 +669,6 @@ class GerritApiTest(unittest.TestCase):
         self.assertEqual(sent_headers.get("Accept-Encoding"), "gzip")
         self.assertEqual(sent_headers.get("Connection"), "keep-alive")
 
-        # Second call hits RemoteDisconnected on conn1 and transparently retries once on conn2
         second = client._request_json("/a/changes/43250001")
         self.assertEqual(second, {"ok": True})
         self.assertEqual(mock_https_cls.call_count, 2)

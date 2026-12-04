@@ -75,8 +75,6 @@ class ScanCursor:
     paren_stack: list[bool] = field(default_factory=list)
     scope_stack: list[str] = field(default_factory=list)
     last_paren_ctrl: bool = False
-    # Adjacent Go comments retained solely to detect a `cgo` preamble directly
-    # before `import "C"` (`(start_ln, end_ln, col, raw_lexeme)`).
     pending_go_comments: list[tuple[int, int, int,
                                     str]] = field(default_factory=list)
     consecutive_newlines: int = 0
@@ -97,8 +95,6 @@ class ScanCursor:
                 tok.value in ('"C"', "`C`") and self.tokens and
                 self.tokens[-1].kind == "ident" and
                 self.tokens[-1].value == "import"):
-            # Flush the Go `cgo` preamble directly before `import "C"` as an
-            # opaque preprocessor token so C preamble edits fail closed.
             import_tok = self.tokens.pop()
             for s_ln, e_ln, col, lex in self.pending_go_comments:
                 self.opaque.append(
@@ -226,8 +222,6 @@ def handle_delimiter(cur: ScanCursor) -> tuple[bool, LexicalScanResult | None]:
         if cur.profile.supports_go_asi:
             cur.pending_go_comments.append((start_ln, end_ln, start_col, lex))
             cur.consecutive_newlines = 0
-        # A multi-line block comment ending right before `#` leaves `pos` at
-        # the start of the directive's line for preprocessor dispatch.
         if end_ln > start_ln:
             cur.at_line_start = True
     elif match.action == "opaque":

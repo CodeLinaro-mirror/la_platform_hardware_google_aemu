@@ -213,7 +213,6 @@ class ScanContext:
     ) -> tuple[int, SubstitutionSpan] | None:
         """Dispatches `$((...))`, `$(...)`, `${...}`, and `$var` expansions."""
         length = len(source)
-        # Skip POSIX `\<nl>` line continuations between `$` and `(`, `{`, etc.
         nxt_pos = skip_line_continuations(source,
                                           start + 1,
                                           self.posix,

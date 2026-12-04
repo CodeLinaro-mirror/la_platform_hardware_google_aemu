@@ -272,8 +272,6 @@ def resolve_default_adc_path(
         appdata = (Path(raw_appdata) if raw_appdata else home / "AppData" /
                    "Roaming")
         win_adc = appdata / "gcloud" / "application_default_credentials.json"
-        # Fall back to the POSIX `~/.config/gcloud` path when it is the only
-        # file present (supports Git Bash / MSYS2 gcloud layouts on Windows).
         if path_exists_safe(win_adc) or not path_exists_safe(posix_adc):
             return str(win_adc)
     return str(posix_adc)

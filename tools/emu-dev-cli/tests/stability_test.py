@@ -136,11 +136,9 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
             resolve_stability_scenarios("invalid-scenario")
 
     def test_compute_linear_slope_and_warmup_exclusion(self) -> None:
-        # +10 MiB every 60s -> +10.0 MiB/min
         pts = [(60.0, 1000.0), (120.0, 1010.0), (180.0, 1020.0), (240.0, 1030.0)]
         self.assertAlmostEqual(compute_linear_slope_per_min(pts), 10.0, places=2)
 
-        # Cycle 0 has cold-start jump (800 -> 1200 MiB), then flat 1200 MiB across 5 minutes -> PASS
         samples = [
             CycleHealthSample(cycle_index=0, elapsed_sec=30.0, scenario="dev-loop", rss_mib=800.0, open_handles_or_fds=500, system_server_pid=1111, touch_latency_p95_ms=20.0, idle_cpu_pct=4.0),
             CycleHealthSample(cycle_index=1, elapsed_sec=90.0, scenario="dev-loop", rss_mib=1200.0, open_handles_or_fds=520, system_server_pid=1111, touch_latency_p95_ms=21.0, idle_cpu_pct=5.0),
@@ -153,7 +151,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         self.assertEqual(ev.findings, [])
 
     def test_degraded_leak_and_strict_mode_promotion(self) -> None:
-        # Post-warmup grows +90 MiB over 10 minutes (+9 MiB/min -> DEGRADED) and +80 handles (-> DEGRADED)
         samples = [
             CycleHealthSample(cycle_index=0, elapsed_sec=30.0, scenario="dev-loop", rss_mib=1000.0, open_handles_or_fds=400),
             CycleHealthSample(cycle_index=1, elapsed_sec=60.0, scenario="dev-loop", rss_mib=1100.0, open_handles_or_fds=410),
@@ -169,7 +166,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         self.assertEqual(ev_strict.effective_exit_code, 1)
 
     def test_system_server_restart_vs_snapshot_restore_pid(self) -> None:
-        # Legitimate snapshot restore sets expected_system_server_pid -> PASS
         snap_ok = [
             CycleHealthSample(cycle_index=0, elapsed_sec=30.0, scenario="dev-loop", system_server_pid=1500),
             CycleHealthSample(cycle_index=1, elapsed_sec=90.0, scenario="snapshot-stress", system_server_pid=1420, expected_system_server_pid=1420),
@@ -179,7 +175,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
             StabilityVerdict.PASS.value,
         )
 
-        # Unexplained system_server PID change -> FAIL
         soft_reboot = [
             CycleHealthSample(cycle_index=0, elapsed_sec=30.0, scenario="dev-loop", system_server_pid=1500),
             CycleHealthSample(cycle_index=1, elapsed_sec=90.0, scenario="dev-loop", system_server_pid=2999),
@@ -189,7 +184,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         self.assertEqual(ev_fail.effective_exit_code, 1)
         self.assertEqual(ev_fail.system_server_restarts, 1)
 
-        # Zombie or unreaped system_server (PID becomes None while adb_ok=True) -> FAIL
         zombie_death = [
             CycleHealthSample(cycle_index=0, elapsed_sec=30.0, scenario="dev-loop", system_server_pid=686, adb_ok=True),
             CycleHealthSample(cycle_index=1, elapsed_sec=90.0, scenario="dev-loop", system_server_pid=None, adb_ok=True),
@@ -210,7 +204,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         adb_z = AdbDevice("emulator-5564", process_runner=_ScriptedProcessRunner(_zombie_adb))
         self.assertIsNone(query_system_server_pid(adb_z))
 
-        # Whitespace-only stdout from `ps -o STAT=` must not raise IndexError
         def _ws_stat_adb(cmd: tuple[str, ...]) -> ProcessResult:
             joined = " ".join(cmd)
             if "pidof system_server" in joined:
@@ -237,7 +230,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         self.assertEqual(len(digest), 16)
         self.assertEqual(compute_rgb888_frame_digest(b""), "")
 
-        # 4 consecutive cycles with identical non-empty frame_digest -> FAIL (display_freshness)
         frozen_samples = [
             CycleHealthSample(cycle_index=i, elapsed_sec=float((i + 1) * 30), scenario="ui-control", frame_non_black=True, frame_pixel_std=35.0, frame_digest=digest)
             for i in range(4)
@@ -276,7 +268,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         self.assertEqual(first.system_server_pid, 1777)
         self.assertEqual(len(first.new_anr_entries), 1)
 
-        # Second poll sees identical dropbox output -> 0 new entries
         second = inspect_guest_health(adb, seen)
         self.assertEqual(len(second.new_anr_entries), 0)
         self.assertEqual(len(second.new_tombstone_entries), 0)
@@ -299,7 +290,6 @@ class StabilityCatalogAndHealthTest(unittest.TestCase):
         self.assertIn("%28next%29", link)
         self.assertTrue(link.startswith("[file:///"))
 
-        # Cross-platform POSIX and Windows path URI + OSC 8 formatting
         posix_uri = format_file_uri("/tmp/stability_测试_🚀_é_(1)/host.log")
         self.assertTrue(posix_uri.startswith("file:///tmp/"))
         self.assertIn("%281%29", posix_uri)
@@ -411,7 +401,6 @@ class StabilityForensicsSessionAndScenariosTest(unittest.TestCase):
                 always_bundle_forensics=True,
             )
 
-            # Inject deterministic host health via current process PID
             report = run_stability_session_against_device(
                 serial="emulator-5554",
                 config=cfg,
@@ -443,7 +432,6 @@ class StabilityForensicsSessionAndScenariosTest(unittest.TestCase):
             self.assertEqual(len(loaded), 1)
             self.assertEqual(loaded[0]["label"], "candidate-测试_🚀_é")
 
-            # Verify A/B comparison rendering
             degraded_rep = json.loads(json.dumps(report))
             degraded_rep["label"] = "regressed-build"
             degraded_rep["evaluation"]["verdict"] = StabilityVerdict.DEGRADED.value
@@ -543,8 +531,6 @@ class StabilityForensicsSessionAndScenariosTest(unittest.TestCase):
         self.assertTrue(snap_out.frame_non_black)
         self.assertTrue(ctx.snapshot_created)
 
-        # If a preceding cycle left the guest unhealthy, snapshot-stress skips save to avoid poisoning
-        # the clean baseline snapshot and invalidates PerfProbeSession install state on load.
         adb_calls_before = len(scripted_runner.calls)
         ctx.last_cycle_healthy = False
         probe = PerfProbeSession(
@@ -593,7 +579,6 @@ class StabilityForensicsSessionAndScenariosTest(unittest.TestCase):
             if "--es scenario reset_input" in joined:
                 am_attempts[0] += 1
                 if am_attempts[0] == 1:
-                    # Simulate snapshot load reverting package install
                     return _Completed(
                         0,
                         "Starting: Intent { cmp=com.android.emulator.perfprobe/.PerfProbeActivity }\n"
@@ -614,9 +599,7 @@ class StabilityForensicsSessionAndScenariosTest(unittest.TestCase):
         session._installed = True
         result = session.run_intent_scenario("reset_input", timeout_sec=2.0)
         self.assertEqual(result.get("seq"), 2)
-        # Verify logcat -c was never invoked so forensic logcat history is preserved
         self.assertFalse(any("logcat -c" in " ".join(c) for c in recorded_cmds))
-        # Verify missing Activity class triggered automatic APK reinstall
         self.assertTrue(any("install -r -g" in " ".join(c) for c in recorded_cmds))
 
 

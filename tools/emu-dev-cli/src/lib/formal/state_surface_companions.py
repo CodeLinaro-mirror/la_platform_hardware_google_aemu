@@ -287,7 +287,6 @@ class SnapshotBlobReader:
             res = ((), False, "")
             self._carrier_cache[norm_path] = res
             return res
-        # NUL, >max_bytes, or unclosed `/*` yield None; fail closed.
         line_map = extract_non_comment_lines(text,
                                              norm_path,
                                              max_bytes=self._max_bytes)

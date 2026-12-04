@@ -82,7 +82,6 @@ def _make_upstream_fixture(base: Path) -> tuple[Path, Path]:
     u_root = base / "personal_pstack"
     g3_up = base / "google3" / "third_party" / "cursor_plugins" / "pstack"
     _write(g3_up / "LICENSE", "MIT License\nCopyright 2026\n")
-    # 1. Verbatim keep skill (no path/link/mdc rewrites; scripts/ excluded).
     _write(
         g3_up / "skills" / "keep-clean" / "SKILL.md",
         "---\nname: keep-clean\ndescription: Clean MIT skill\n---\n\n# Clean\n",
@@ -95,7 +94,6 @@ def _make_upstream_fixture(base: Path) -> tuple[Path, Path]:
         g3_up / "skills" / "keep-extra" / "SKILL.md",
         "---\nname: keep-extra\ndescription: Extra MIT skill\n---\n\n# Extra\n",
     )
-    # 2. Path-adapted keep skill (.mdc + sibling link + dropped link + tsv).
     _write(
         g3_up / "skills" / "keep-path" / "SKILL.md",
         "---\nname: keep-path\ndescription: Path adapted skill\n---\n\n"
@@ -106,8 +104,6 @@ def _make_upstream_fixture(base: Path) -> tuple[Path, Path]:
         g3_up / "skills" / "keep-path" / "template.tsv",
         "col1\tcol2\r\na\tb\r\n",
     )
-    # 3. Adapted skill (`why`) with upstream SKILL.md, kept ref, overridden ref,
-    #    and skipped references/sources/ file.
     _write(
         g3_up / "skills" / "why" / "SKILL.md",
         "---\nname: why\ndescription: Upstream why skill\n---\n\nUpstream.\n",
@@ -133,13 +129,11 @@ def _make_upstream_fixture(base: Path) -> tuple[Path, Path]:
         "and [clean](google3/third_party/cursor_plugins/pstack/skills/keep-clean/SKILL.md)\n"
         "and [rt](../runtime.md).\n",
     )
-    # 4. Local first-party shared skill (`state_scan`).
     _write(
         u_root / "skills" / "state_scan" / "SKILL.md",
         "---\nname: state-scan\ndescription: Local state scan\n"
         "disable-model-invocation: true\n---\n\n# State Scan\n",
     )
-    # 5. Principle skill with cross-principle link and skill link to unwrap.
     _write(
         g3_up / "skills" / "principle-one" / "SKILL.md",
         "---\nname: principle-one\ndescription: Principle 1\n---\n\n"
@@ -150,7 +144,6 @@ def _make_upstream_fixture(base: Path) -> tuple[Path, Path]:
         g3_up / "skills" / "principle-two" / "SKILL.md",
         "---\nname: principle-two\ndescription: Principle 2\n---\n\nBody.\n",
     )
-    # 6. Runtime and agents.
     _write(
         u_root / "runtime.md",
         "# Runtime\n"
@@ -218,8 +211,6 @@ class PureHelpersAndTransformTest(unittest.TestCase):
             "No plugin directory found at /p",
         )
 
-        # Startup isolation: executing src/__main__.py startup imports must not
-        # preload install.pstack_bundle_sync or install.pstack_bundle_hygiene.
         script = textwrap.dedent(f"""\
             import json, sys
             sys.path.insert(0, {str(REPO_ROOT / 'src')!r})
@@ -317,12 +308,10 @@ class PureHelpersAndTransformTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            # Plain checkout-like plugin dir passes.
             plain = _make_plugin_root(base)
             self.assertFalse(pbs.is_installed_release_copy(plain))
             self.assertEqual(pbs.resolve_checkout_plugin_root(plain), plain)
 
-            # Release layout with lib/__main__.py is refused.
             rel_plugin = base / "rel" / "lib" / "harness" / "plugin"
             rel_plugin.mkdir(parents=True)
             _write(base / "rel" / "lib" / "__main__.py", "# main\n")
@@ -330,12 +319,10 @@ class PureHelpersAndTransformTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pbs.resolve_checkout_plugin_root(rel_plugin)
 
-            # lib/harness/plugin WITHOUT release markers is NOT a release copy.
             non_rel = base / "other" / "lib" / "harness" / "plugin"
             non_rel.mkdir(parents=True)
             self.assertFalse(pbs.is_installed_release_copy(non_rel))
 
-            # Stamped plugin.json with `+bundle.` is refused as installed copy.
             stamped = base / "installed"
             _write(
                 stamped / "plugin.json",
@@ -348,7 +335,6 @@ class PureHelpersAndTransformTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pbs.resolve_checkout_plugin_root(stamped)
 
-            # Default resolution when __file__ sits inside `lib/` refuses.
             fake_lib_file = base / "rel" / "lib" / "install" / "pstack_bundle_hygiene.py"
             with patch.object(pbh, "__file__", str(fake_lib_file)):
                 with self.assertRaises(ValueError):
@@ -400,7 +386,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             p_root = _make_plugin_root(base)
             u_root, g3_up = _make_upstream_fixture(base)
 
-            # Seed an existing native skill declared in first_party manifest.
             _write(
                 p_root / "skills" / "aemu_native" / "SKILL.md",
                 "---\nname: aemu-native\ndescription: Native\n"
@@ -417,17 +402,14 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 }) + "\n",
             )
 
-            # Sync 1: generates full vendored bundle and passes check cleanly.
             res1 = pbs.sync_pstack_bundle(p_root, u_root)
             self.assertEqual(res1["skills_count"], 5)
             self.assertEqual(res1["principles_count"], 2)
             self.assertEqual(res1["retired_skill_dirs"], [])
             chk1 = pbs.check_pstack_bundle(p_root)
             self.assertTrue(chk1["ok"], msg=str(chk1["findings"]))
-            # Native skill preserved untouched.
             self.assertTrue(
                 (p_root / "skills" / "aemu_native" / "SKILL.md").is_file())
-            # Provenance distinguishes upstream_verbatim vs upstream_path_adapted.
             up_doc = json.loads(
                 (p_root /
                  UPSTREAM_MANIFEST_RELPATH).read_text(encoding="utf-8"))
@@ -439,18 +421,15 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             self.assertEqual(modes["keep_path"], "upstream_path_adapted")
             self.assertEqual(modes["why"], "aemu_adapted")
 
-            # Idempotent double sync produces byte-identical snapshot.
             snap1 = snapshot_tree(p_root)
             res2 = pbs.sync_pstack_bundle(p_root, u_root)
             self.assertEqual(res2, res1)
             self.assertEqual(diff_snapshots(snap1, snapshot_tree(p_root)), [])
 
-            # CRLF line-ending invariance: rewriting a file with CRLF still passes.
             kp = p_root / "skills" / "keep_path" / "template.tsv"
             kp.write_bytes(kp.read_bytes().replace(b"\n", b"\r\n"))
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Drop `keep-path` upstream -> appended to retired_skill_dirs.
             cls_p = u_root / "classification.json"
             cls_doc = json.loads(cls_p.read_text(encoding="utf-8"))
             cls_doc["categories"]["keep"] = ["keep-clean", "keep-extra"]
@@ -460,7 +439,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             self.assertFalse((p_root / "skills" / "keep_path").exists())
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Subsequent sync drops `keep-extra` -> earlier `keep_path` preserved!
             cls_doc["categories"]["keep"] = ["keep-clean"]
             _write(cls_p, json.dumps(cls_doc) + "\n")
             res_r2 = pbs.sync_pstack_bundle(p_root, u_root)
@@ -468,7 +446,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                              ["keep_extra", "keep_path"])
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Explicit re-add of `keep-path` removes ONLY `keep_path` from retired.
             cls_doc["categories"]["keep"] = ["keep-clean", "keep-path"]
             _write(cls_p, json.dumps(cls_doc) + "\n")
             res_r3 = pbs.sync_pstack_bundle(p_root, u_root)
@@ -477,7 +454,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 (p_root / "skills" / "keep_path" / "SKILL.md").is_file())
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Verify g3_up unused var warning avoided by checking scripts skip.
             self.assertTrue((g3_up / "skills" / "keep-clean" / "scripts" /
                              "log.sh").is_file())
 
@@ -495,24 +471,20 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 self.assertEqual(diff_snapshots(before, snapshot_tree(p_root)),
                                  [])
 
-            # 1. Release copy refusal.
             rel_p = base / "rel" / "lib" / "harness" / "plugin"
             rel_p.mkdir(parents=True)
             _write(base / "rel" / "lib" / "__main__.py", "")
             with self.assertRaises(ValueError):
                 pbs.sync_pstack_bundle(rel_p, u_root)
 
-            # 2. Missing plugin.json.
             no_pj = base / "no_pj"
             no_pj.mkdir()
             with self.assertRaises(ValueError):
                 pbs.sync_pstack_bundle(no_pj, u_root)
 
-            # 3. Missing upstream root & aliased upstream root.
             _assert_rejected(p_root, base / "nonexistent")
             _assert_rejected(p_root, p_root)
 
-            # 4. Broken classification.json (missing, bad JSON, malformed keys).
             bad_u = base / "bad_u"
             bad_u.mkdir()
             _assert_rejected(p_root, bad_u)
@@ -538,13 +510,11 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             )
             _assert_rejected(p_root, bad_u)
 
-            # 5. Non-MIT LICENSE.
             orig_lic = (g3_up / "LICENSE").read_text(encoding="utf-8")
             _write(g3_up / "LICENSE", "Proprietary\n")
             _assert_rejected(p_root, u_root)
             _write(g3_up / "LICENSE", orig_lic)
 
-            # 6. Invalid / duplicate skill dir name.
             cls_p = u_root / "classification.json"
             orig_cls = cls_p.read_text(encoding="utf-8")
             cls_bad = json.loads(orig_cls)
@@ -553,7 +523,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             _assert_rejected(p_root, u_root)
             _write(cls_p, orig_cls)
 
-            # 7. Disallowed extension (.py), Bazel file, non-portable dir.
             bad_py = g3_up / "skills" / "keep-clean" / "evil.py"
             _write(bad_py, "print(1)\n")
             _assert_rejected(p_root, u_root)
@@ -564,35 +533,30 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             _assert_rejected(p_root, u_root)
             bad_dir.rmdir()
 
-            # 8. Symlink inside source tree & symlinked directory root.
             if can_create_symlinks():
                 sym_f = g3_up / "skills" / "keep-clean" / "sym.md"
                 os.symlink(g3_up / "LICENSE", sym_f)
                 _assert_rejected(p_root, u_root)
                 sym_f.unlink()
 
-            # 9. Missing skill directory (`_read_tree` on missing path).
             cls_miss = json.loads(orig_cls)
             cls_miss["categories"]["keep"].append("no-such-skill")
             _write(cls_p, json.dumps(cls_miss))
             _assert_rejected(p_root, u_root)
             _write(cls_p, orig_cls)
 
-            # 10. Principle missing SKILL.md.
             p2 = g3_up / "skills" / "principle-two" / "SKILL.md"
             p2_txt = p2.read_text(encoding="utf-8")
             p2.unlink()
             _assert_rejected(p_root, u_root)
             _write(p2, p2_txt)
 
-            # 11. Missing required runtime.md.
             rt_p = u_root / "runtime.md"
             rt_txt = rt_p.read_text(encoding="utf-8")
             rt_p.unlink()
             _assert_rejected(p_root, u_root)
             _write(rt_p, rt_txt)
 
-            # 12. Missing SKILL.md inside keep skill, and invalid frontmatter.
             kc = g3_up / "skills" / "keep-clean" / "SKILL.md"
             kc_txt = kc.read_text(encoding="utf-8")
             kc.unlink()
@@ -604,7 +568,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
     def test_check_pstack_bundle_catches_all_hygiene_violations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            # Release copy & missing root raise ValueError.
             rel_p = base / "rel" / "lib" / "harness" / "plugin"
             rel_p.mkdir(parents=True)
             _write(base / "rel" / "lib" / "__main__.py", "")
@@ -613,23 +576,18 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pbs.check_pstack_bundle(base / "does_not_exist")
 
-            # Sync a clean baseline bundle and exercise every violation branch.
             p_root = _make_plugin_root(base)
             u_root, _ = _make_upstream_fixture(base)
             pbs.sync_pstack_bundle(p_root, u_root)
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Non-UTF-8 binary file outside managed dirs (assets/img.png) +
-            # __pycache__ ignored cleanly.
             (p_root / "assets" / "img.png").write_bytes(b"\x89PNG\r\n\x1a\xff")
             _write(p_root / "__pycache__" / "x.pyc", "ignored")
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Mutate a clone for structural + content violations.
             bad = base / "bad_bundle"
             import shutil
             shutil.copytree(p_root, bad)
-            # Bad plugin.json keys.
             _write(
                 bad / "plugin.json",
                 json.dumps({
@@ -638,9 +596,7 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                     "icon": "i"
                 }),
             )
-            # Non-MIT LICENSE.
             _write(bad / "third_party" / "pstack" / "LICENSE", "Apache\n")
-            # Symlink + non-portable dir + depot token + banned codename.
             if can_create_symlinks():
                 os.symlink(bad / "README.md", bad / "sym_link.md")
             (bad / "bad dir").mkdir()
@@ -657,14 +613,11 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             )
             _write(bad / "agents" / "bad-fm.md", "---\n: [bad\n---\nbody\n")
             _write(bad / "skills" / "stray.md", "stray\n")
-            # Modified vendored file -> SHA-256 mismatch.
             _write(
                 bad / "skills" / "keep_clean" / "SKILL.md",
                 "---\nname: keep-clean\ndescription: <bad>\n"
                 "disable-model-invocation: false\n---\n",
             )
-            # Retired dir present on disk + invalid provenance + bad bundle_sha
-            # + overlapping file + missing files map + missing SKILL.md.
             (bad / "skills" / "old_ret").mkdir()
             up_p = bad / UPSTREAM_MANIFEST_RELPATH
             up_d = json.loads(up_p.read_text(encoding="utf-8"))
@@ -709,7 +662,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                               joined,
                               msg=f"Missing {needle!r} in:\n{joined}")
 
-            # Validate duplicate skill name & tier limit directly.
             seen: set[str] = {"dup"}
             dup_errs = pbh.validate_skill_md(
                 "skills/dup/SKILL.md",
@@ -727,7 +679,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                     "skills/x/SKILL.md", "no fm", "x", "x", "aemu_adapted",
                     set())))
 
-            # Missing manifests + invalid plugin.json branch.
             empty = base / "empty"
             empty.mkdir()
             rep_e = pbs.check_pstack_bundle(empty)
@@ -747,7 +698,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
         with self.assertRaises(CommandValidationError):
             cmd.validate(argparse.Namespace(sync=False, check=False), ctx)
 
-        # Render_output=True on success path.
         buf = io.StringIO()
         with patch("sys.stdout", buf):
             res = run_harness_pstack_bundle(
@@ -763,7 +713,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
         self.assertTrue(json.loads(buf.getvalue())["ok"])
 
     def test_exhaustive_edge_branches_for_hygiene_and_sync(self) -> None:
-        # 1. derive_skill_tier, parse_frontmatter, validate_skill_md edges.
         self.assertIsNone(
             pbs.derive_skill_tier("agents/a/SKILL.md", "aemu_adapted"))
         self.assertIsNone(
@@ -792,7 +741,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 pbh.validate_skill_md("skills/a_b/SKILL.md", fm_txt, "a_b", exp,
                                       "aemu_adapted", set()))
 
-        # 2. transform_skill_tree default skill_dir_map=None & link edges.
         tx = pbs.transform_skill_tree(
             {
                 "README.md":
@@ -809,7 +757,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                       tx["skills/other/ref.md"])
         self.assertEqual(tx["skills/other/SKILL.md"], "")
 
-        # 3. Release copy, plugin.json variants, symlinks, and sync edges.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             not_harness = base / "a" / "b" / "not_harness" / "plugin"
@@ -820,7 +767,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             u_root, g3_up = _make_upstream_fixture(base)
             pbs.sync_pstack_bundle(p_root, u_root)
 
-            # Symlinked plugin_root and symlinked entries in check_pstack_bundle.
             if can_create_symlinks():
                 sym_root = base / "sym_plugin"
                 os.symlink(p_root, sym_root)
@@ -831,8 +777,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pbs.sync_pstack_bundle(p_root, sym_u)
 
-            # plugin.json missing logo, then with keywords, plus missing fp manifest
-            # and broken non-escaping link and non-dict files map.
             alt = base / "alt_plugin"
             import shutil
             shutil.copytree(p_root, alt)
@@ -874,8 +818,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
             self.assertIn("Broken or escaping link", joined)
             self.assertIn("Missing files map", joined)
 
-            # Sync rejections: missing LICENSE, symlink LICENSE, symlink runtime,
-            # symlink skill dir, duplicate snake dir, symlink inside dest skills/.
             lic_p = g3_up / "LICENSE"
             lic_txt = lic_p.read_text(encoding="utf-8")
             lic_p.unlink()
@@ -908,7 +850,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 sym_sk_dir.unlink()
                 _write(sym_sk_dir / "SKILL.md", extra_txt)
 
-            # Duplicate bundled snake dir across categories.
             cls_p = u_root / "classification.json"
             orig_cls = cls_p.read_text(encoding="utf-8")
             dup_cls = json.loads(orig_cls)
@@ -918,7 +859,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 pbs.sync_pstack_bundle(p_root, u_root)
             _write(cls_p, orig_cls)
 
-            # Symlink inside destination skills/ (pointing to a dir) is skipped.
             if can_create_symlinks():
                 sym_target_dir = base / "ext_dir"
                 sym_target_dir.mkdir()
@@ -928,7 +868,6 @@ class SyncAndCheckLifecycleTest(unittest.TestCase):
                 self.assertTrue(sym_dest.is_symlink())
                 sym_dest.unlink()
 
-                # Symlinked upstream google3_path directory is refused.
                 bad_g3_u = base / "bad_g3_sym_u"
                 bad_g3_u.mkdir()
                 os.symlink(g3_up, bad_g3_u / "linked_up")
@@ -978,13 +917,10 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                                  [])
                 _write(cls_p, orig)
 
-            # Unsafe google3_path values (absolute, traversal, backslash, empty).
             for bad_g3 in ("", "/etc", "../escape", "a/./b", "a/../b", "a\\b"):
                 _reject(lambda d, g=bad_g3: d["upstream"].update(
                     {"google3_path": g}))
-            # Non-mapping upstream/categories.
             _reject(lambda d: d.update({"categories": []}))
-            # Non-list/dict containers and invalid keys across buckets.
             _reject(lambda d: d["categories"].update({"keep": "bad"}))
             _reject(lambda d: d["categories"].update({"keep": ["../escape"]}))
             _reject(lambda d: d["categories"].update(
@@ -1007,7 +943,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                 {"principle": ["principle-one", "principle-one"]}))
             _reject(lambda d: d["categories"].update({"drop": ["../bad"]}))
 
-            # up_dir aliasing p_root (nesting plugin inside g3_up).
             nested_p = g3_up / "nested_plugin"
             _write(
                 nested_p / "plugin.json",
@@ -1020,7 +955,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pbs.sync_pstack_bundle(nested_p, u_root)
 
-            # Symlinked up_dir/skills and u_root/agents rejected.
             if can_create_symlinks():
                 import shutil
                 ag_dir = u_root / "agents"
@@ -1049,7 +983,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             pbs.sync_pstack_bundle(p_root, u_root)
             before = snapshot_tree(p_root)
 
-            # Symlinked plugin root, third_party, skills, agents, leaf rejected.
             if can_create_symlinks():
                 sym_root = base / "sym_p"
                 os.symlink(p_root, sym_root)
@@ -1066,7 +999,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                 ag.unlink()
                 shutil.move(str(ag_bak), str(ag))
 
-                # Symlink leaf agent rejected before disk mutation.
                 pro = p_root / "agents" / "aemu-pstack-pro.md"
                 pro_bytes = pro.read_bytes()
                 pro.unlink()
@@ -1076,7 +1008,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                 pro.unlink()
                 pro.write_bytes(pro_bytes)
 
-            # Non-dir file at intermediate directory path is rejected.
             bad_parent = p_root / "skills" / "keep_clean" / "refs_file"
             bad_parent.write_text("file not dir", encoding="utf-8")
             with self.assertRaises(ValueError):
@@ -1084,12 +1015,9 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                     p_root, {"skills/keep_clean/refs_file/child.md": b"x"})
             bad_parent.unlink()
 
-            # Check staged-path validator directly rejects traversal.
             with self.assertRaises(ValueError):
                 pbs._check_dest_tree_safe(p_root, {"../escape": b"x"})  # pylint: disable=protected-access
 
-            # One-shot OSError mid-swap on modified upstream proves rollback
-            # genuinely restores the OLD content (not the modified new content).
             g3_kc = (base / "google3" / "third_party" / "cursor_plugins" /
                      "pstack" / "skills" / "keep-clean" / "SKILL.md")
             orig_kc = g3_kc.read_text(encoding="utf-8")
@@ -1115,7 +1043,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             )
             _write(g3_kc, orig_kc)
 
-            # Fresh-destination rollback unlinks newly created leaves (`bak_f is None`).
             fresh_p = _make_plugin_root(base / "fresh_rb")
             fired_fresh = [False]
 
@@ -1139,7 +1066,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             base = Path(tmp)
             p_root = _make_plugin_root(base)
             u_root, _ = _make_upstream_fixture(base)
-            # Seed native skill + initial bundle with retired dir.
             _write(
                 p_root / "skills" / "my_native" / "SKILL.md",
                 "---\nname: my-native\ndescription: Native\n"
@@ -1157,7 +1083,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             )
             pbs.sync_pstack_bundle(p_root, u_root)
 
-            # Corrupt UPSTREAM.json -> sync must fail closed without touching disk.
             up_p = p_root / UPSTREAM_MANIFEST_RELPATH
             up_p.write_text("{not valid json", encoding="utf-8")
             corrupt_snap = snapshot_tree(p_root)
@@ -1178,7 +1103,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             u_root, _ = _make_upstream_fixture(base)
             pbs.sync_pstack_bundle(p_root, u_root)
 
-            # 1. Non-UTF-8 LICENSE + non-UTF-8 SKILL.md + scalar/non-list tools.
             (p_root / "third_party" / "pstack" /
              "LICENSE").write_bytes(b"\xff\xfe\x00")
             (p_root / "skills" / "keep_clean" /
@@ -1195,8 +1119,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                 p_root / "agents" / "bad-elem.md",
                 "---\nname: e\ntools: [read_file, 42]\n---\nBody\n",
             )
-            # 2. Bad schema_version (bool True!), duplicate intra-manifest key,
-            #    cross-manifest ownership violation, & /etc/passwd traversal key.
             outside_secret = base / "outside_secret.txt"
             _write(outside_secret, "SECRET")
             up_p = p_root / UPSTREAM_MANIFEST_RELPATH
@@ -1237,7 +1159,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                               joined,
                               msg=f"Missing {needle!r} in:\n{joined}")
 
-            # Malformed JSON / non-object manifest / non-dict files / non-list skills.
             up_p.write_text(
                 json.dumps({
                     "schema_version": 1,
@@ -1264,7 +1185,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             p_root = _make_plugin_root(base)
             u_root, g3_up = _make_upstream_fixture(base)
 
-            # Binary .png containing CRLF-like raw bytes (`\r\n`) + uppercase .MD.
             png_bytes = b"\x89PNG\r\n\x1a\n\x00\xff\r\nDATA"
             (g3_up / "skills" / "keep-extra" /
              "diagram.png").write_bytes(png_bytes)
@@ -1284,7 +1204,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             chk = pbs.check_pstack_bundle(p_root)
             self.assertTrue(chk["ok"], msg=str(chk["findings"]))
 
-            # Cross-manifest move: move `keep-extra` from upstream `keep` to `local`.
             _write(
                 u_root / "skills" / "keep_extra" / "SKILL.md",
                 "---\nname: keep-extra\ndescription: Moved local\n"
@@ -1303,7 +1222,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             chk_mv = pbs.check_pstack_bundle(p_root)
             self.assertTrue(chk_mv["ok"], msg=str(chk_mv["findings"]))
 
-            # Agent dual-root deduplication & vendored wording in real plugin.
             real_pro = (REAL_PLUGIN_DIR / "agents" /
                         "aemu-pstack-pro.md").read_text(encoding="utf-8")
             self.assertNotIn("personal `pstack` Jetski plugin", real_pro)
@@ -1349,7 +1267,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             p_root = _make_plugin_root(base)
             u_root, g3_up = _make_upstream_fixture(base)
 
-            # 1. Word-bounded MIT LICENSE rejects LIMITED/LIMITATION disclaimers.
             orig_lic = (g3_up / "LICENSE").read_bytes()
             bsd_text = "BSD License\nINCLUDING, BUT NOT LIMITED TO...\n"
             _write(g3_up / "LICENSE", bsd_text)
@@ -1360,7 +1277,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             pbs.sync_pstack_bundle(p_root, u_root)
             self.assertTrue(pbs.check_pstack_bundle(p_root)["ok"])
 
-            # Check also rejects "LIMITED" inside LICENSE.
             lic_dst = p_root / "third_party" / "pstack" / "LICENSE"
             saved_lic = lic_dst.read_bytes()
             lic_dst.write_text(bsd_text, encoding="utf-8")
@@ -1370,7 +1286,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                           chk_lic["findings"])
             lic_dst.write_bytes(saved_lic)
 
-            # 2. Tier-limit message includes both actual count and limit.
             errs = pbh.validate_skill_md(
                 "skills/poteto_mode/SKILL.md",
                 "---\nname: poteto-mode\ndescription: x\n"
@@ -1385,7 +1300,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                 msg=str(errs),
             )
 
-            # 3. Non-UTF-8 file under declarative dir fails check (no silent skip).
             bad_rule = p_root / "rules" / "bad_bytes.md"
             bad_rule.parent.mkdir(parents=True, exist_ok=True)
             bad_rule.write_bytes(b"\xff\xfeinvalid")
@@ -1396,7 +1310,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                     for f in chk_bad["findings"]),
                 msg=str(chk_bad["findings"]),
             )
-            # 4. Non-JSON CLI summary surfaces finding text + next-step hint.
             cli_out = run_harness_pstack_bundle(
                 argparse.Namespace(
                     sync=False,
@@ -1413,7 +1326,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             self.assertIn("--json", cli_out["summary"])
             bad_rule.unlink()
 
-            # 5. Non-UTF-8 upstream file raises ValueError naming relative path.
             bad_src = g3_up / "skills" / "keep-clean" / "broken.md"
             bad_src.write_bytes(b"\xff\xfe")
             with self.assertRaisesRegex(
@@ -1421,7 +1333,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                 pbs.sync_pstack_bundle(p_root, u_root)
             bad_src.unlink()
 
-            # 6. Untracked local skills/<dir> refused before staging/mutation.
             untracked = p_root / "skills" / "my_untracked_skill"
             _write(untracked / "SKILL.md", "keep me safe\n")
             with self.assertRaisesRegex(
@@ -1431,7 +1342,6 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             import shutil
             shutil.rmtree(untracked)
 
-            # 7. KeyboardInterrupt (BaseException) mid-swap triggers rollback.
             snap_before = snapshot_tree(p_root)
             real_replace = os.replace
             calls = {"n": 0}
@@ -1448,14 +1358,12 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
             self.assertEqual(diff_snapshots(snap_before, snapshot_tree(p_root)),
                              [])
 
-            # 8. OSError restoring one item does not abort restoring others.
             rb_calls = {"n": 0, "fail_once": True}
 
             def _partial_rollback_replace(src: object, dst: object) -> None:
                 rb_calls["n"] += 1
                 if rb_calls["n"] == 4:
                     raise KeyboardInterrupt("boom")
-                # Fail first rollback restore (non-fatal OSError); others run.
                 if rb_calls["n"] == 5 and rb_calls["fail_once"]:
                     rb_calls["fail_once"] = False
                     raise OSError("restore blocked on one dir")
@@ -1466,10 +1374,8 @@ class ReviewSafetyHardeningTest(unittest.TestCase):
                               side_effect=_partial_rollback_replace):
                 with self.assertRaises(KeyboardInterrupt):
                     pbs.sync_pstack_bundle(p_root, u_root)
-            # Earlier-swapped `third_party/pstack` was still restored!
             self.assertTrue(
                 (p_root / "third_party" / "pstack" / "LICENSE").is_file())
-            # Clean up any preserved sync backup dir in `p_root.parent`.
             for leftover in p_root.parent.glob(f".{p_root.name}_sync_*"):
                 shutil.rmtree(leftover, ignore_errors=True)
 

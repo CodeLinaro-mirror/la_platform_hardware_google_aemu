@@ -31,38 +31,26 @@ from core.shell_lexer import CMD_PREFIX_KEYWORDS, ShellToken
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Bound chained wrapper unwrapping (`env env env ...`) so inputs stay O(N).
 MAX_WRAPPER_CHAIN_STEPS: Final[int] = 64
 
-# Lowercase unquoted POSIX/Bash prefix keywords (case-sensitive per POSIX).
 PREFIX_KEYWORD_NAMES: Final[frozenset[str]] = CMD_PREFIX_KEYWORDS
 
-# Regex matching Windows `py.exe` launcher version flags (`-3`, `-3.11`).
 PY_VERSION_FLAG_RE: Final[re.Pattern[str]] = re.compile(
     r"\A-[23](?:\.\d+)?(?:-(?:32|64|arm64))?\Z")
 
-# Matches `py*`/`pyw*` (`py`, `pyw`, `py3.11`), `pypy*`/`pypyw*`, and
-# `python*`/`pythonw*` (including Windows GUI-subsystem launchers, free-threaded
-# `t`, debug `d`/`-dbg`, and combinations such as `python3.13t-dbg` /
-# `pythonw3.13t` / `pypyw3-dbg`, case-insensitive). Avoids matching
-# non-interpreters such as `pytest`, `pylint`, `pyright`, or `pydoc`.
 PYTHON_BIN_RE: Final[re.Pattern[str]] = re.compile(
     r"\A(?:pyw?(?:\d+(?:\.\d+)*)?|pypyw?(?:\d+(?:\.\d+)*)?t?(?:d|-dbg)?|"
     r"pythonw?(?:\d+(?:\.\d+)*)?t?(?:d|-dbg)?)\Z",
     re.IGNORECASE,
 )
 
-# Legacy POSIX `nice -<int>` adjustment flag (e.g. `nice -10 cmd`).
 NEGATIVE_INT_FLAG_RE: Final[re.Pattern[str]] = re.compile(r"\A-[0-9]+\Z")
 
-# Non-negative decimal integer operand (e.g. optional `chrt -o <prio>`).
 DECIMAL_INT_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")
 
-# Valid POSIX shell environment variable name (strictly ASCII per IEEE 1003.1).
 ENV_VAR_NAME_RE: Final[re.Pattern[str]] = re.compile(
     r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
-# Windows drive-letter or UNC root prefix (`C:\...` or `\\server\...`).
 WIN_PATH_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
     r"\A(?:[A-Za-z]:\\|\\\\)")
 

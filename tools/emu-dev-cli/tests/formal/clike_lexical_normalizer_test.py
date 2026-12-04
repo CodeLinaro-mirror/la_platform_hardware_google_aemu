@@ -147,7 +147,6 @@ class CLikeLexicalProfilesAndTypesTest(unittest.TestCase):
                 line_count=0,
                 error="bad",  # type: ignore[arg-type]
             )
-        # Inner line-span pairs must be deep-frozen against caller mutation.
         raw_span = [1, 2]
         ex = cie.ImportExtractionResult(
             (),
@@ -166,7 +165,6 @@ class CLikeLexicalProfilesAndTypesTest(unittest.TestCase):
         )
         in_span.append(88)
         self.assertEqual(out.pre_import_spans, ((2, 3),))
-        # Toggling `emits_opaque_token` on a DelimiterSpec controls emission.
         non_opaque_raw = clt.LanguageLexicalProfile(
             name="custom",
             extensions=frozenset({".z"}),
@@ -181,7 +179,6 @@ class CLikeLexicalProfilesAndTypesTest(unittest.TestCase):
         scan_plain = cls.scan_clike_tokens("x = `hi`\n", non_opaque_raw)
         self.assertEqual(scan_plain.opaque_tokens, ())
         self.assertEqual(scan_plain.tokens[-1].kind, "raw_string")
-        # Opaque token carries real 1-based column offset (`col == 12`).
         scan_cpp = cls.scan_clike_tokens('  auto s = R"(x)";\n',
                                          clp.CPP_PROFILE)
         self.assertEqual(scan_cpp.opaque_tokens[0].col, 12)
@@ -256,13 +253,10 @@ class CLikeCppAndCTest(unittest.TestCase):
         self.assertTrue(res.fast_skip_allowed, res.fallback_record)
         self.assertGreater(int(res.diagnostics["opaque_pre_count"]), 5)
         self.assertGreater(len(res.aligned_token_line_pairs), 10)
-        # C file with .c profile and bare `.5` float + line comment.
         self.assertTrue(
             self.norm.compare_blobs("float x = .5f;\n",
                                     "float x = .5f; // c\n",
                                     rel_path="a.c").fast_skip_allowed)
-        # Valid preprocessor directives with comments, quotes, digit separators,
-        # and multi-line `/* */` continue cleanly; unclosed quote fails closed.
         macro_src = ('#define S "a\\"b"\n'
                      '#define M /* c */ 1 // tail\\\n  cont\n'
                      "#define DIG 1'000 /* multi\n*/\n"
@@ -295,7 +289,6 @@ class CLikeCppAndCTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING,
         )
-        # Valid `int */*unused*/` does not trip false-positive stray `*/`.
         self.assertTrue(
             self.norm.compare_blobs(
                 "void f(int */*unused*/);\nint *// ptr\nx;\n",
@@ -304,7 +297,6 @@ class CLikeCppAndCTest(unittest.TestCase):
             ).fast_skip_allowed)
 
     def test_cpp_adversarial_mutations_and_unclosed_literals(self) -> None:
-        # `#include` swap fails with PREPROCESSOR_OR_INCLUDE_DELTA.
         r = self.norm.compare_blobs(
             '#include "a.h"\n#include "b.h"\n',
             '#include "b.h"\n#include "a.h"\n',
@@ -314,7 +306,6 @@ class CLikeCppAndCTest(unittest.TestCase):
             r.fallback_reason,
             NormalizationFallbackReason.PREPROCESSOR_OR_INCLUDE_DELTA,
         )
-        # `#define` change fails with PREPROCESSOR_OR_INCLUDE_DELTA.
         r = self.norm.compare_blobs("#define A 1\n",
                                     "#define A 2\n",
                                     rel_path="x.hpp")
@@ -322,7 +313,6 @@ class CLikeCppAndCTest(unittest.TestCase):
             r.fallback_reason,
             NormalizationFallbackReason.PREPROCESSOR_OR_INCLUDE_DELTA,
         )
-        # Raw string mutation fails with OPAQUE_CONSTRUCT_DELTA.
         r = self.norm.compare_blobs(
             'auto s = R"d(abc)d";\n',
             'auto s = R"d(abd)d";\n',
@@ -332,7 +322,6 @@ class CLikeCppAndCTest(unittest.TestCase):
             r.fallback_reason,
             NormalizationFallbackReason.OPAQUE_CONSTRUCT_DELTA,
         )
-        # Numeric separator mutation detected.
         r = self.norm.compare_blobs("int x = 1'000;\n",
                                     "int x = 1'001;\n",
                                     rel_path="x.cpp")
@@ -340,7 +329,6 @@ class CLikeCppAndCTest(unittest.TestCase):
             r.fallback_reason,
             NormalizationFallbackReason.TOKEN_SEQUENCE_CHANGED,
         )
-        # Malformed/unclosed C++ raw strings and delimiters.
         for bad in (
                 'auto s = R"d(unclosed;\n',
                 'auto s = R"bad space(x)bad space";\n',
@@ -359,7 +347,6 @@ class CLikeCppAndCTest(unittest.TestCase):
                 NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING,
                 bad,
             )
-        # Unclosed block comment inside `#define` and stray `*/`.
         r_mac = self.norm.compare_blobs("#define X /* oops\n",
                                         "int x = 1;\n",
                                         rel_path="a.cpp")
@@ -372,13 +359,11 @@ class CLikeCppAndCTest(unittest.TestCase):
             r_stray.fallback_reason,
             NormalizationFallbackReason.NESTING_VIOLATION,
         )
-        # Trailing unclosed comment on post_text.
         r_uc = self.norm.compare_blobs("int x = 1;\n",
                                        "int x = 1; /* oops",
                                        rel_path="a.cpp")
         self.assertEqual(r_uc.fallback_reason,
                          NormalizationFallbackReason.UNCLOSED_COMMENT)
-        # Line continuation inside C++ preprocessor quoted string `\` + EOF.
         r_p = self.norm.compare_blobs(
             '#define S "a\\\nb"\nint x = 1;\n',
             '#define S "a\\\nb"\nint x = 1;\n',
@@ -431,14 +416,12 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
         assert res.import_delta_summary is not None
         self.assertIn("com.c", res.import_delta_summary.removed_modules)
 
-        # Member access `.import` must NOT be confused with `import` decl.
         self.assertTrue(
             self.norm.compare_blobs(
                 "val k = obj.import\n",
                 "val k = obj.import // ok\n",
                 rel_path="A.kt",
             ).fast_skip_allowed)
-        # Unclosed nested comment and unclosed raw string and backtick ident.
         self.assertEqual(
             self.norm.compare_blobs("/* outer /* inner */",
                                     "val x = 1\n",
@@ -457,7 +440,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
                                     rel_path="A.kt").fallback_reason,
             NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING,
         )
-        # Signed newline ASI (`val x = a\n- b` != `val x = a - b`) including `()`.
         self.assertEqual(
             self.norm.compare_blobs("val x = a - b\n",
                                     "val x = a\n- b\n",
@@ -470,7 +452,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
                                     rel_path="A.kt").fallback_reason,
             NormalizationFallbackReason.ASI_BOUNDARY_CHANGED,
         )
-        # Malformed Kotlin import line (`import a.B = 1`) MUST fail closed.
         self.assertEqual(
             self.norm.compare_blobs(
                 "import a.B = 1\nval v = arr[0]\n",
@@ -485,7 +466,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
                 "val v = arr[0] // c\n",
                 rel_path="A.kt",
             ).fast_skip_allowed)
-        # Wildcard / malformed Kotlin imports.
         self.assertEqual(
             self.norm.compare_blobs("import a.*\n", "",
                                     rel_path="A.kt").fallback_reason,
@@ -503,7 +483,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
                                     rel_path="A.kt").fallback_reason,
             NormalizationFallbackReason.SYNTAX_ERROR,
         )
-        # Duplicate shadowed local alias reorder check.
         self.assertEqual(
             self.norm.compare_blobs(
                 "import a.Foo\nimport b.Foo\n",
@@ -533,7 +512,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
         self.assertTrue(
             self.norm.compare_blobs(pre, post,
                                     rel_path="C.java").fast_skip_allowed)
-        # Unclosed Java text block (trailing `\` and EOF).
         self.assertEqual(
             self.norm.compare_blobs('String s = """unclosed',
                                     "class C {}",
@@ -546,7 +524,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
                                     rel_path="C.java").fallback_reason,
             NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING,
         )
-        # Removing a *used* Java import fails closed.
         self.assertEqual(
             self.norm.compare_blobs(
                 "import a.Foo;\nclass C { Foo x; }\n",
@@ -555,7 +532,6 @@ class CLikeKotlinAndJavaTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Adding a new Java import fails with IMPORT_EXPANSION.
         self.assertEqual(
             self.norm.compare_blobs(
                 "import a.Foo;\n",
@@ -602,7 +578,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
         res = self.norm.compare_blobs(pre, post, rel_path="ui/app.ts")
         self.assertTrue(res.fast_skip_allowed, res.fallback_record)
 
-        # Bare side-effect import add / remove / reorder MUST fail closed!
         self.assertEqual(
             self.norm.compare_blobs(
                 "import './a';\n",
@@ -627,7 +602,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.SIDE_EFFECT_IMPORT_DELTA,
         )
-        # Adding symbol from already-imported module -> IMPORT_BINDING_CHANGED.
         self.assertEqual(
             self.norm.compare_blobs(
                 "import { a } from './m';\n",
@@ -636,7 +610,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Import assertions/attributes and dynamic import remain in body.
         self.assertTrue(
             self.norm.compare_blobs(
                 "import data from './d.json' with { type: 'json' };\n"
@@ -645,7 +618,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
                 "const d = import('./lazy');\n",
                 rel_path="a.mjs",
             ).fast_skip_allowed)
-        # Non-standard TS import clauses fall back to exact body match.
         for form in (
                 "import * from './bad';\n",
                 "import { 1 } from './bad';\n",
@@ -661,7 +633,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             )
 
     def test_ts_asi_regex_and_template_literal_hazards(self) -> None:
-        # `return\n x` vs `return x` triggers ASI_BOUNDARY_CHANGED.
         self.assertEqual(
             self.norm.compare_blobs(
                 "function f() { return x; }\n",
@@ -670,7 +641,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.ASI_BOUNDARY_CHANGED,
         )
-        # `x\n++y` vs `x++\ny` and arrow `x\n=> y`.
         self.assertEqual(
             self.norm.compare_blobs("a++\nb\n", "a\n++b\n",
                                     rel_path="a.js").fallback_reason,
@@ -684,7 +654,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.ASI_BOUNDARY_CHANGED,
         )
-        # Mutated regex literal -> REGEX_SENSITIVE_LINE_CHANGED.
         self.assertEqual(
             self.norm.compare_blobs(
                 "const r = /abc/g;\n",
@@ -693,7 +662,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.REGEX_SENSITIVE_LINE_CHANGED,
         )
-        # Mutated template literal -> OPAQUE_CONSTRUCT_DELTA.
         self.assertEqual(
             self.norm.compare_blobs(
                 "const s = `hi ${a}`;\n",
@@ -702,7 +670,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.OPAQUE_CONSTRUCT_DELTA,
         )
-        # Unclosed regex, template literal, nested comment, and excess depth.
         for bad, expected in (
             ("const r = /unclosed\n",
              NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING),
@@ -724,10 +691,8 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
         ):
             r = self.norm.compare_blobs(bad, "const x = 1;", rel_path="a.ts")
             self.assertEqual(r.fallback_reason, expected, bad)
-        # Direct `scan_js_template_literal` depth overflow returns enum reason.
         _, _, err_r, _ = cld.scan_js_template_literal("`x`", 0, 1, 99)
         self.assertEqual(err_r, NormalizationFallbackReason.NESTING_VIOLATION)
-        # Leading regex at BOF (empty token list) and after `return` keyword.
         self.assertTrue(
             self.norm.compare_blobs(
                 "/abc/i.test(x);\n"
@@ -738,7 +703,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
                 "const ml = `line1\\\nline2\nline3`;\n",
                 rel_path="a.js",
             ).fast_skip_allowed)
-        # Postfix/prefix `++` across newline after `)` / `]`.
         self.assertEqual(
             self.norm.compare_blobs("f()++\n", "f()\n++\n",
                                     rel_path="a.js").fallback_reason,
@@ -769,7 +733,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             res.aligned_token_line_pairs,
             ((1, 1), (2, 2), (3, 5), (4, 7), (5, 8), (6, 9), (7, 10)),
         )
-        # Dropping ANY Go import fails closed (cannot verify `init()`/package).
         self.assertEqual(
             self.norm.compare_blobs(
                 'package main\nimport "strings"\nfunc main() {}\n',
@@ -779,7 +742,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
 
-        # Go blank-import add/remove/reorder fails closed.
         self.assertEqual(
             self.norm.compare_blobs(
                 'package main\nimport _ "a"\n',
@@ -788,7 +750,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.SIDE_EFFECT_IMPORT_DELTA,
         )
-        # Go ASI: `return\n x` != `return x` AND `x()\n.y()` != `x().y()`.
         self.assertEqual(
             self.norm.compare_blobs(
                 "func f() int { return x }\n",
@@ -805,7 +766,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.ASI_BOUNDARY_CHANGED,
         )
-        # Raw backtick triggers Go ASI + trailing line error on unclosed `` ` ``.
         self.assertEqual(
             self.norm.compare_blobs(
                 "var s = `a` + `b`\n",
@@ -820,7 +780,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
                                     rel_path="m.go").fallback_reason,
             NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING,
         )
-        # Malformed Go imports + empty path edge case.
         for bad_go in (
                 "package m\nimport ( 123 )\n",
                 'package m\nimport (\n  "fmt"\n',
@@ -834,7 +793,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
                 NormalizationFallbackReason.SYNTAX_ERROR,
                 bad_go,
             )
-        # Dot wildcard import & `""` pkg default alias edge cases.
         self.assertEqual(
             self.norm.compare_blobs(
                 'package m\nimport . "fmt"\n',
@@ -843,7 +801,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Dropping ambiguous Go paths (`v1`, hyphenated, dotted, `/`) fails closed.
         for pkg in ("/", "k8s.io/api/core/v1", "example.com/my-pkg",
                     "example.com/.hidden", "example.com/foo/bar/v2"):
             with self.subTest(go_pkg=pkg):
@@ -876,7 +833,6 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
                                     rel_path="a.c").fallback_reason,
             NormalizationFallbackReason.ENCODING_OR_NUL_ERROR,
         )
-        # Prefix match where one blob has extra trailing token.
         self.assertEqual(
             self.norm.compare_blobs("int x;", "int x; int y;",
                                     rel_path="a.c").fallback_reason,
@@ -887,21 +843,18 @@ class CLikeTypeScriptJavaScriptAndGoTest(unittest.TestCase):
                                     rel_path="a.c").fallback_reason,
             NormalizationFallbackReason.TOKEN_SEQUENCE_CHANGED,
         )
-        # Custom profile with import_family == "none".
         plain_prof = clt.LanguageLexicalProfile("plain",
                                                 frozenset({".x"}), (), (),
                                                 import_family="none")
         self.assertTrue(
             self.norm.compare_blobs("foo(1)", "foo( 1 )",
                                     profile=plain_prof).fast_skip_allowed)
-        # Branch coverage: line continuation rejected inside non-continuation profile.
         self.assertEqual(
             self.norm.compare_blobs('String s = "a\\\nb";',
                                     "class A {}",
                                     rel_path="A.java").fallback_reason,
             NormalizationFallbackReason.UNCLOSED_QUOTE_OR_STRING,
         )
-        # Standalone regex scan after asi_semi (`supports_regex_literal_hazard`).
         self.assertTrue(
             clr.is_regex_capable(
                 [clt.LexToken("asi_semi", clt.ASI_SEMI_LEXEME, 1, 1)],
@@ -956,7 +909,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 r = self.norm.compare_blobs(pre, post, rel_path="a.cpp")
                 self.assertFalse(r.fast_skip_allowed)
                 self.assertEqual(r.fallback_reason, expected)
-        # Tail `#include` append / drop attributes exact tail line & bindings.
         r_add = self.norm.compare_blobs(
             '#include "a.h"\n',
             '#include "a.h"\n#include "b.h"\n',
@@ -976,14 +928,12 @@ class CLikeQARegressionsTest(unittest.TestCase):
         assert r_rem.fallback_record is not None
         self.assertEqual(r_rem.fallback_record.origin_line, 2)
         self.assertIsNone(r_rem.fallback_record.candidate_line)
-        # Guard `u8'x'` inside preprocessor is NOT misclassified as digit sep.
         self.assertTrue(
             self.norm.compare_blobs(
                 "#define CH u8'a'\nint x = 1;\n",
                 "#define CH u8'a'\nint x = 1; // c\n",
                 rel_path="a.cpp",
             ).fast_skip_allowed)
-        # Spliced `/* *\\\n/ */` inside a `#define` closes properly.
         self.assertTrue(
             self.norm.compare_blobs(
                 "#define M /* c *\\\n/ 1\nint x = 1;\n",
@@ -1058,7 +1008,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 r = self.norm.compare_blobs(pre, post, rel_path="A.kt")
                 self.assertFalse(r.fast_skip_allowed)
                 self.assertEqual(r.fallback_reason, expected)
-        # Valid nested comment, line comment, char escape, backtick, `{}` block.
         valid_kt = (
             'val a = "v=${/* outer /* inner */ */ { \'\\\\\' } + `ok` // c\n}"\n'
             'val b = """${a}"""\n'
@@ -1069,7 +1018,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 valid_kt + " // ok\n",
                 rel_path="A.kt",
             ).fast_skip_allowed)
-        # Trailing unescaped backslash/EOF in Kotlin dq string & char inside `${}`.
         for bad_kt in (
                 'val x = "a\\',
                 'val x = "unclosed',
@@ -1102,7 +1050,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
             ).fallback_reason,
             NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Package literally named `module` (`import module.Foo;`).
         self.assertTrue(
             self.norm.compare_blobs(
                 "import module.Foo;\nclass C { Foo x; }\n",
@@ -1134,7 +1081,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                     ).fallback_reason,
                     NormalizationFallbackReason.ENCODING_OR_NUL_ERROR,
                 )
-        # Escaped double-backslash `\\u` inside comment is NOT an active escape.
         self.assertTrue(
             self.norm.compare_blobs(
                 r"class C {} // \\u000a safe" + "\n",
@@ -1245,14 +1191,12 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 r = self.norm.compare_blobs(pre, post, rel_path="a.ts")
                 self.assertFalse(r.fast_skip_allowed)
                 self.assertEqual(r.fallback_reason, expected)
-        # Valid `{ type as local }` aliases the symbol named `type`.
         self.assertTrue(
             self.norm.compare_blobs(
                 "import { type as t } from './m';\nconst x = t;\n",
                 "import { type as t } from './m'; // comment\nconst x = t;\n",
                 rel_path="a.ts",
             ).fast_skip_allowed)
-        # Late ES import below body keeps body line alignments intact.
         r_late = self.norm.compare_blobs(
             "import { a } from './a';\nimport { b } from './b';\n"
             "const x = a;\nconst y = b;\n",
@@ -1263,7 +1207,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
         self.assertTrue(r_late.fast_skip_allowed, r_late.fallback_record)
         self.assertEqual(r_late.aligned_token_line_pairs,
                          ((1, 1), (3, 2), (4, 3)))
-        # Token counts match total scanned tokens even on body mismatch.
         r_cnt = self.norm.compare_blobs(
             "import { a } from './a';\nconst x = 1;\n",
             "import { a } from './a';\nconst x = 2;\n",
@@ -1275,7 +1218,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 clp.TYPESCRIPT_PROFILE,
             ).tokens)
         self.assertEqual(r_cnt.pre_token_count, total_pre)
-        # Reject `.tsx`/`.jsx` directly as UNSUPPORTED_LANGUAGE.
         for path in ("app.tsx", "app.jsx"):
             self.assertEqual(
                 self.norm.compare_blobs("const x = 1;\n",
@@ -1313,14 +1255,12 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 r = self.norm.compare_blobs(pre, post, rel_path="m.go")
                 self.assertFalse(r.fast_skip_allowed)
                 self.assertEqual(r.fallback_reason, expected)
-        # Valid Go `[]int{1, 2,}` trailing-comma wrap allows fast-skip.
         self.assertTrue(
             self.norm.compare_blobs(
                 "package m\nvar s = []int{1, 2,}\n",
                 "package m\nvar s = []int{\n  1,\n  2,\n}\n",
                 rel_path="m.go",
             ).fast_skip_allowed)
-        # Non-cgo ordinary comment separated from `import "C"` is stripped.
         self.assertTrue(
             self.norm.compare_blobs(
                 'package m\n// doc a\n\nimport "C"\n',
@@ -1328,9 +1268,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 rel_path="m.go",
             ).fast_skip_allowed)
 
-        # Verify extra public-API branches: C++ hex float, trailing dot, comment
-        # stars inside block comment, TS import clauses (`import type { type ... }`,
-        # string spec without `as`, duplicate/bad syntax), template div/arr/inc.
         self.assertTrue(
             self.norm.compare_blobs(
                 "double a = 1.; double h = 0x1.fp2; /* * b */ int c = 1;\n",
@@ -1376,7 +1313,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                                     rel_path="A.kt").fallback_reason,
             NormalizationFallbackReason.SYNTAX_ERROR,
         )
-        # Go block detection & asi_suppressing_next_tokens on custom profile.
         self.assertTrue(
             self.norm.compare_blobs(
                 "func main() { { a := 1 } }\n"
@@ -1409,7 +1345,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
             ).fast_skip_allowed)
 
     def test_linear_time_scanning_bounds(self) -> None:
-        # Scale ratio stays linear (`O(n)`) even under stdlib `trace` overhead.
         ts_1 = "import x\n" * 1000
         ts_2 = "import x\n" * 4000
         t0 = time.perf_counter()
@@ -1420,7 +1355,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
         s2 = cls.scan_clike_tokens(ts_2, clp.TYPESCRIPT_PROFILE)
         cie.extract_clike_imports(s2.tokens, clp.TYPESCRIPT_PROFILE)
         d2 = time.perf_counter() - t1
-        # Quadratic scaling for 4x size would be ~16x; linear is ~4x.
         self.assertLess(d2 / d1, 10.0, f"TS scaling ratio {d2 / d1:.2f}x")
 
         kt_1 = "`a` " * 2000
@@ -1435,7 +1369,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
 
     def test_bot_review_regressions_1_to_17(self) -> None:
         """Covers all 17 adversarial and error-message findings (#1-#17)."""
-        # #1: `$` in JS/TS template idents and backtick spans in Kotlin interps.
         self.assertEqual(
             self.norm.compare_blobs(
                 "import { $secret, keep } from './cfg';\n"
@@ -1466,14 +1399,12 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
             )
 
-        # #2 & #17: Shared exported helpers/constant tables.
         self.assertEqual(cie.freeze_line_spans([(1, 2)], label="x"), ((1, 2),))
         self.assertEqual(cld.CPP_RAW_PREFIXES,
                          ("u8R", "uR", "UR", "LR", "R"))
         self.assertIn("for", cjt.CTRL_HEADER_KEYWORDS)
         self.assertIn("await", cjt.INTERP_REGEX_KEYWORDS)
 
-        # #3: Offending token & expected syntax echoed in import errors.
         for src, path, needle in (
             ("import 123;\nclass C {}\n", "C.java", "'123'"),
             ("import a.b c;\nclass C {}\n", "C.java", "'c'"),
@@ -1487,8 +1418,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
             assert r.fallback_record is not None
             self.assertIn(needle, r.fallback_record.detail, src)
 
-        # #6: C11/C++17 hex floats with no fractional digits (`0x1.p0`) and
-        # Kotlin `0xFF.plus(1)` receiver calls.
         self.assertTrue(
             self.norm.compare_blobs(
                 "double d = 0x1.p0; double e = 0x1.P+2f;\n",
@@ -1512,7 +1441,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
             NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
 
-        # #7: ES2025 `using`/`accessor` and TS contextual decl ASI keywords.
         for ext in (".js", ".ts"):
             for kw, stmt in (
                 ("using", "{ using x = acquire(); }\n"),
@@ -1546,7 +1474,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 rel_path="a.ts",
             ).fast_skip_allowed)
 
-        # #8: Go multi-whitespace `+build` and `/*line ...*/` directives.
         for a, b in (
             ("package m\n//  +build linux\n", "package m\n//  +build darwin\n"),
             ("package m\n//\t+build linux\n",
@@ -1565,7 +1492,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 rel_path="m.go",
             ).fast_skip_allowed)
 
-        # #9: Regex after `<` and line-leading `/` after ASI-terminable stmts.
         for pre, post in (
             ("const ok = x</[/*safe*/]/.test(s);\n",
              "const ok = x</[/*evil*/]/.test(s);\n"),
@@ -1597,7 +1523,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                                         rel_path="a.ts").fallback_reason,
                 NormalizationFallbackReason.REGEX_SENSITIVE_LINE_CHANGED,
             )
-        # Direct `_is_after_asi_terminated_stmt` branch coverage.
         for tokens, expected in (
             ([clt.LexToken("punct", "{", 1, 1)], False),
             ([
@@ -1654,7 +1579,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 rel_path="a.ts",
             ).fast_skip_allowed)
 
-        # #10: Go nested composite literals & anonymous-struct literals.
         for pre, post in (
             ("package m\nvar m = [][]int{{1, 2}}\n",
              "package m\nvar m = [][]int{{1, 2\n}}\n"),
@@ -1705,7 +1629,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 "var fns = []func(){func() {\n  return\n}}\n",
                 rel_path="m.go",
             ).fast_skip_allowed)
-        # Direct `_is_go_block_after_rbrace` branch coverage.
         for code, expected in (
             ("func f() { { a := 1 } }", True),
             ("func f() struct{ a int }", True),
@@ -1728,12 +1651,10 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 expected,
                 code,
             )
-        # Unbalanced trailing `}` without matching `{` defaults to block.
         self.assertTrue(
             clr._is_go_block_after_rbrace(
                 [clt.LexToken("punct", "}", 1, 1)]))
 
-        # #11: Kotlin ASI before `(`, `[`, and non-continuation identifiers.
         for pre, post in (
             ("val x = a(b).run()\n", "val x = a\n(b).run()\n"),
             ("val x = a[0]\n", "val x = a\n[0]\n"),
@@ -1759,7 +1680,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
                 rel_path="A.kt",
             ).fast_skip_allowed)
 
-        # #13: Java `\\uXXXX` anywhere in raw input fails closed.
         self.assertEqual(
             self.norm.compare_blobs(
                 'class C { void f() { String a = "\\u0022 + "/*"; runSafe(); '
@@ -1771,7 +1691,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
             NormalizationFallbackReason.ENCODING_OR_NUL_ERROR,
         )
 
-        # #14: C/C++ `??/` trigraph inside `//` line comment fails closed.
         self.assertEqual(
             self.norm.compare_blobs(
                 "int f() {\n  // note ??/\n  return 1;\n  return 0;\n}\n",
@@ -1781,7 +1700,6 @@ class CLikeQARegressionsTest(unittest.TestCase):
             NormalizationFallbackReason.OPAQUE_CONSTRUCT_DELTA,
         )
 
-        # #15 & #16: Cause-specific detail/remediation and exact `end_ln`.
         r_kt_cmt = self.norm.compare_blobs(
             'val s = """\n${/* unclosed"""',
             "val s = 1\n",

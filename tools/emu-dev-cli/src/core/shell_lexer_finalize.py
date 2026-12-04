@@ -112,7 +112,6 @@ def bind_word_or_assignment(
             cmd.assignments.append(bound)
             cmd.substitutions.extend(bound.substitutions)
             cmd.end = max(cmd.end, bound.end)
-            # Check `lit_val == ""` so `A=\<nl>(a b)` attaches as array literal.
             if (lit_val == "" and not tok.is_quoted and i + 1 < n and
                     is_op(toks[i + 1], "(") and
                     tokens_adjacent(source,
@@ -188,8 +187,6 @@ def finalize_lex_result(
                       frame.open_pos, src_len)
         if frame.kind == "case" and frame.stage == "body":
             case_arms.append(finalize_case_arm(frame, src_len, ""))
-    # Safety net: never silently discard a Phase-1 heredoc that fell inside a
-    # compound header (`[[ <<EOF ]]`, `A=(<<EOF)`, etc.).
     attached_starts = {hd.operator_start for hd in all_heredocs}
     for hd in heredocs_by_tok.values():
         if hd.operator_start not in attached_starts:

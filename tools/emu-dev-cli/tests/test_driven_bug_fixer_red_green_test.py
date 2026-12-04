@@ -136,7 +136,6 @@ class DetectEnvTestTargetSeedTest(unittest.TestCase):
     def test_roundtrip_exact_max_bytes_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_dir = Path(tmpdir)
-            # 4095 ASCII bytes + trailing LF == exact MAX_TEST_TARGET_BYTES (4096).
             max_ascii = "a" * (MAX_TEST_TARGET_BYTES - 1)
             seeded = detect_env.seed_test_target_file(
                 cache_dir, "bound1", max_ascii
@@ -149,7 +148,6 @@ class DetectEnvTestTargetSeedTest(unittest.TestCase):
             self.assertIsNone(parse_err)
             self.assertEqual(tokens, (max_ascii,))
 
-            # Multi-byte UTF-8 exact boundary: "测" is 3 bytes + 4092 ASCII + "\n" = 4096.
             utf8_cmd = "测" + "b" * (MAX_TEST_TARGET_BYTES - 4)
             seeded_u = detect_env.seed_test_target_file(
                 cache_dir, "boundu", utf8_cmd
@@ -159,7 +157,6 @@ class DetectEnvTestTargetSeedTest(unittest.TestCase):
             self.assertIsNone(err_u)
             self.assertEqual(loaded_u, utf8_cmd)
 
-            # 4096 ASCII bytes + trailing LF == 4097 bytes -> must reject!
             with self.assertRaises(ValueError):
                 detect_env.seed_test_target_file(
                     cache_dir, "over1", "a" * MAX_TEST_TARGET_BYTES
@@ -382,7 +379,6 @@ class DetectEnvTestTargetSeedTest(unittest.TestCase):
                 "python3 -m unittest test_demo.py\n",
             )
 
-            # Error output must not echo secret tokens from --test-cmd.
             bad_res = subprocess.run(
                 [
                     sys.executable,
@@ -482,13 +478,10 @@ class VerdictIoSafetyAndParsingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             fifo = Path(tmpdir) / "pipe.txt"
             os.mkfifo(fifo)
-            # Pre-stat catches FIFO immediately.
             val, err = read_test_target_file(fifo)
             self.assertIsNone(val)
             self.assertIn("regular file", (err or "").lower())
 
-            # Simulate TOCTOU race past `os.lstat` so `O_NONBLOCK` + `os.fstat`
-            # exercises non-blocking FIFO open without hanging.
             reg = Path(tmpdir) / "reg.txt"
             reg.write_text("pytest a.py\n", encoding="utf-8")
             reg_stat = os.lstat(reg)
@@ -626,7 +619,7 @@ class VerdictIoSafetyAndParsingTest(unittest.TestCase):
     def test_write_verdict_file_long_basename_and_0600_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             verdict = _sample_verdict()
-            long_name = ("v_" * 110) + ".json"  # 225 bytes; truncated prefix safe
+            long_name = ("v_" * 110) + ".json"
             target = Path(tmpdir) / long_name
             self.assertIsNone(verdict_io.write_verdict_file(target, verdict))
             self.assertTrue(target.is_file())
@@ -649,7 +642,6 @@ class VerdictIoSafetyAndParsingTest(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
-            # Parent is a regular file -> lstat raises NotADirectoryError (`ENOTDIR`).
             file_parent = base / "regular_file"
             file_parent.write_text("x", encoding="utf-8")
             bad_out = file_parent / "v.json"
@@ -658,7 +650,6 @@ class VerdictIoSafetyAndParsingTest(unittest.TestCase):
             self.assertTrue((err_parent or "").startswith("Error:"))
             self.assertIn(f"Cannot stat verdict output '{bad_out}':", err_parent or "")
 
-            # Mocked lstat OSError names operation + target path and redacts secrets.
             stat_tgt = base / "secret_stat.json"
             orig_lstat = os.lstat
 
@@ -677,13 +668,11 @@ class VerdictIoSafetyAndParsingTest(unittest.TestCase):
             )
             self.assertNotIn("secret_lstat_tok", err_stat_fail or "")
 
-            # Directory at target path is refused cleanly.
             dir_tgt = base / "dir_target"
             dir_tgt.mkdir()
             err_dir = verdict_io.write_verdict_file(dir_tgt, verdict)
             self.assertIn("regular file", (err_dir or "").lower())
 
-            # Unwritable parent directory caught cleanly (non-root POSIX).
             if os.name == "posix" and os.geteuid() != 0:
                 ro_dir = base / "ro_dir"
                 ro_dir.mkdir()
@@ -708,7 +697,6 @@ class VerdictIoSafetyAndParsingTest(unittest.TestCase):
                     verdict_io.write_verdict_file(target, verdict)
             self.assertEqual(list(Path(tmpdir).iterdir()), [])
 
-            # Failure inside `os.fdopen` must close raw `fd` and remove temp.
             closed_fds: list[int] = []
             orig_close = os.close
 
@@ -1324,7 +1312,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             prior_red = base / "red_verdict_abc.json"
             green_out = base / "green_verdict_abc.json"
 
-            # Record a genuine passing RED verdict for `python3 -m unittest t.py`.
             orig_cmd = "python3 -m unittest --api-key=secret_red t.py"
             target_file.write_text(orig_cmd + "\n", encoding="utf-8")
             runner_red = FakeProcessRunner()
@@ -1343,7 +1330,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
                 )
             self.assertEqual(rc_red, 0)
 
-            # Tampering `test_target_abc.txt` to `true` must fail closed before executing.
             target_file.write_text("true\n", encoding="utf-8")
             green_out.write_text('{"passed": true}\n', encoding="utf-8")
             runner_tamper = FakeProcessRunner()
@@ -1368,7 +1354,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             self.assertNotIn("secret_red", err_buf.getvalue())
             self.assertFalse(green_out.exists())
 
-            # Tampered command containing a secret must redact the secret in error output.
             target_file.write_text(
                 "pytest --token=tamper_secret_99 x.py\n", encoding="utf-8"
             )
@@ -1391,7 +1376,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             self.assertNotIn("tamper_secret_99", err_sec.getvalue())
             self.assertIn("<REDACTED>", err_sec.getvalue())
 
-            # Matching command (including redacted secret flag) succeeds.
             target_file.write_text(orig_cmd + "\n", encoding="utf-8")
             runner_ok = FakeProcessRunner()
             runner_ok.queue_response(returncode=0)
@@ -1411,7 +1395,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
             self.assertEqual(len(runner_ok.calls), 2)
 
-            # Malformed prior RED verdict fails closed even when target file exists.
             prior_red.write_text('{"corrupt": ', encoding="utf-8")
             runner_bad = FakeProcessRunner()
             runner_bad.queue_response(returncode=0)
@@ -1434,7 +1417,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             self.assertIn("invalid prior red verdict", err_bad.getvalue().lower())
             self.assertFalse(green_out.exists())
 
-            # Non-passing prior RED verdict fails closed even when target file matches.
             failed_red = _sample_verdict(
                 phase=RedGreenPhase.RED,
                 status=RedGreenStatus.UNEXPECTED_PASS,
@@ -1472,7 +1454,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             red_verdict = base / "red_verdict_fb.json"
             green_verdict = base / "green_verdict_fb.json"
 
-            # Failed Step 1 RED attempt persists `red_verdict` (`passed: false`).
             target_file.write_text("python3 -m unittest t.py\n", encoding="utf-8")
             r1 = FakeProcessRunner()
             r1.queue_response(returncode=0)
@@ -1497,7 +1478,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
                 ).passed
             )
 
-            # Retry deletes target file to fall back to compile-only -> clears stale RED verdict.
             target_file.unlink()
             r2 = FakeProcessRunner()
             r2.queue_response(returncode=0)
@@ -1513,7 +1493,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertFalse(red_verdict.exists())
 
-            # Step 3 compile-only fallback now succeeds cleanly.
             r3 = FakeProcessRunner()
             r3.queue_response(returncode=0)
             with mock.patch("sys.stdout", io.StringIO()):
@@ -1529,7 +1508,6 @@ class VerifyCompileRedGreenOutcomesTest(unittest.TestCase):
             self.assertEqual(rc3, 0)
             self.assertFalse(green_verdict.exists())
 
-            # Compile-only fallback must never unlink a symlink at verdict_out.
             outside = base / "keep.json"
             outside.write_text("keep\n", encoding="utf-8")
             sym_verdict = base / "sym_verdict.json"
@@ -1837,7 +1815,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                 else:
                     self.assertFalse(target_file.exists())
 
-                # Step 0: satisfy bug-to-markdown sub-workflow.
                 self.assertEqual(
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
@@ -1855,7 +1832,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                 if mode == "saved_file":
                     target_file.write_text(test_cmd_str + "\n", encoding="utf-8")
 
-                # Step 1 rejects passing test (`unexpected_pass`).
                 repo.write_file(
                     "test_bug.py",
                     "import unittest, app\nclass T(unittest.TestCase):\n"
@@ -1865,7 +1841,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                 self.assertNotEqual(bad_red.returncode, 0)
                 self.assertIn("unexpected_pass", bad_red.stderr)
 
-                # Step 1 passes failing assertion test (`red_confirmed`).
                 repo.write_file(
                     "test_bug.py",
                     "import unittest, app\nclass T(unittest.TestCase):\n"
@@ -1883,7 +1858,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     RedGreenStatus.RED_CONFIRMED,
                 )
 
-                # Step 2: commit test via create-commit sub-workflow.
                 child_id = load_state_yaml(state_file)["metadata"][
                     "_sub_workflow"
                 ]["state_id"]
@@ -1908,12 +1882,10 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
 
-                # Step 3 before fix rejects GREEN (`unexpected_fail`).
                 bad_green = self._run_runner([f"--state={sid}"], env)
                 self.assertNotEqual(bad_green.returncode, 0)
                 self.assertIn("unexpected_fail", bad_green.stderr)
 
-                # Step 3 after deleting test target in deferred mode MUST fail closed.
                 if mode == "saved_file":
                     target_file.unlink()
                     bypass = self._run_runner([f"--state={sid}"], env)
@@ -1921,7 +1893,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self.assertIn("bypass green", bypass.stderr.lower())
                     target_file.write_text(test_cmd_str + "\n", encoding="utf-8")
 
-                # Apply fix -> Step 3 passes GREEN (`green_confirmed`).
                 repo.write_file("app.py", "def value():\n    return 2\n")
                 ok_green = self._run_runner([f"--state={sid}"], env)
                 self.assertEqual(ok_green.returncode, 0, ok_green.stderr)
@@ -1976,7 +1947,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     load_state_yaml(state_file)["metadata"]["test-target-file"]
                 )
 
-                # Step 0: satisfy bug-to-markdown sub-workflow.
                 self.assertEqual(
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
@@ -1992,7 +1962,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
 
-                # Step 1: passing RED verdict recorded for `test_bug.py`.
                 target_file.write_text(test_cmd_str + "\n", encoding="utf-8")
                 repo.write_file(
                     "test_bug.py",
@@ -2003,7 +1972,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
 
-                # Step 2: commit test.
                 child_id = load_state_yaml(state_file)["metadata"][
                     "_sub_workflow"
                 ]["state_id"]
@@ -2028,7 +1996,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
 
-                # Tamper `test_target_{sid}.txt` to `true` before Step 3 -> must reject.
                 target_file.write_text("true\n", encoding="utf-8")
                 tampered = self._run_runner([f"--state={sid}"], env)
                 self.assertNotEqual(tampered.returncode, 0)
@@ -2038,7 +2005,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                 )
                 self.assertEqual(load_state_yaml(state_file)["step"], 3)
 
-                # Restoring target command & applying fix passes Step 3 GREEN.
                 target_file.write_text(test_cmd_str + "\n", encoding="utf-8")
                 repo.write_file("app.py", "def value():\n    return 2\n")
                 ok = self._run_runner([f"--state={sid}"], env)
@@ -2079,7 +2045,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                 target_file = Path(meta["test-target-file"])
                 red_vf = Path(meta["red-verdict-file"])
 
-                # Step 0: satisfy bug-to-markdown sub-workflow.
                 self.assertEqual(
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
@@ -2095,7 +2060,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
 
-                # Step 1 attempt 1: failing RED gate writes `red_verdict_{sid}.json` (`passed: false`).
                 target_file.write_text(test_cmd_str + "\n", encoding="utf-8")
                 repo.write_file(
                     "test_bug.py",
@@ -2106,13 +2070,11 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                 self.assertNotEqual(failed_red.returncode, 0)
                 self.assertTrue(red_vf.is_file())
 
-                # Delete target file to fall back to compile-only -> Step 1 clears stale RED verdict.
                 target_file.unlink()
                 fb_red = self._run_runner([f"--state={sid}"], env)
                 self.assertEqual(fb_red.returncode, 0, fb_red.stderr)
                 self.assertFalse(red_vf.exists())
 
-                # Step 2: commit test.
                 child_id = load_state_yaml(state_file)["metadata"][
                     "_sub_workflow"
                 ]["state_id"]
@@ -2137,7 +2099,6 @@ class TestDrivenBugFixerRedGreenE2ETest(unittest.TestCase):
                     self._run_runner([f"--state={sid}"], env).returncode, 0
                 )
 
-                # Step 3 compile-only passes because stale failed RED verdict was cleared.
                 ok_step3 = self._run_runner([f"--state={sid}"], env)
                 self.assertEqual(ok_step3.returncode, 0, ok_step3.stderr)
                 self.assertEqual(load_state_yaml(state_file)["step"], 4)

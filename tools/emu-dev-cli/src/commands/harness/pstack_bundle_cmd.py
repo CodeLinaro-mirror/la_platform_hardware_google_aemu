@@ -96,7 +96,7 @@ def run_harness_pstack_bundle(args: argparse.Namespace,
                               *,
                               render_output: bool = True) -> dict[str, Any]:
     """CLI handler for `emu-dev-cli harness pstack-bundle`."""
-    from install import pstack_bundle_sync  # Lazy: keeps startup isolated.
+    from install import pstack_bundle_sync
 
     mode = "sync" if getattr(args, "sync", False) else "check"
     out: dict[str, Any] = {"action": "harness pstack-bundle", "mode": mode}

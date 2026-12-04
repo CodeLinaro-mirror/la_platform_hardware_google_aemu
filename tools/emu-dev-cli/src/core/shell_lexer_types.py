@@ -25,23 +25,17 @@ from typing import Final
 __PURE_ZERO_IO__: Final[bool] = True
 
 MAX_LEX_NESTING_DEPTH: Final[int] = 64
-# Upper bound keeps nested recursive dispatch safely under default Python stack.
 MAX_ALLOWED_NESTING_DEPTH: Final[int] = 128
-# Cap raw NUL diagnostics so pathological NUL-only inputs cannot bloat memory.
 MAX_NUL_BYTE_ISSUES: Final[int] = 16
 
 POSIX_BLANK_CHARS: Final[frozenset[str]] = frozenset({" ", "\t"})
 
 SPECIAL_VAR_CHARS: Final[frozenset[str]] = frozenset(set("!#$*-0123456789?@"))
 
-# Single source of truth for word / heredoc-delimiter stop characters.
-# Bare `\r` is intentionally excluded: under POSIX LF-only mode `\r` is literal.
 WORD_STOP_CHARS: Final[frozenset[str]] = frozenset(
     {" ", "\t", "\n", ";", "&", "|", "(", ")", "<", ">"})
 
-# POSIX 2.2.3 double-quote escapable characters; shared with heredoc delimiters.
 DQUOTE_ESCAPABLES: Final[frozenset[str]] = frozenset({"$", "`", '"', "\\"})
-# POSIX 2.6.3 / 2.7.4 backslash escapes inside unquoted backticks and heredocs.
 BACKTICK_BARE_ESCAPABLES: Final[frozenset[str]] = frozenset({"$", "`", "\\"})
 BACKTICK_DQUOTE_ESCAPABLES: Final[frozenset[str]] = DQUOTE_ESCAPABLES
 HEREDOC_ESCAPABLES: Final[frozenset[str]] = BACKTICK_BARE_ESCAPABLES

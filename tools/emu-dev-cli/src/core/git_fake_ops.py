@@ -86,7 +86,6 @@ def handle_fake_rebase(fake: FakeGitService,
         update_head=True,
     )
     fake.ancestors.add((new_base_sha, rebased_sha))
-    # Rebasing a commit (not a branch) leaves HEAD detached, as in real git.
     is_commit = target_commit is not None and target_commit.sha == branch
     if (branch != "HEAD" and not is_commit and
             not re.fullmatch(r"[0-9a-fA-F]{7,40}", branch)):

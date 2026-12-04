@@ -170,7 +170,6 @@ def find_bazel_cmd(source_dir: Optional[Union[str, Path]] = None) -> str:
 
     if source_dir:
         src_path = Path(source_dir)
-        # 1. Check repository prebuilts/bazel/<platform>/bazel
         for p_dir in platform_dirs:
             for exe in exe_names:
                 candidate = src_path / "prebuilts" / "bazel" / p_dir / exe
@@ -178,13 +177,11 @@ def find_bazel_cmd(source_dir: Optional[Union[str, Path]] = None) -> str:
                     if system == "windows" or os.access(candidate, os.X_OK):
                         return str(candidate)
 
-        # 2. Check local repo tools/bazel wrapper script
         tools_bazel = src_path / "tools" / "bazel"
         if tools_bazel.exists() and os.access(tools_bazel, os.X_OK):
             logger.debug("Found tools/bazel wrapper: %s", tools_bazel)
             return str(tools_bazel)
 
-    # 3. Check system PATH
     system_bazel = shutil.which("bazel")
     if system_bazel:
         logger.debug("Found system Bazel executable: %s", system_bazel)

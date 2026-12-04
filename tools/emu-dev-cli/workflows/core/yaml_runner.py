@@ -292,7 +292,6 @@ def get_nested_context_val(ctx: Dict[str, Any], path: str) -> Any:
                 break
         if found:
             return curr
-    # Fallback: search across nested workflow metadata dicts
     for k, v in ctx.items():
         if isinstance(v, dict) and not k.startswith("_") and path in v:
             return v[path]
@@ -550,7 +549,6 @@ def resolve_workflow_file(target_name: str, base_hint: Optional[Path] = None) ->
             if c.is_file():
                 return c.resolve()
 
-    # Check state base dir for dynamically created custom workflows
     state_wf_dir = get_state_base_dir() / target_name
     if state_wf_dir.is_dir():
         wf_yaml = state_wf_dir / "workflow.yaml"
@@ -646,7 +644,6 @@ def init_workflow_session(
                 init_ctx[arg_name] = clean_val
                 initial_metadata[arg_name] = clean_val
 
-        # Also preserve any additional shared arguments or internal metadata keys passed in dict
         for k, v in args_input.items():
             if k not in declared_names and v is not None:
                 if k.startswith("_"):
@@ -659,7 +656,6 @@ def init_workflow_session(
         parser = build_init_argparser(f"emu-dev-cli workflow {wf_name} init", workflow_args)
         parsed_args = parser.parse_args(args_input)
 
-        # Smart positional swap: if workflow expects repo and commit
         arg_names = [a.get("name") for a in workflow_args if a.get("name")]
         if "repo" in arg_names and "commit" in arg_names:
             repo_val = getattr(parsed_args, "repo", None)
@@ -943,7 +939,6 @@ def approve_workflow_session(
     metadata = state_data.setdefault("metadata", {})
     current_step = state_data.get("step", 0)
 
-    # If there is an active child sub-workflow, approve it recursively as well
     sub_wf = metadata.get("_sub_workflow")
     if isinstance(sub_wf, dict) and sub_wf.get("state_id") and sub_wf.get("name"):
         approve_workflow_session(
@@ -1064,7 +1059,6 @@ def _execute_workflow_step_locked(
         metadata["conversation_id"] = detected_cid
         save_state_yaml(state_file, state_data)
 
-    # Support session-specific composed workflow YAML override
     custom_spec_path = metadata.get("_workflow_spec_path")
     if custom_spec_path and Path(custom_spec_path).is_file():
         path = Path(custom_spec_path).resolve()
@@ -1079,7 +1073,6 @@ def _execute_workflow_step_locked(
 
     active_continuation = continuation_cmd or f"emu-dev-cli workflow {wf_name} --state={clean_id}"
 
-    # Build context for template interpolation
     context = dict(metadata)
     context["workflow_name"] = wf_name
     context["workflow_dir"] = str(path.parent)
@@ -1185,7 +1178,6 @@ def run_yaml_workflow(spec_path: Union[str, Path], argv: Optional[List[str]] = N
     args, extra_sub_args = parser.parse_known_args(argv)
 
     if args.subcommand == "init":
-        # Extract init arguments from argv after "init"
         init_idx = argv.index("init")
         init_argv = argv[init_idx + 1:]
         try:

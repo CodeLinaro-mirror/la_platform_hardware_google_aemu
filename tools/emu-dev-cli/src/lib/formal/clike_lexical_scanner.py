@@ -93,7 +93,6 @@ def scan_clike_tokens(
             cur.line_start = cur.pos
             cur.at_line_start = True
             cur.consecutive_newlines += 1
-            # In Go, a blank line terminates any adjacent `cgo` comment block.
             if profile.supports_go_asi and cur.consecutive_newlines >= 2:
                 cur.pending_go_comments.clear()
             continue

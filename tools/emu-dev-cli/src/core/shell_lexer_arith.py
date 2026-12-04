@@ -72,7 +72,6 @@ def find_paired_arith_close(
             pos += cont if cont else (2 if pos + 1 < length else 1)
             continue
         if ch == "'":
-            # In arithmetic `(( ... ))`, single quotes do not quote parens.
             pos += 1
             continue
         if ch == '"':
@@ -116,7 +115,6 @@ def find_paired_arith_close(
                                             ctx.posix,
                                             allow_crlf=ctx.allow_crlf)
             prev = stack[-1]
-            # Cache adjacent `((` openers in linear time along every pop.
             prev_adj = skip_line_continuations(source,
                                                prev + 1,
                                                ctx.posix,
@@ -131,7 +129,6 @@ def find_paired_arith_close(
             pos += 1
             continue
         pos += 1
-    # Unclosed EOF: none of the stacked `(` openers can close inside `source`.
     for open_idx in stack:
         memo[(ctx.buf_tag, open_idx)] = None
     return None

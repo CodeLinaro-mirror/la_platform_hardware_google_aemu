@@ -104,7 +104,6 @@ class BuildEmutfCliArgsTest(unittest.TestCase):
                 )
 
     def test_json_mode_ignores_an_output_format_behind_a_separator(self) -> None:
-        # emutf_cli reads no flags behind "--", so the format is still to choose.
         forwarded = ["boot-times", "--", "--output_format=table"]
 
         self.assertEqual(
@@ -147,7 +146,6 @@ class ResolveEmutfCliBinaryTest(unittest.TestCase):
         )
 
     def test_override_without_a_directory_becomes_an_absolute_path(self) -> None:
-        # The process runner would look a bare file name up on PATH.
         binary = self._executable(emutf.EMUTF_CLI_BINARY_NAME)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self._dir)
@@ -169,7 +167,7 @@ class ResolveEmutfCliBinaryTest(unittest.TestCase):
             (str(self._dir / "no_such_emutf_cli.par"), "does not exist"),
             (str(self._empty_dir), "is not a file"),
         ]
-        if os.name != "nt":  # Windows has no execute permission to take away.
+        if os.name != "nt":
             cases.append((str(not_executable), "is not executable"))
         for override, problem in cases:
             with self.subTest(problem=problem):

@@ -291,7 +291,6 @@ end_of_record
         )
         self.assertEqual([b["build_id"] for b in builds], ["17000000", "17029943"])
 
-        # {"builds": null} must not raise TypeError
         http.queue_get_response({"builds": None})
         self.assertEqual(
             _list_green_emu_builds(min_build_id=17000000, ab_client=client), []
@@ -302,7 +301,6 @@ end_of_record
             {"build_id": str(16638344 + i * 100), "completed_at": ""}
             for i in range(5)
         ]
-        # limit=1 must return exactly 1 build (the most recent)
         sel_one = _select_representative_builds(builds, limit=1)
         self.assertEqual(len(sel_one), 1)
         self.assertEqual(sel_one[0]["build_id"], builds[-1]["build_id"])
@@ -355,7 +353,6 @@ end_of_record
         non_obj.write_text("[]", encoding="utf-8")
         self.assertEqual(read_json_dict_safe(non_obj), {})
 
-        # resolve_emu_lcov_path download + cache hit with non-object meta_file
         cache_dir = tmp_path / "lcov-cache"
         def fake_fetch(*, build_number, ab_target, artifact, out_dir, token=None):
             del build_number, ab_target, token
@@ -376,13 +373,11 @@ end_of_record
             self.assertTrue(p.is_file())
             self.assertEqual(meta["build_id"], "17029943")
 
-            # Corrupt meta file to JSON array -> should recover cleanly
             meta_file = cache_dir / "lcov" / "17029943_emulator_linux_x64_meta.json"
             meta_file.write_text("[]", encoding="utf-8")
             _, meta2 = resolve_emu_lcov_path(cache_dir=cache_dir)
             self.assertEqual(meta2["completed_at"], "2026-11-24T20:00:00Z")
 
-        # fetch_ab_artifact returning None without writing file reports concrete cause
         with mock.patch(
             "commands.code_health.fetcher.resolve_build_number",
             return_value="17029944",
@@ -395,7 +390,6 @@ end_of_record
             self.assertNotIn(": None", str(cm.exception))
             self.assertIn("gcert", str(cm.exception))
 
-        # ADH resolution & unsupported repo message
         adh_dir = tmp_path / "adh"
         adh_lcov = (
             adh_dir
@@ -436,7 +430,6 @@ end_of_record
                 cache_dir=Path(self.tmp_dir.name) / "dash-cache",
                 macos_build_id="17029000",
             )
-        # Second call (macOS) must receive local_lcov=None and build_id="17029000"
         self.assertIsNone(mock_resolve.call_args_list[1].kwargs["local_lcov"])
         self.assertEqual(
             mock_resolve.call_args_list[1].kwargs["build_id"], "17029000"
@@ -505,7 +498,6 @@ end_of_record
             "gs://android-devtools-emulator-archive/code-health/index.html",
         )
 
-        # Verify upload_html_to_gcs directly
         with mock.patch(
             "commands.code_health.payload.upload_gcs_object",
             return_value="gs://b/k",
@@ -513,7 +505,6 @@ end_of_record
             self.assertEqual(upload_html_to_gcs(u_out, bucket="b", object_name="k"), "gs://b/k")
             self.assertEqual(mock_up.call_args.kwargs["bucket"], "b")
 
-        # Verify history error path exits 1 with structured error JSON on stderr
         args_hist = parser.parse_args(["code-health", "history", "--json"])
         err_buf = io.StringIO()
         with mock.patch(
@@ -530,7 +521,6 @@ end_of_record
         code_health.register_parser(subparsers)
         dispatcher = CliDispatcher()
 
-        # 1. code-health uncovered (success JSON + non-JSON, ambiguous, not-found)
         args_uncov = parser.parse_args([
             "code-health",
             "uncovered",
@@ -592,7 +582,6 @@ end_of_record
             self.assertEqual(dispatcher.dispatch(args_missing), 1)
         self.assertEqual(json.loads(err_missing.getvalue())["status"], "error")
 
-        # 2. code-health excluded-tests (Linux, macOS, studio-main, unsupported Windows)
         args_excl = parser.parse_args([
             "code-health",
             "excluded-tests",
@@ -641,7 +630,6 @@ end_of_record
             self.assertEqual(dispatcher.dispatch(args_excl_win), 1)
         self.assertEqual(json.loads(err_win.getvalue())["status"], "error")
 
-        # 3. code-health history success path (filtered JSON + overall Markdown)
         fake_history = [
             {
                 "build_id": "17029000",
@@ -722,7 +710,6 @@ end_of_record
             self.assertEqual(dispatcher.dispatch(args_hist_md), 0)
         self.assertIn("#17029943", out_hist_md.getvalue())
 
-        # 4. Verify escHtml preserves zero numeric counters (e.g. 0/5 runs)
         html = render_code_health_html({"repos": {}})
         self.assertIn("String(s ?? '')", html)
 

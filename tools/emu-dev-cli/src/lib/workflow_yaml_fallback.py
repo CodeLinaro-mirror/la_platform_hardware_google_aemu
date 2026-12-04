@@ -38,7 +38,6 @@ _SINGLE_QUOTED_RE = re.compile(r"'((?:[^']|'')*)'(?:\s+#.*)?")
 _INT_SCALAR_RE = re.compile(r"-?\d+")
 _DOUBLE_QUOTE_ESCAPE_RE = re.compile(
     r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))")
-# YAML 1.1/1.2 double-quoted escapes emitted by PyYAML's SafeDumper/StateDumper.
 _DOUBLE_QUOTE_ESCAPES: dict[str, str] = {
     "\\": "\\",
     '"': '"',
@@ -232,8 +231,6 @@ def _consume_block_scalar(
     end_idx = _skip_block_lines(lines, start_idx, key_indent)
     block_lines = lines[start_idx:end_idx]
 
-    # Strip only ASCII spaces up to the YAML block indentation level (never
-    # textwrap.dedent) to preserve excess blank-line spaces and literal tabs.
     if explicit_indent > 0:
         strip_cols = key_indent + explicit_indent
     else:
@@ -309,8 +306,6 @@ def _parse_call_stack_field(
                 continue
             line_indent = len(line) - len(line.lstrip(" "))
             if item_indent is not None and line_indent > item_indent:
-                # Deeper lines belong to the current sequence item (either a
-                # wrapped quoted scalar or nested mapping fields like `step:`).
                 if _is_unclosed_quoted_scalar(raw_items[-1].strip()):
                     raw_items[-1] = _join_continuation_line(
                         raw_items[-1].strip(), current)
@@ -404,8 +399,6 @@ def parse_legacy_yaml_fallback(text: str) -> dict[str, Any] | None:
     metadata: dict[str, Any] = {}
     in_metadata = False
     metadata_indent: int | None = None
-    # True only right after an empty-valued top-level key (e.g. `history:`) so
-    # PyYAML's column-0 `- item` entries skip without accepting a root list.
     skip_top_level_sequence = False
     idx = 0
 

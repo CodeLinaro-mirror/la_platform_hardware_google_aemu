@@ -101,7 +101,7 @@ def default_lookup_uid_name(uid: int) -> str | None:
     if uid < 0:
         return None
     try:
-        import pwd  # POSIX-only stdlib module.
+        import pwd
 
         name = getattr(pwd.getpwuid(uid), "pw_name", None)
         return str(name) if name else None

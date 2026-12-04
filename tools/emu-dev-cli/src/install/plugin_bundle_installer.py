@@ -23,21 +23,13 @@ import sys
 import types
 from typing import Any
 
-# Old-process contract: all first-party imports in this file (module-level and
-# lazy function-level) must match the literal `(module, name)` table in
-# `tests/plugin_bundle_loader_contract_test.py`. Never import
-# `install.plugin_bundle` or `install.plugin_installer_config` at module top
-# or use `@dataclass` here.
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from lib.source_config import get_all_source_directories, get_source_directory
 
 LOGGER = logging.getLogger(__name__)
 PLUGIN_DIR_NAME: str = "aemu-harness"
 PLUGIN_EXECUTABLE_MODE: int = 0o755
-# Rendered from `REUSABLE_LIBS_CATALOG` for the standalone AuxPane sidecar,
-# which cannot import the CLI; the bundled file is an empty placeholder.
 SIDECAR_LIBS_CATALOG_RELPATH: str = "sidecars/aemu_harness_ui/libs_catalog.json"
-# The standalone AuxPane sidecar also gets a copy of the CLI's request checks.
 SIDECAR_WEB_SECURITY_RELPATH: str = "sidecars/aemu_harness_ui/web_security.py"
 _SIBLING_DIR: Path = Path(__file__).resolve().parent
 _WEB_SECURITY_SRC: Path = Path(__file__).resolve().parents[1] / "core" / "web" / "security.py"

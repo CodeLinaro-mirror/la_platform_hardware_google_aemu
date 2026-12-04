@@ -204,9 +204,7 @@ class ReuseRule:
     catalog_names: tuple[str, ...]
     severity: Severity = Severity.WARNING
     goldfish_only: bool = True
-    # Advice outside goldfish, where `//emulator/libs` does not exist.
     other_repo_remediation: str = ""
-    # Extra pattern the file must also contain for the rule to apply.
     file_hint: re.Pattern[str] | None = None
 
 

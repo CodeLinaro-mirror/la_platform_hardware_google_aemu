@@ -293,8 +293,6 @@ def decompose_next_disjuncts(
     inline_mod = root_module if root_module is not None else root_def.module_name
     if (root_module is not None and root_def.module_name != root_module and
             has_non_root_local_refs):
-        # Root NEXT is inherited from an EXTENDS module and references LOCAL
-        # definitions that would be out of scope inside the companion root `.tla`.
         padded = _pad_op_body(root_def)
         toks = tokenize_tla(padded, already_stripped=True)
         refs = frozenset({next_op}) | extract_ident_refs(toks)

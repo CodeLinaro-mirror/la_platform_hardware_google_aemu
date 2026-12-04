@@ -885,7 +885,6 @@
 
     let s = escapeHtml(String(rawText || ""));
 
-    // 1. Inline code spans (`...`) protected first with semantic token coloring
     s = s.replace(/`([^`\n]+)`/g, (_m, code) => {
       const tokCls = (state.diffColorScheme || "syntax_intraline") === "classic"
         ? ""
@@ -893,7 +892,6 @@
       return stash(`<code class="commit-md-inline-code${tokCls}">${code}</code>`);
     });
 
-    // 2. Explicit Markdown links [label](https://...) or [label](file:///...)
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_m, label, url) => {
       const bugId = _extractBugIdFromUrl(url);
       return stash(`<a class="ag-link" href="${url}" target="_blank" rel="noopener noreferrer"${_buildBugHoverAttrs(bugId)}>${label}</a>`);
@@ -902,13 +900,11 @@
       stash(`<span class="ag-link" title="${url}">${label}</span>`)
     );
 
-    // 3. Bare http/https URLs
     s = s.replace(/\b(https?:\/\/[^\s<)]+)/gi, (_m, url) => {
       const bugId = _extractBugIdFromUrl(url);
       return stash(`<a class="ag-link" href="${url}" target="_blank" rel="noopener noreferrer"${_buildBugHoverAttrs(bugId)}>${url}</a>`);
     });
 
-    // 4. Google & internal shortlinks (b/123456, ag/123456, go/slug, cl/123456, crbug.com/...)
     s = s.replace(/\bb\/(\d{6,12})\b/gi, (_m, id) =>
       stash(`<a class="ag-link" href="https://b.corp.google.com/issues/${id}" target="_blank" rel="noopener noreferrer"${_buildBugHoverAttrs(id)}>b/${id}</a>`)
     );
@@ -925,12 +921,10 @@
       stash(`<a class="ag-link" href="https://crbug.com/${id}" target="_blank" rel="noopener noreferrer">crbug.com/${id}</a>`)
     );
 
-    // 5. Gerrit Change-Id: I[0-9a-fA-F]{40}
     s = s.replace(/\b(I[0-9a-fA-F]{40})\b/g, (_m, changeId) =>
       stash(`<a class="ag-link commit-changeid-link" href="https://android-review.googlesource.com/q/${changeId}" onclick="onPgChangeIdLinkClick(event, '${changeId}')" title="Jump to or search change ${changeId} (Ctrl+Click to open in Gerrit)">${changeId}</a>`)
     );
 
-    // 6. Reviewer / author email addresses: &lt;user@domain.com&gt; or bare user@domain.com
     s = s.replace(/&lt;([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})&gt;/g, (_m, email) =>
       `&lt;${stash(`<a class="ag-link commit-email-link" href="mailto:${email}" onclick="onPgAuthorEmailClick(event, '${email}')" title="Filter dashboard by ${email} (Ctrl+Click to send email)">${email}</a>`)}&gt;`
     );
@@ -944,14 +938,12 @@
       );
     }
 
-    // 7. Bold (**text** or __text__), Strikethrough (~~text~~), and word-bounded Italic (*text* or _text_)
     s = s.replace(/\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/__([^\s_](?:[^_]*[^\s_])?)__/g, "<strong>$1</strong>");
     s = s.replace(/~~([^\s~](?:[^~]*[^\s~])?)~~/g, "<del>$1</del>");
     s = s.replace(/(^|[^*])\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[\s(])_([^\s_](?:[^_]*[^\s_])?)_(?=$|[\s.,;:!?)])/g, "$1<em>$2</em>");
 
-    // Restore stashed tokens (multi-pass for nested tokens like [`code`](url))
     for (let pass = 0; pass < 4 && s.includes("\x00MDTOK"); pass++) {
       s = s.replace(/\x00MDTOK(\d+)\x00/g, (_m, idx) => tokens[Number(idx)] || "");
     }
@@ -1052,7 +1044,6 @@
     const lineCl = Number(clNum || state.selectedClNumber || 0);
     const msgComments = getInlineCommentsForFile(lineCl, "/COMMIT_MSG");
 
-    // Extract first non-empty line as subject
     let i = 0;
     while (i < lines.length && !lines[i].trim()) i++;
     const subjectLine = i < lines.length ? lines[i] : "";
@@ -1106,14 +1097,12 @@
       const trimmed = line.trim();
       const curLn = i + 1;
 
-      // Blank line
       if (!trimmed) {
         flushPara();
         i++;
         continue;
       }
 
-      // Fenced code block (``` or ~~~)
       const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
       if (fenceMatch) {
         flushPara();
@@ -1145,7 +1134,6 @@
         continue;
       }
 
-      // Git / Gerrit trailer footer line
       if (_isFooterLine(line)) {
         flushPara();
         footerLines.push({ ln: curLn, text: line });
@@ -1156,7 +1144,6 @@
         flushFooters();
       }
 
-      // Horizontal rule
       if (/^(---|\*\*\*|___)\s*$/.test(trimmed)) {
         flushPara();
         rows.push({
@@ -1170,7 +1157,6 @@
         continue;
       }
 
-      // Markdown heading (# .. ####)
       const headingMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
       if (headingMatch) {
         flushPara();
@@ -1186,7 +1172,6 @@
         continue;
       }
 
-      // Blockquote (> ...)
       if (/^\s*>\s?/.test(line)) {
         flushPara();
         const qStartLn = curLn;
@@ -1208,7 +1193,6 @@
         continue;
       }
 
-      // Markdown table (| a | b | followed by |---|---|)
       if (
         trimmed.startsWith("|") &&
         i + 1 < lines.length &&
@@ -1240,7 +1224,6 @@
         continue;
       }
 
-      // Unordered or ordered list (-, *, +, •, 1.)
       const listMatch = line.match(/^(\s*)([-*+•]|\d+\.)\s+(.+)$/);
       if (listMatch) {
         flushPara();
@@ -2027,7 +2010,6 @@
   }
 
   function renderExpandSidebarButtonHtml() {
-    /* id="btnExpandSidebar" */
     const isStacked = typeof window !== "undefined" && (window.innerWidth || 1200) <= 720;
     const visible = Boolean(state.sidebarCollapsed || isStacked);
     return AemuGerritReact.renderExpandSidebarButtonHtml(visible, Number(state.visibleCommitCount || 0));
@@ -2787,7 +2769,6 @@
         };
       }
     } else {
-      // Fallback heuristic based on CR and PV
       const voterEntries = collectCrVoterEntriesForSr(c);
       let minVote = 0;
       for (let i = 0; i < voterEntries.length; i++) {
@@ -2937,7 +2918,6 @@
     if (c._cachedFullChangeHeaderKey === fullHeaderCacheKey && typeof c._cachedFullChangeHeaderHtml === "string") {
       return c._cachedFullChangeHeaderHtml;
     }
-    /* class="pg-change-number commit-cl-id" */
     let titleBarHtml = (c._cachedTitleBarKey === titleBarCacheKey) ? c._cachedTitleBarHtml : undefined;
     if (titleBarHtml === undefined) {
       titleBarHtml = AemuGerritReact.renderPgChangeHeaderTitleBarHtml({
@@ -3342,7 +3322,6 @@
       return c._cachedSubTogetherPeers;
     }
 
-    // 1. If change already has explicit submitted_together data from Gerrit REST API
     if (Array.isArray(c.submitted_together) && c.submitted_together.length > 0) {
       const peers = [];
       const seen = new Set();
@@ -3378,7 +3357,6 @@
       }
     }
 
-    // 2. Compute submitted together peers based on Gerrit submit rules (Topic + Stack dependencies)
     const map = new Map();
     const consider = (x) => {
       if (!x) return;
@@ -3391,18 +3369,15 @@
       map.set(xNum, x);
     };
 
-    // Add current change if not merged/abandoned
     const curStatus = String(c.status || "").toUpperCase();
     if (curStatus !== "MERGED" && !c.is_merged && curStatus !== "ABANDONED" && !c.is_abandoned) {
       map.set(curNum, c);
     }
 
-    // Add open stack commits (in Gerrit, submitting in a relation chain submits all open ancestor/descendant changes in the stack)
     if (st && Array.isArray(st.commits)) {
       st.commits.forEach(commit => consider(commit));
     }
 
-    // Add open topic peers (in Gerrit, submit whole topic submits all open changes sharing the topic)
     const topicPeers = getPgTopicPeers(c);
     topicPeers.forEach(peer => consider(peer));
 
@@ -4003,7 +3978,7 @@
 
   function onPgChangeIdLinkClick(event, changeId) {
     if (event && (event.ctrlKey || event.metaKey)) {
-      return; // Allow new tab navigation to android-review.googlesource.com/q/<changeId>
+      return;
     }
     if (event && typeof event.preventDefault === "function") {
       event.preventDefault();
@@ -4013,7 +3988,6 @@
     }
     if (!changeId) return;
 
-    // Check if changeId exists in state.commits or state.changes
     const commits = state.commits || state.changes || [];
     const foundCl = commits.find(c =>
       c.change_id === changeId ||
@@ -4028,13 +4002,12 @@
       return;
     }
 
-    // Otherwise apply search query to filter dashboard
     filterDashboardByChangeId(changeId);
   }
 
   function onPgAuthorEmailClick(event, email) {
     if (event && (event.ctrlKey || event.metaKey)) {
-      return; // Allow default mailto: launch
+      return;
     }
     if (event && typeof event.preventDefault === "function") {
       event.preventDefault();
@@ -4185,7 +4158,6 @@
         body: JSON.stringify(payload),
       });
     } catch (_e) {
-      // Optimistic update retained
     }
   }
 
@@ -4635,12 +4607,10 @@
     const bundle = (state.diffsByCl && state.diffsByCl[num]) || null;
 
     if (clObj && typeof document !== "undefined" && document) {
-      // 1. Header status badge & actions
       const hdrEl = document.getElementById(`pgChangeHeader-${num}`);
       if (hdrEl && typeof renderPgChangeHeaderHtml === "function") {
         hdrEl.outerHTML = renderPgChangeHeaderHtml(clObj, bundle);
       }
-      // 2. Rebase notice banner
       const bannerEl = document.getElementById(`pgRebaseNoticeBanner-${num}`);
       const newBannerHtml = (typeof renderPgRebaseNoticeBannerHtml === "function")
         ? renderPgRebaseNoticeBannerHtml(clObj, bundle)
@@ -4666,7 +4636,6 @@
           }
         }
       }
-      // 3. Sidebar dashboard row status tag & card conflict classes
       const statusTagHtml = (typeof renderPgStatusTagHtml === "function") ? renderPgStatusTagHtml(clObj) : "";
       const statusSlotEl = document.getElementById(`pgStatusSlot-${num}`);
       if (statusSlotEl) {
@@ -4688,7 +4657,6 @@
           if (slot) slot.innerHTML = statusTagHtml;
         }
       });
-      // 4. Relation chain slot: update all visible relation chains
       const relChains = document.querySelectorAll(`[id^="pgRelationSlot-"]`);
       relChains.forEach(relSlot => {
         const slotClNum = Number(relSlot.id.replace("pgRelationSlot-", ""));
@@ -4697,17 +4665,14 @@
           relSlot.innerHTML = renderPgRelationChainHtml(parentCl);
         }
       });
-      // 5. Submit requirements slot
       const srSlotEl = document.getElementById(`pgSrSlot-${num}`);
       if (srSlotEl && typeof renderPgSubmitRequirementsHtml === "function") {
         srSlotEl.innerHTML = renderPgSubmitRequirementsHtml(clObj);
       }
-      // 6. File list table wrap (update conflict pills)
       const fileTableWrap = document.querySelector(`#pgFilesTabPane-${num} .pg-file-list-table-wrap`);
       if (fileTableWrap && typeof renderPgFileListHtml === "function") {
         fileTableWrap.outerHTML = renderPgFileListHtml(clObj, bundle);
       }
-      // 7. Submit buttons state
       if (typeof syncSubmitClButtonsDom === "function") {
         syncSubmitClButtonsDom(getActiveCommitsForDiff());
       }
@@ -5701,4 +5666,3 @@
       footerStats.textContent = `${seq.reviewed_commits} of ${seq.total_commits} reviewed · ${seq.seq_ready_count} of ${seq.total_commits} ready in sequence`;
     }
   }
-

@@ -134,7 +134,6 @@ class BuganizerServiceTest(unittest.TestCase):
                 cache_file=cache_file,
             )
 
-            # 1. Batch fetch populates memory + disk cache
             runner.queue_response(
                 stdout=(
                     "Issue ID: 485291270\n"
@@ -150,12 +149,10 @@ class BuganizerServiceTest(unittest.TestCase):
             )
             self.assertTrue(cache_file.is_file())
 
-            # Subsequent get_issue hits cache without invoking subprocess
             cached = svc.get_issue("485291270")
             self.assertIsNotNone(cached)
             self.assertEqual(len(runner.calls), 1)
 
-            # 2. Create issue (dry_run vs real)
             req = CreateBugRequest(
                 title="[Crash] New issue_测试_🚀",
                 description="Detailed stack trace_é",
@@ -173,7 +170,6 @@ class BuganizerServiceTest(unittest.TestCase):
             self.assertEqual(real_created.issue_id, "499999999")
             self.assertEqual(real_created.status, "ASSIGNED")
 
-            # 3. Add comment & update title
             runner.queue_response(stdout="Comment added\n")
             comment = svc.add_comment("499999999", "Root cause identified_🚀")
             self.assertEqual(comment.body, "Root cause identified_🚀")
@@ -185,7 +181,6 @@ class BuganizerServiceTest(unittest.TestCase):
             assert updated is not None
             self.assertEqual(updated.title, "[Crash] Updated title_测试")
 
-            # 4. Subprocess failure raises SubprocessError instead of returning []
             runner.queue_response(
                 returncode=1, stderr="PERMISSION_DENIED: LOAS expired"
             )

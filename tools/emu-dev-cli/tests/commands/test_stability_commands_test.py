@@ -105,7 +105,6 @@ class StabilityCommandsTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(comp_out))
             self.assertTrue(os.path.isfile(comp_md))
 
-            # Verify command validates both artifacts
             v_args = parser.parse_args([
                 "stability",
                 "verify",
@@ -118,7 +117,6 @@ class StabilityCommandsTest(unittest.TestCase):
             v_res = v_cmd.execute(v_args, None)
             self.assertTrue(v_res.ok)
 
-            # Missing JSON raises ExecutionError
             bad_args = parser.parse_args([
                 "stability",
                 "verify",

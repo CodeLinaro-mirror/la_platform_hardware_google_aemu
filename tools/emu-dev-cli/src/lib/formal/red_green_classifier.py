@@ -70,17 +70,11 @@ _ZERO_TESTS_RC0_RULES: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("cargo_zero_tests", _c(r"(?m)^running 0 tests\s*$")),
 )
 
-# Prevents multi-crate Cargo/Go runs (e.g. `running 0 tests` doc-test banner or
-# `[no test files]` package after passing unit tests) from false rejections.
 _POSITIVE_TESTS_RE: Final[re.Pattern[str]] = _c(
     r"(?m)(?:test result:\s+ok\.\s+[1-9]\d*\s+passed|---\s+PASS:\s+\S+|"
     r"^ok\s+\S+\s+[0-9.]+s\b|^(?:@[^\s/]+)?//\S+\s+PASSED in\b|"
     r"Ran [1-9]\d* tests? in\b|\b[1-9]\d*\s+passed\b)")
 
-# Evaluated strictly BEFORE `_ASSERTION_RULES` so build/import/syntax/collection
-# failures never masquerade as valid RED assertion failures. Python exception
-# rules anchor at line start (`:` required) so `AssertionError: ImportError not
-# raised` stays classified as an assertion failure.
 _ERROR_RULES: Final[tuple[_Rule, ...]] = (
     ("python_syntax_error", FailureKind.SYNTAX_ERROR,
      _c(r"(?m)^\s*(?:E\s+)?(?:[A-Za-z0-9_.]+\.)?"
@@ -165,8 +159,6 @@ _ERROR_RULES: Final[tuple[_Rule, ...]] = (
         r"JVM crash)")),
 )
 
-# Restrict `SIGABRT` (`-6` / `134`) matching strictly to explicit abort-assert
-# markers so a heap/runtime abort after a prior log line stays INFRA_CRASH.
 _SIGABRT_ASSERT_RULES: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("c_assert_failed", _c(r"Assertion\s+[`'\"].+[`'\"]\s+failed\.")),
     ("rust_panicked_assertion",
@@ -191,8 +183,6 @@ _ASSERTION_RULES: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         r"throw|have|include)\b")),
     ("jest_expected_received",
      _c(r"(?m)^\s*Expected:\s+[^\n]+\r?\n\s*Received:\s+")),
-    # Exclude opaque Bazel `FAIL: //pkg:target` / `FAIL: @repo//pkg:target`
-    # summary lines so failures hiding logs in test.log fail closed.
     ("fail_colon_line",
      _c(r"(?m)^(?:---\s+FAIL:\s+\S+|FAIL:\s+(?!//|@[^\s/]*//)\S+)")),
     ("pytest_failed_summary",

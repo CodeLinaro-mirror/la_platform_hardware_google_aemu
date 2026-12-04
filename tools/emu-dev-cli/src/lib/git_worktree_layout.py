@@ -348,8 +348,6 @@ def discover_layout_with_config(
                 "Verify the worktree's 'commondir' file points to the main "
                 "repository's '.git' directory."),
         )
-    # Pass `config.worktree` unconditionally; `load_git_config` checks
-    # `extensions.worktreeConfig` so main worktrees are handled too.
     config = load_git_config(commondir / "config",
                              worktree_config_path=gitdir / "config.worktree")
     head_raw = read_head_raw(gitdir) if (gitdir / "HEAD").is_file() else ""

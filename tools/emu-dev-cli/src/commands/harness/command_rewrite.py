@@ -43,8 +43,6 @@ from core.shell_segments import (
 )
 
 _BAZEL_EXES: Final[frozenset[str]] = frozenset({"bazel", "bazelisk"})
-# Boolean Bazel startup flags (both `--<name>` and negated `--no<name>` accept
-# no separate operand token when written without `=`).
 _BAZEL_BOOL_STARTUP_NAMES: Final[frozenset[str]] = frozenset({
     "autodetect_server_javabase",
     "batch",
@@ -70,7 +68,6 @@ _BAZEL_BOOL_STARTUP_NAMES: Final[frozenset[str]] = frozenset({
 _BAZEL_BOOL_STARTUP_FLAGS: Final[frozenset[str]] = frozenset(
     {f"--{n}" for n in _BAZEL_BOOL_STARTUP_NAMES}
     | {f"--no{n}" for n in _BAZEL_BOOL_STARTUP_NAMES})
-# Explicit allowlist of Bazel startup flags that consume the following token.
 _BAZEL_VALUE_STARTUP_FLAGS: Final[frozenset[str]] = frozenset({
     "--bazelrc",
     "--blazerc",
@@ -132,7 +129,6 @@ def _find_bazel_test_insert_offset(
             return None
         if lit != "test":
             return None
-        # Check remaining Bazel options before `--` for existing `--test_output`.
         for rest in toks[idx + 1:]:
             if (not rest.has_dynamic_expansion and
                     rest.unquoted_literal_value == "--"):

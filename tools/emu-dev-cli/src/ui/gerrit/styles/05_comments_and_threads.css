@@ -166,7 +166,6 @@
 .diff-inline-comment.resolved {
   border-left-color: var(--g-green);
 }
-/* PolyGerrit Resolved Comments Visibility & Stepper */
 .pg-hide-resolved .diff-inline-comment.resolved {
   display: none !important;
 }
@@ -696,7 +695,6 @@
 .diff-inline-comment.collapsed .diff-inline-comment-head {
   margin-bottom: 0;
 }
-/* PolyGerrit In-Thread Navigation Controls (<gr-thread-nav>) */
 .pg-thread-nav {
   display: inline-flex;
   align-items: center;

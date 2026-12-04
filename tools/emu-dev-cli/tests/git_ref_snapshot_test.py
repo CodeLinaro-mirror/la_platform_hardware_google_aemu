@@ -82,7 +82,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                         "refs/heads/café/feature-🚀": c1,
                     },
                     peeled={"refs/tags/v1": c1})
-                # Loose ref shadows stale packed-refs entry.
                 repo.write_loose_ref("refs/heads/shadow", c2)
                 repo.write_loose_ref("refs/remotes/m/emu-main-next",
                                      "ref: refs/heads/shadow")
@@ -110,7 +109,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                 self.assertFalse(snap.is_unborn)
                 self.assertEqual(snap.head_oid, c1)
                 self.assertIsNone(snap.head_branch)
-                # Cached O(1) MappingProxyType views.
                 self.assertIsInstance(snap.heads, MappingProxyType)
                 self.assertIs(snap.heads, snap.heads)
                 self.assertIsInstance(snap.remotes, MappingProxyType)
@@ -131,12 +129,10 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                 self.assertTrue(
                     any(b == "shadow" for b, _ in snap.iter_local_branches()))
 
-                # Loose tag clears stale packed peeled entry on shadow.
                 repo.write_loose_ref("refs/tags/v1", c2)
                 self.assertNotIn("refs/tags/v1",
                                  load_git_ref_snapshot(wt_path).peeled_tags)
 
-                # Linked worktree-local private ref under gitdir/refs.
                 wt_pin = snap.layout.gitdir / "refs" / "worktree" / "pin"
                 wt_pin.parent.mkdir(parents=True, exist_ok=True)
                 wt_pin.write_text(c2 + "\n", encoding="utf-8")
@@ -280,7 +276,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                 self.assertEqual(io_err.exception.error_code,
                                  "PACKED_REFS_READ_ERROR")
 
-            # Oversized / invalid UTF-8 / escaping symlink files are skipped.
             rdir = root / "refs" / "heads"
             rdir.mkdir(parents=True)
             (rdir / "binary").write_bytes(b"\xff\xfe\x00")
@@ -315,7 +310,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 with TempGitRepo(ref_format="files") as repo:
                     if mode == "extension":
-                        # Test missing repositoryformatversion append branch.
                         cfg = repo.resolve_common_dir() / "config"
                         cfg.write_text("[core]\n\tbare = false\n",
                                        encoding="utf-8")
@@ -413,15 +407,14 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
             fake = FakeProcessRunner()
             fake.queue_response(returncode=129,
                                 stderr="error: unknown option `ref-format'")
-            fake.queue_response(returncode=0)  # fallback init
-            fake.queue_response(returncode=0)  # user.name
-            fake.queue_response(returncode=0)  # user.email
+            fake.queue_response(returncode=0)
+            fake.queue_response(returncode=0)
+            fake.queue_response(returncode=0)
             svc = ProdGitService(process_runner=fake)
             old = TempGitRepo(root / "old", git_service=svc, ref_format="files")
             old.init(initial_commit_msg=None, initial_branch="main")
             self.assertEqual(fake.calls[1].args, ("git", "init", "-b", "main"))
 
-            # Non-ref-format init error raises rather than falling back.
             fake_err = FakeProcessRunner()
             fake_err.queue_response(returncode=128, stderr="permission denied")
             with self.assertRaises(Exception):
@@ -431,8 +424,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                     ref_format="files",
                 ).init(initial_commit_msg=None)
 
-            # Relative gitdir, auto-named linked worktrees, set_config --add,
-            # and write_symbolic_ref helper coverage.
             with TempGitRepo(ref_format="files") as r_helpers:
                 r_helpers.set_config("remote.m.url", "https://a.example/x")
                 r_helpers.set_config("remote.m.url",
@@ -483,12 +474,10 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             repo.create_branch("feat", checkout=True)
             c2 = repo.commit_file("a.txt", "1\n", "c2\n\nBug: 1\nTest: N/A")
             c3 = repo.commit_file("b.txt", "2\n", "c3\n\nBug: 1\nTest: N/A")
-            # Annotated tag pointing to c2 (tag object OID != commit OID c2!).
             repo.git.run_git(
                 ["tag", "-a", "v_annot", "-m", "annotated tag", c2],
                 cwd=repo.path,
                 check=True)
-            # Point mutable local @{upstream} at c2 (WRONG base!).
             repo.create_branch("fake-up", start_point=c2)
             repo.set_config("branch.feat.remote", "goog")
             repo.set_config("branch.feat.merge", "refs/heads/fake-up")
@@ -508,7 +497,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(r1.push_options, ("topic=t",))
             self.assertTrue(r1.is_forced_src)
 
-            # Annotated tag peels to commit c2 cleanly (both loose & packed!).
             rt_loose = resolve_remote_target_merge_base(snap, "goog",
                                                         "refs/for/studio-main",
                                                         "v_annot")
@@ -520,7 +508,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 "refs/tags/v_annot")
             self.assertEqual(rt_packed.src_oid, c2)
 
-            # Literal 40-hex commit OID MUST be verified against Git odb!
             r_oid = resolve_remote_target_merge_base(snap, "goog",
                                                      "refs/for/studio-main", c2)
             self.assertEqual(r_oid.src_oid, c2)
@@ -529,7 +516,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                                                  "refs/for/studio-main", SHA1_C)
             self.assertEqual(bogus_oid.exception.error_code, "INVALID_SRC_REV")
 
-            # Rewritten raw URL canonicalizes to `goog`.
             r2 = resolve_remote_target_merge_base(
                 snap,
                 "rpc://googleplex-android/platform/aemu.git",
@@ -539,7 +525,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(r2.remote_name, "goog")
             self.assertEqual(r2.src_oid, c2)
 
-            # Tier (a) MUST reject symref traversing out to refs/heads/*!
             repo.write_loose_ref("refs/remotes/goog/evil-branch",
                                  "ref: refs/heads/feat")
             snap_evil = load_git_ref_snapshot(repo.path)
@@ -549,7 +534,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(e_evil.exception.error_code,
                              "REMOTE_TARGET_NOT_FOUND")
 
-            # Reject leading '-' option injection & malformed src revs.
             for bad_src in ("", "^HEAD", "+", "-all", "--verify", "+--all",
                             "refs/heads/does_not_exist"):
                 with self.subTest(bad_src=bad_src):
@@ -559,7 +543,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     self.assertEqual(err.exception.error_code,
                                      "INVALID_SRC_REV")
 
-            # Branch tracking local self-remote aliases rejected.
             for bad_rem in (".", ".git", "sub/.."):
                 with self.subTest(bad_rem=bad_rem):
                     repo.set_config("branch.feat.remote", bad_rem)
@@ -598,10 +581,9 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(by_branch["on_alt"].resolution.remote_name, "alt")
             self.assertEqual(by_branch["on_alt"].ahead_count, 1)
 
-            # Raises GitRefSnapshotError when `rev-list --count` fails.
             fake = FakeProcessRunner()
-            fake.queue_response(stdout=base_sha + "\n")  # main merge-base
-            fake.queue_response(stdout=base_sha + "\n")  # on_alt merge-base
+            fake.queue_response(stdout=base_sha + "\n")
+            fake.queue_response(stdout=base_sha + "\n")
             fake.queue_response(returncode=128, stderr="corrupt odb")
             with self.assertRaises(GitRefSnapshotError) as rl_err:
                 list_ahead_branches(snap,
@@ -671,8 +653,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(lookup_gerrit_project_name(ext_wt),
                                  "platform/hardware/google/aemu")
 
-                # Remote omitted + explicit dst_for_ref MUST auto-load .repo
-                # manifest & map alias="goog-alias"!
                 m_path = proj_git / "refs" / "remotes" / "m" / "emu-main-next"
                 m_path.parent.mkdir(parents=True, exist_ok=True)
                 m_path.write_text(c1 + "\n", encoding="utf-8")
@@ -683,8 +663,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(res_alias.resolution_tier, "manifest_m_ref")
                 self.assertEqual(res_alias.merge_base_oid, c1)
 
-                # Stale refs/remotes/m/ OID (c2 != pinned c1) MUST fall through
-                # to verified pinned `manifest_project.revision` c1!
                 m_path.write_text(c2 + "\n", encoding="utf-8")
                 res_stale = resolve_remote_target_merge_base(
                     load_git_ref_snapshot(ext_wt), "goog-alias",
@@ -693,7 +671,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                                  "manifest_pinned_revision")
                 self.assertEqual(res_stale.remote_target_oid, c1)
 
-                # 2-hop symref escaping to refs/heads/* MUST be rejected!
                 hop = proj_git / "refs" / "remotes" / "goog-alias" / "tmp"
                 hop.parent.mkdir(parents=True, exist_ok=True)
                 hop.write_text("ref: refs/heads/work\n", encoding="utf-8")
@@ -705,7 +682,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(res_hop_esc.resolution_tier,
                                  "manifest_pinned_revision")
 
-                # Wrong branch & wrong remote fail closed.
                 with self.assertRaises(GitRefSnapshotError) as wb:
                     resolve_remote_target_merge_base(snap, "goog-alias",
                                                      "refs/for/other-branch",
@@ -720,7 +696,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(wr.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
 
-                # Missing project remote (`proj_remote_name` None) fails closed.
                 no_rem_proj = RepoProject(name="p",
                                           path="hardware/google/aemu",
                                           revision=c1)
@@ -734,7 +709,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(nr_err.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
 
-                # Missing pinned OID fails closed.
                 miss_pin = RepoProject(name="p",
                                        path="hardware/google/aemu",
                                        remote="goog-alias",
@@ -748,7 +722,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(mp.exception.error_code,
                                  "PINNED_REVISION_NOT_FOUND")
 
-                # Valid multi-hop remote symref leaf checked against alias.
                 m_path.write_text("ref: refs/remotes/goog-alias/studio-main\n",
                                   encoding="utf-8")
                 msnap = load_repo_manifest_snapshot(ws)
@@ -769,7 +742,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(unp.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
 
-                # merge-base failure raises MERGE_BASE_NOT_FOUND.
                 fake_mb = FakeProcessRunner()
                 fake_mb.queue_response(returncode=1, stderr="unrelated")
                 with self.assertRaises(GitRefSnapshotError) as mb:
@@ -810,7 +782,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     lookup_gerrit_project_name(ext_wt,
                                                manifest_snapshot=m_empty))
 
-            # Explicit manifest_snapshot matched via commondir inside .repo.
             ws_repo = _make_repo_ws(
                 root / "ws_repo",
                 manifest_xml='<manifest><remote name="goog" fetch=".."/>'
@@ -833,7 +804,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     lookup_gerrit_project_name(ext_tag,
                                                manifest_snapshot=msnap_tag),
                     "platform/via-proj")
-                # Bare repo commondir with no manifest and no branch target.
                 bare_dir = root / "bare.git"
                 bare_dir.mkdir()
                 r_tag.git.run_git(
@@ -858,8 +828,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                                                      c_tag)
                 self.assertIn(bare_err.exception.error_code,
                               ("INVALID_SRC_REV", "MISSING_TARGET_BRANCH"))
-                # Negative/unmapped fetch refspec returns None in Tier (a)
-                # and unpinned tag revision fails closed in Tier (b).
                 t_snap = load_git_ref_snapshot(ext_tag)
                 with self.assertRaises(GitRefSnapshotError) as unmap_err:
                     resolve_remote_target_merge_base(
@@ -879,7 +847,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                         manifest_snapshot=msnap_tag)
                 self.assertEqual(tag_err.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
-                # Missing target branch when no manifest exists.
                 with TempGitRepo(root / "plain_no_m", ref_format="files") as rp:
                     rp.set_config("remote.goog.url",
                                   "https://code.example/plain")
@@ -890,7 +857,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     self.assertEqual(mb_err.exception.error_code,
                                      "REMOTE_TARGET_NOT_FOUND")
 
-            # Symlinked `commondir/config` inside `.repo/projects/...` fallback.
             ws2 = _make_repo_ws(
                 root / "ws2",
                 manifest_xml='<manifest>'

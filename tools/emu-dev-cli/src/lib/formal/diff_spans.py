@@ -60,8 +60,6 @@ def _open_git_file_builder(
     except FormalGateError as exc:
         if exc.error_code != "AMBIGUOUS_DIFF_HEADER":
             raise
-        # Defer resolution so real `git diff -M` renames of paths containing
-        # `' b/'` can resolve via `rename from`/`rename to` or `---`/`+++`.
         return FileBuilder(
             has_git_header=True,
             git_header_raw=line,
@@ -129,9 +127,6 @@ def _start_hunk(cur: FileBuilder, line: str, line_no: int) -> None:
                         1 if prev.old_count > 0 else prev.old_start)
         prev_new_end = (prev.new_start + prev.new_count -
                         1 if prev.new_count > 0 else prev.new_start)
-        # In `-U0` pure insertion/deletion hunks, a zero-count start denotes the
-        # anchor line immediately before the edit, so it may legally equal the
-        # preceding hunk's last line (`<`), while non-empty hunks cannot (`<=`).
         old_bad = (old_start <= prev_old_end
                    if old_count > 0 else old_start < prev_old_end)
         new_bad = (new_start <= prev_new_end
@@ -161,7 +156,6 @@ def _start_hunk(cur: FileBuilder, line: str, line_no: int) -> None:
 def _consume_git_binary_line(cur: FileBuilder, line: str, line_no: int) -> bool:
     """Consumes one `GIT binary patch` line; returns False on bare `--- `."""
     if not line:
-        # Blank line terminates the active literal/delta base85 stanza.
         cur.in_binary_stanza = False
         return True
     if GIT_BINARY_STANZA_RE.match(line):

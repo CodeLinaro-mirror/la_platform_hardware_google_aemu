@@ -193,7 +193,6 @@ _LABEL_SHORT_NAMES: dict[str, str] = {
 }
 
 
-
 def extract_bug_ids_from_change(change: dict[str, Any]) -> list[str]:
     """Extracts deduplicated numeric Buganizer IDs from a Gerrit change's commit message and subject."""
     cur_rev = change.get("current_revision", "")
@@ -331,7 +330,6 @@ def parse_bug_render_output(raw_text: str, fallback_id: str = "") -> dict[str, A
     result["description"] = full_desc
     result["details_loaded"] = bool(result.get("title") or full_desc)
     return result
-
 
 
 def parse_gerrit_timestamp(raw_ts: str | None) -> datetime | None:
@@ -640,12 +638,10 @@ def _extract_attention_metadata(
         matching_viewer_detail = next(d for d in attention_details if d["is_viewer"])
         waiting_display = matching_viewer_detail.get("waiting_display", "")
 
-    # Sort details: viewer first if present, then alphabetical by short/name
     attention_details.sort(key=lambda d: (0 if d["is_viewer"] else 1, d["short"].lower()))
 
     history_entries = _extract_attention_set_history(change, now_dt)
 
-    # Cross-reference history entries to enrich missing actor_name or reason
     for detail in attention_details:
         if detail.get("actor_name") and detail.get("reason"):
             continue
@@ -1152,7 +1148,6 @@ def _extract_human_involvement(
     return involvement
 
 
-
 def build_approval_slots(
     human_cr2: list[dict[str, Any]],
     required_cr2_count: int,
@@ -1237,7 +1232,6 @@ def _enrich_submit_requirements(
         ovr_passing = [str(a) for a in (ovr_res.get("passing_atoms") or [])]
         ovr_failing = [str(a) for a in (ovr_res.get("failing_atoms") or [])]
 
-        # Adjust Code-Review status if our 2-human approval rule requires more +2s or blocked by -2
         if name == "Code-Review":
             if has_negative_cr:
                 status = "BLOCKED"
@@ -1265,7 +1259,6 @@ def _enrich_submit_requirements(
             "override_failing_atoms": ovr_failing,
         })
 
-    # If Code-Review was not in raw submit_requirements, synthesize it
     if "Code-Review" not in seen_names:
         cr_status = "BLOCKED" if has_negative_cr else ("SATISFIED" if len(human_cr2) >= required_cr2_count and required_cr2_count > 0 else "UNSATISFIED")
         cr_passing: list[str] = [f"Code-Review +2 ({v.get('name') or v.get('short')})" for v in human_cr2]
@@ -1294,7 +1287,6 @@ def _enrich_submit_requirements(
         })
         seen_names.add("Code-Review")
 
-    # If Presubmit-Verified was not in raw submit_requirements, synthesize it
     if "Presubmit-Verified" not in seen_names:
         ps_status_val = presubmit_info.get("presubmit_status")
         if ps_status_val == "passed" or pv_score >= 1 or change.get("presubmit_vetted"):
@@ -1329,7 +1321,6 @@ def _enrich_submit_requirements(
         })
         seen_names.add("Presubmit-Verified")
 
-    # If change has a Verified label in change['labels'] and not already in requirements:
     labels = change.get("labels") or {}
     if "Verified" in labels and "Verified" not in seen_names:
         v_label = labels.get("Verified") or {}
@@ -1869,7 +1860,6 @@ def group_changes_into_stacks(enriched_changes: list[dict[str, Any]]) -> list[di
     visited: set[int] = set()
     stacks: list[dict[str, Any]] = []
 
-    # 1. Group explicit topics first
     by_topic: dict[str, list[dict[str, Any]]] = {}
     for c in enriched_changes:
         topic = (c.get("topic") or "").strip()
@@ -1892,7 +1882,6 @@ def group_changes_into_stacks(enriched_changes: list[dict[str, Any]]) -> list[di
             "commits": ordered,
         })
 
-    # 2. Group remaining parent-child git chains
     for c in enriched_changes:
         if c["number"] in visited:
             continue
@@ -1953,7 +1942,6 @@ def _order_chain(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item["number"] not in seen:
             ordered.append(item)
     return ordered
-
 
 
 def _normalize_viewer_email(raw_value: str | None) -> str:

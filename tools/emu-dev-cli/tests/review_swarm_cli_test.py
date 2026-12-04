@@ -72,8 +72,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"element\[0\] of type str"):
             review_swarm_cli.attach_cli_aggregation({}, str(bad_elem), {})
 
-        # Full-scope legacy manifest omitting `removed_lines_by_file` derives
-        # deleted-file lines automatically so parent-side findings survive.
         del_diff = (
             "diff --git a/gone_测试.cc b/gone_测试.cc\n"
             "deleted file mode 100644\n"
@@ -139,7 +137,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
         )
         self.assertIn("Aggregated 1 diff-bounded finding(s)", payload["summary"])
 
-        # Same-dir cache skips redundant mirror write cleanly.
         same_dir_payload: dict[str, Any] = {
             "target_id": "deadbeef",
             "manifest_path": str(manifest_path),
@@ -156,7 +153,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
             (mirror / GERRIT_REVIEW_PAYLOAD_FILENAME).resolve(),
         )
 
-        # Without output_dir or manifest_path, writes no files and attaches summary.
         no_out: dict[str, Any] = {
             "target_type": "git_commit",
             "target_id": "deadbeef",
@@ -167,8 +163,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
         self.assertNotIn("report_md_path", no_out)
         self.assertEqual(no_out["aggregated"]["blocking_count"], 1)
 
-        # Explicit None / blank `output_dir` must skip artifact persistence
-        # instead of creating `./None/` or writing into CWD.
         for blank_out in (None, "", "   "):
             payload_blank: dict[str, Any] = {
                 "target_type": "git_commit",
@@ -186,7 +180,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
             mock_persist.assert_not_called()
             self.assertNotIn("report_md_path", payload_blank)
 
-        # Direct call to `persist_cli_aggregated_artifacts` rejects blank/invalid output_dir.
         for bad_out in (None, "", "   ", 123):
             with self.assertRaisesRegex(ValueError, "output_dir"):
                 review_swarm_cli.persist_cli_aggregated_artifacts(
@@ -195,7 +188,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "output_dir"):
             review_swarm_cli.persist_cli_aggregated_artifacts({}, {}, [], {}, {})
 
-        # Non-object JSON manifest files (`[]`, `null`) fail with a descriptive ValueError.
         for bad_label, body, expected_type in (
             ("list_manifest.json", "[]", "list"),
             ("null_manifest.json", "null", "NoneType"),
@@ -286,7 +278,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
                     "reason": "ren",
                 }]
             }
-            # Direct re-use of pre-indexed candidates matches default re-index.
             verified, s2_counts = review_swarm_cli.apply_manifest_stage2_verification(
                 manifest, norm, verdict, indexed_candidates=cands
             )
@@ -297,7 +288,6 @@ class ReviewSwarmCliTest(unittest.TestCase):
             self.assertEqual(c_default, s2_counts)
             self.assertEqual(v_default, verified)
 
-            # Without a Git provider, downgrade_pre_existing fails closed.
             no_repo_manifest = {**manifest, "target_type": "gerrit_cl"}
             _, remote_counts = review_swarm_cli.apply_manifest_stage2_verification(
                 no_repo_manifest, norm, verdict, indexed_candidates=cands

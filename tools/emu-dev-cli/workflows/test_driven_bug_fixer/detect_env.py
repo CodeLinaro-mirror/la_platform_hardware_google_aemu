@@ -96,7 +96,6 @@ def detect_environment(start_path: Path, branch_hint: Optional[str] = None) -> D
     config = load_config()
     source_dirs = config.get("source_directories", {})
 
-    # 1. Check if branch_hint is specified
     if branch_hint and branch_hint in source_dirs and source_dirs[branch_hint]:
         b_root = Path(source_dirs[branch_hint]).resolve()
         if branch_hint == "emu-main-dev":
@@ -114,7 +113,6 @@ def detect_environment(start_path: Path, branch_hint: Optional[str] = None) -> D
                 "compile-cmd": "bazel build @goldfish//emulator/launcher:launch_emulator",
             }
 
-    # 2. Check if current working path is inside any registered source directory in emu-dev-cli.json
     dev_dir = source_dirs.get("emu-main-dev")
     if dev_dir and _is_subpath_or_equal(curr, Path(dev_dir)):
         b_root = Path(dev_dir).resolve()
@@ -135,10 +133,8 @@ def detect_environment(start_path: Path, branch_hint: Optional[str] = None) -> D
             "compile-cmd": "bazel build @goldfish//emulator/launcher:launch_emulator",
         }
 
-    # 3. Fallback to filesystem marker inspection (for test environments or unregistered repos)
     candidates = [curr] + list(curr.parents)
     for p in candidates:
-        # emu-main-dev root check: external/qemu/android/build/python/cmake.py
         if (p / "external" / "qemu" / "android" / "build" / "python" / "cmake.py").is_file():
             return {
                 "env-type": "emu-main-dev",
@@ -147,7 +143,6 @@ def detect_environment(start_path: Path, branch_hint: Optional[str] = None) -> D
                 "compile-cmd": "cd external/qemu && python3 android/build/python/cmake.py --task Compile",
             }
 
-        # Subdirectory inside external/qemu
         if (p / "android" / "build" / "python" / "cmake.py").is_file() and p.name == "qemu":
             repo_root = p.parent.parent if p.parent.name == "external" else p
             return {
@@ -157,7 +152,6 @@ def detect_environment(start_path: Path, branch_hint: Optional[str] = None) -> D
                 "compile-cmd": "cd external/qemu && python3 android/build/python/cmake.py --task Compile",
             }
 
-        # emu-main-next check: MODULE.bazel or WORKSPACE with goldfish
         if (p / "MODULE.bazel").is_file() or (p / "WORKSPACE").is_file():
             if (p / "hardware" / "generic" / "goldfish").is_dir() or (p / "hardware" / "google" / "aemu").is_dir():
                 return {
@@ -167,7 +161,6 @@ def detect_environment(start_path: Path, branch_hint: Optional[str] = None) -> D
                     "compile-cmd": "bazel build @goldfish//emulator/launcher:launch_emulator",
                 }
 
-    # 4. Generic git checkout (for testing/mocking)
     for p in candidates:
         if (p / ".git").exists():
             return {
@@ -233,8 +226,6 @@ def seed_test_target_file(
         raise ValueError("test-cmd must not contain NUL bytes.")
     if not test_cmd.strip():
         return target
-    # Validate the exact LF-terminated payload size before tokenizing so
-    # written files always round-trip inside `read_test_target_file`.
     cleaned, _, cmd_err = validate_test_command(
         test_cmd,
         source="test-cmd",

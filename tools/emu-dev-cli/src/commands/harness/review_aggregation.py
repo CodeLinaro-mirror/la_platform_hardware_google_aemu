@@ -30,9 +30,6 @@ from lib.formal.stage0_tree_checks import BAZEL_SYNTAX_ERROR_CODE
 REUSE_SPECIALIST_NAME: str = "duplication-and-reuse-auditor"
 ERROR_SPECIALIST_NAME: str = "error-messages-and-statusor-auditor"
 SHORT_ID_DISPLAY_LEN: int = 12
-# Single-parent Gerrit `/COMMIT_MSG` prefixes 6 virtual header lines
-# (Parent, Author, AuthorDate, Commit, CommitDate, blank), putting the
-# commit subject on line 7.
 GERRIT_COMMIT_MSG_HEADER_LINES: int = 6
 
 SPECIALIST_FINDING_ITEM_SCHEMA: Dict[str, Any] = {
@@ -95,7 +92,6 @@ def _normalize_raw_finding(
         "file": norm_file,
         "line": line_num,
         "category": str(raw_finding.get("category") or spec_name or "review").strip(),
-        # Preserved optional rule/check code (e.g. Stage 0 commit check codes).
         "code": str(raw_finding.get("code") or "").strip(),
         "severity": str(raw_finding.get("severity") or "warning").strip().lower(),
         "specialist": spec_name,
@@ -257,7 +253,6 @@ def filter_and_aggregate_findings(
         ):
             dropped_oob += 1
             continue
-        # Keep side, Stage 0 code, and distinct ratchet messages separable.
         side = "PARENT" if cand.get("side") == "PARENT" else "REVISION"
         code = str(cand.get("code") or "").lower()
         is_ratchet = cand.get("specialist") == "stage0-deterministic" and code.startswith("ratchet_")

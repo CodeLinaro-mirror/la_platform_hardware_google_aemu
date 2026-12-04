@@ -214,7 +214,6 @@ class RepoManifestXmlTest(unittest.TestCase):
             (ws / "foo" / "bar").mkdir(parents=True)
             outside = root / "secret_dir"
             outside.mkdir()
-            # Symlink inside workspace escaping outside.
             escape_link = ws / "foo" / "escape_link"
             os.symlink(outside, escape_link)
 
@@ -344,7 +343,6 @@ class RepoManifestLoaderTest(unittest.TestCase):
                 '<include name="02_child.xml"/>'
                 '</manifest>',
                 encoding="utf-8")
-            # Chained include inside local_manifests retains local_dir access.
             (local_dir / "02_child.xml").write_text(
                 '<manifest><include name="03_grandchild.xml"/></manifest>',
                 encoding="utf-8")
@@ -352,7 +350,6 @@ class RepoManifestLoaderTest(unittest.TestCase):
                 '<manifest><project name="platform/local_exp" '
                 'path="vendor/exp" revision="main"/></manifest>',
                 encoding="utf-8")
-            # superproject_override.xml includes a child preserving override!
             exp_dir = ws / ".repo" / "exp-superproject"
             exp_dir.mkdir()
             (exp_dir / "superproject_override.xml").write_text(
@@ -372,7 +369,6 @@ class RepoManifestLoaderTest(unittest.TestCase):
                 "# header\n\nhardware/google/aemu\nlist/only\n"
                 "hardware/google/aemu\n",
                 encoding="utf-8")
-            # Uses git_config_parser (supports [branch.default] and overrides).
             mg = ws / ".repo" / "manifests.git"
             mg.mkdir()
             (mg / "config").write_text(
@@ -393,7 +389,6 @@ class RepoManifestLoaderTest(unittest.TestCase):
             aemu = snap.projects["hardware/google/aemu"]
             self.assertEqual(aemu.revision, SHA1_A)
             self.assertEqual(aemu.upstream, "studio-main")
-            # dest-branch preserved from base manifest through nested override!
             self.assertEqual(aemu.dest_branch, "refs/heads/studio-main")
             self.assertEqual(aemu.groups, ("dev", "emu", "extra"))
             self.assertEqual(snap.projects["platform/shared"].upstream,

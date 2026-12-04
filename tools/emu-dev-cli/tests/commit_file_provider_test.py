@@ -160,7 +160,6 @@ class PureZeroIoAndParsersTest(unittest.TestCase):
         self.assertEqual(idx.blob_oids["tools/a.py"], OID_1)
         self.assertEqual(idx.glob_nonempty_files("tools/*"), ("tools/a.py",))
 
-        # Direct TreeIndex auto-derived fields & error cases.
         e = TreeEntry("x.py", "100644", "blob", OID_1, 5)
         idx2 = TreeIndex("HEAD", {"x.py": e})
         self.assertEqual(idx2.paths, frozenset({"x.py"}))
@@ -239,7 +238,6 @@ class PureZeroIoAndParsersTest(unittest.TestCase):
         self.assertFalse(glob_match_posix("a.py", "a/"))
         self.assertFalse(glob_match_posix("a.py", "."))
         self.assertFalse(glob_match_posix("a", "a/b"))
-        # Multi-`**/.../**` triggers DP memo hit in O(M * N) time.
         self.assertFalse(glob_match_posix("a/a/a/a/b", "a/**/a/**/c"))
         self.assertTrue(glob_match_posix("a/x/a/y/c", "a/**/a/**/c"))
 
@@ -250,7 +248,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
     def test_lazy_index_renames_deletions_unicode_and_deps(self) -> None:
         with TempGitRepo(ref_format="files") as repo:
             root_sha = repo.head_sha()
-            # Root commit pre-image is empty "", post-image matches initial.txt.
             prov = GitBlobCommitFileProvider(repo.path)
             self.assertIsInstance(prov, CommitFileProvider)
             self.assertFalse(prov.is_tree_cached(root_sha))
@@ -270,10 +267,8 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             root_diff = prov.diff_commit(root_sha, detect_copies=True)
             self.assertEqual([d.status for d in root_diff], ["A"])
             self.assertEqual(root_diff[0].new_path, "initial.txt")
-            # Reading a single blob did NOT eagerly hydrate `ls-tree`!
             self.assertFalse(prov.is_tree_cached(root_sha))
 
-            # Commit 2: nested `tools/emu-dev-cli` tree + Unicode + 0-byte file.
             repo.write_file("tools/emu-dev-cli/BUILD.bazel", "# build\n")
             repo.write_file("tools/emu-dev-cli/src/core/errors.py",
                             "class Err(Exception):\n    pass\n")
@@ -291,7 +286,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                             check=True)
             c2 = repo.head_sha()
 
-            # Commit 3: rename Unicode file, modify `errors.py`, delete old.
             repo.git.run_git(
                 ["mv", "café/unicøde_🚀.txt", "café/renamed_🚀.txt"],
                 cwd=repo.path,
@@ -306,7 +300,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                             check=True)
             c3 = repo.head_sha()
 
-            # Mutate live disk to prove GitBlobCommitFileProvider ignores it!
             repo.write_file("tools/emu-dev-cli/src/core/errors.py", "DIRTY!\n")
             repo.write_file("untracked_live.py", "noise\n")
 
@@ -315,7 +308,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             self.assertEqual(prov.assert_linear_parent_chain(None, c3), (c3,))
             self.assertEqual(prov.assert_linear_parent_chain(c3, c3), ())
 
-            # Lazy `file_exists` / `glob_nonempty_files` ignore live disk.
             self.assertTrue(prov.file_exists(c2, "initial.txt"))
             self.assertFalse(prov.file_exists(c3, "initial.txt"))
             self.assertFalse(prov.file_exists(c3, "untracked_live.py"))
@@ -327,11 +319,9 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             self.assertIsNotNone(prov.get_blob_oid(c2, "initial.txt"))
             self.assertEqual(prov.get_blob_size(c2, "initial.txt"),
                              len("initial content"))
-            # Cached directory path returns None cleanly.
             self.assertIsNone(prov.read_blob_text(c2, "tools/emu-dev-cli"))
             self.assertIsNone(prov.read_blob_text(c3, "initial.txt"))
 
-            # Cross-rename & deletion file pair checks.
             ren_pair = prov.read_file_pair(c3,
                                            old_path="café/unicøde_🚀.txt",
                                            new_path="café/renamed_🚀.txt")
@@ -349,7 +339,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 "class Err(Exception):\n    code = 2\n",
             )
 
-            # Symmetric `diff_trees` comparison.
             fwd = prov.diff_trees(c2, c3)
             rev = prov.diff_trees(c3, c2)
             self.assertEqual({e.status for e in fwd}, {"D", "M", "R"})
@@ -357,7 +346,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             c3_diff = prov.diff_commit(c3, detect_copies=True)
             self.assertEqual(len(c3_diff), 3)
 
-            # Delegate dependency graph + digest over nested snapshot.
             deps_c2 = prov.stateful_dependency_paths(
                 c2, ["tools/emu-dev-cli/src/lib/mod.py"])
             self.assertEqual(
@@ -372,24 +360,20 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 c3, ["tools/emu-dev-cli/src/lib/mod.py"])
             self.assertNotEqual(d_c2, d_c3)
 
-            # Uncached blob cache LRU + clear + directory + size cap check.
             prov.clear_caches()
             self.assertFalse(prov.is_tree_cached(c2))
             self.assertIsNone(
                 prov.read_blob_text(c2, "tools/emu-dev-cli", max_bytes=1))
             with self.assertRaises(BlobTooLargeError):
                 prov.read_blob_text(c2, "initial.txt", max_bytes=3)
-            # Indexed size cap & cache hit.
             prov.get_tree_index(c2)
             with self.assertRaises(BlobTooLargeError):
                 prov.read_blob_text(c2, "initial.txt", max_bytes=3)
             self.assertEqual(prov.read_blob_text(c2, "initial.txt"),
                              "initial content")
-            # Second call reads from in-memory blob cache.
             self.assertEqual(prov.read_blob_text(c2, "initial.txt"),
                              "initial content")
 
-            # Strict invalid UTF-8 detection.
             bad_file = repo.path / "bad.bin"
             bad_file.write_bytes(b"\xff\xfehello")
             repo.git.run_git(["add", "bad.bin"], cwd=repo.path, check=True)
@@ -401,11 +385,9 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             with self.assertRaises(CommitFileProviderError):
                 prov.read_blob_text(c4, "bad.bin", encoding_errors="strict")
 
-            # Missing snapshot read_text_fn returns None on oversized blob.
             view_tiny = prov.build_tree_snapshot_view(c2, max_blob_bytes=2)
             self.assertIsNone(view_tiny.read_text("initial.txt"))
 
-            # Dep cap via real Git tree commit (3 Go files, cap overridden to 1).
             small_cache = GitBlobCommitFileProvider(repo.path,
                                                     blob_cache_size=1)
             for idx in range(3):
@@ -422,7 +404,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(small_cache.resolve_commit_oid(c5.upper()), c5)
             self.assertEqual(small_cache.resolve_commit_oid("HEAD"), c5)
-            # Eviction check when blob_cache_size=1.
             self.assertEqual(small_cache.read_blob_text(c5, "gopkg/f0.go"),
                              "package g // 0\n")
             self.assertEqual(small_cache.read_blob_text(c5, "gopkg/f1.go"),
@@ -466,7 +447,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 prov.assert_linear_parent_chain(base, merge_sha)
             self.assertEqual(ctx_chain.exception.parents, (main_c, side))
 
-            # `resolve_first_parent_base` resolves root, linear, and merge commits.
             root_info, root_base = prov.resolve_first_parent_base(base)
             self.assertTrue(root_info.is_root_commit)
             self.assertEqual(root_base, EMPTY_TREE_SHA1)
@@ -488,7 +468,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 git = ProdGitService()
                 url = up.path.resolve().as_uri()
 
-                # Depth 1 clone: c3 is at the shallow boundary.
                 d1 = tmp_path / "shallow_d1"
                 git.run_git(["clone", "--depth=1", url, str(d1)], check=True)
                 p1 = GitBlobCommitFileProvider(d1)
@@ -505,7 +484,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 with self.assertRaises(ShallowHistoryBoundaryError):
                     p1.assert_linear_parent_chain(c1, c3)
 
-                # Depth 2 clone: c3->c2 is inspectable; c2 hits boundary.
                 d2 = tmp_path / "shallow_d2"
                 git.run_git(["clone", "--depth=2", url, str(d2)], check=True)
                 p2 = GitBlobCommitFileProvider(d2)
@@ -514,7 +492,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 with self.assertRaises(ShallowHistoryBoundaryError):
                     p2.read_pre_image(c2, "a.txt")
 
-                # Linked worktree shares `commondir/shallow`.
                 wt = tmp_path / "linked_wt"
                 git.run_git(["worktree", "add", "--detach",
                              str(wt), c2],
@@ -603,7 +580,7 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
 
             _, _, r, p = self._make_bare_provider(tmp)
             r.queue_response(returncode=0, stdout=f"{OID_1}\n")
-            r.queue_response(returncode=0, stdout="")  # cat-file commit
+            r.queue_response(returncode=0, stdout="")
             r.queue_response(returncode=128, stderr="root diff fail")
             with self.assertRaises(CommitFileProviderError):
                 p.diff_commit(OID_1)
@@ -626,14 +603,12 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
     def test_uncached_cat_file_timeout_and_corrupt_blob_fail_closed(
             self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            # cat-file -s timeout raises CAT_FILE_TIMEOUT (not None).
             _, _, r1, p1 = self._make_bare_provider(tmp)
             r1.queue_response(returncode=124, timed_out=True, stderr="timeout")
             with self.assertRaises(CommitFileProviderError) as ctx1:
                 p1.read_blob_text(OID_1, "a.py")
             self.assertEqual(ctx1.exception.error_code, "CAT_FILE_TIMEOUT")
 
-            # cat-file -s fails on existing blob (corrupt/promisor miss).
             _, _, r2, p2 = self._make_bare_provider(tmp)
             r2.queue_response(returncode=128, stderr="promisor fetch failed")
             r2.queue_response(returncode=0,
@@ -642,14 +617,12 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 p2.read_blob_text(OID_1, "a.py")
             self.assertEqual(ctx2.exception.error_code, "COMMIT_NOT_FOUND")
 
-            # cat-file blob timeout (max_bytes=None) raises CAT_FILE_TIMEOUT.
             _, _, r3, p3 = self._make_bare_provider(tmp)
             r3.queue_response(returncode=124, timed_out=True, stderr="timeout")
             with self.assertRaises(CommitFileProviderError) as ctx3:
                 p3.read_blob_text(OID_1, "a.py", max_bytes=None)
             self.assertEqual(ctx3.exception.error_code, "CAT_FILE_TIMEOUT")
 
-            # cat-file blob corrupt on existing entry fails closed (not None).
             _, _, r4, p4 = self._make_bare_provider(tmp)
             r4.queue_response(returncode=128, stderr="bad object")
             r4.queue_response(returncode=0,
@@ -658,7 +631,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 p4.read_blob_text(OID_1, "a.py", max_bytes=None)
             self.assertEqual(ctx4.exception.error_code, "CAT_FILE_FAILED")
 
-            # Indexed cat-file blob timeout also fails closed.
             _, _, r5, p5 = self._make_bare_provider(tmp)
             r5.queue_response(returncode=0,
                               stdout=f"100644 blob {OID_2} 4\ta.py\x00")
@@ -668,8 +640,6 @@ class GitBlobCommitFileProviderIntegrationTest(unittest.TestCase):
                 p5.read_blob_text(OID_1, "a.py")
             self.assertEqual(ctx5.exception.error_code, "CAT_FILE_TIMEOUT")
 
-            # Uncached cat-file failure returns None when ls-tree says absent
-            # or non-blob (e.g. directory tree).
             _, _, r6, p6 = self._make_bare_provider(tmp)
             r6.queue_response(returncode=128, stderr="missing")
             r6.queue_response(returncode=0, stdout="")
@@ -701,7 +671,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
                                  "c2\n\nBug: 1\nTest: N/A")
                 head = repo.head_sha()
 
-                # Dirty working-tree edits & deletions + untracked empty file.
                 repo.write_file("src/b.py", "VAL = 2  # uncommitted\n")
                 repo.write_file("src/empty.py", "")
                 repo.write_file("src/café_🚀.py", "MSG = 'π'\n")
@@ -713,7 +682,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
                 self.assertIsInstance(wt.git_provider,
                                       GitBlobCommitFileProvider)
 
-                # Pre-image reads HEAD blob; post-image reads live disk!
                 self.assertEqual(
                     wt.read_pre_image(WORKING_TREE_REF, "src/b.py"),
                     "VAL = 1\n")
@@ -730,7 +698,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
                 self.assertIsNotNone(pair.post_blob_oid)
                 self.assertFalse(pair.is_root_commit)
 
-                # Commit SHA calls delegate cleanly to Git blobs (not disk).
                 self.assertEqual(wt.read_blob_text(head, "src/b.py"),
                                  "VAL = 1\n")
                 self.assertTrue(wt.file_exists(head, "src/b.py"))
@@ -765,7 +732,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
                     "VAL = 1\n",
                 )
 
-                # Size cap and strict UTF-8 decoding errors.
                 with self.assertRaises(BlobTooLargeError):
                     wt.read_blob_text(WORKING_TREE_REF, "src/b.py", max_bytes=3)
                 with self.assertRaises(CommitFileProviderError):
@@ -777,7 +743,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
                 self.assertIsNone(
                     sha256_bounded_file(repo.path / "nope.py", max_bytes=100))
 
-                # Symlink escape & `.git` metadata containment checks.
                 escape_file = repo.path / "escape_link.txt"
                 os.symlink(outside, escape_file)
                 escape_dir = repo.path / "escape_dir"
@@ -820,7 +785,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
                 with self.assertRaises(PathContainmentError):
                     wt.file_exists(WORKING_TREE_REF, "../outside_secret.txt")
 
-                # Snapshot view excludes escaping symlinks & runs dep graph.
                 wt_view = wt.build_tree_snapshot_view(WORKING_TREE_REF)
                 self.assertNotIn("escape_link.txt", wt_view.paths)
                 self.assertNotIn("escape_dir/leak.txt", wt_view.paths)
@@ -851,7 +815,6 @@ class WorkingTreeFileProviderTest(unittest.TestCase):
             self.assertTrue(pair.is_root_commit)
             self.assertEqual(pair.pre_text, "")
             self.assertEqual(pair.post_text, "x = 1\n")
-            # Smoke-check frozen metadata classes.
             self.assertEqual(
                 CommitParentsInfo(OID_1, (), False, True).commit_sha, OID_1)
             self.assertEqual(
@@ -877,12 +840,10 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
     def test_in_tree_git_symlink_and_case_variant_blocked(self) -> None:
         with TempGitRepo(ref_format="files") as repo:
             repo.commit_file("src/a.py", "X = 1\n", "c1\n\nBug: 1\nTest: N/A")
-            # Raw case-variant `.GIT/config` rejected even on Linux.
             with self.assertRaises(PathContainmentError):
                 resolve_contained_worktree_path(repo.path, ".GIT/config")
             with self.assertRaises(PathContainmentError):
                 resolve_contained_worktree_path(repo.path, "sub/.Git/HEAD")
-            # Symlink pointing inside `.git/` rejected and skipped on scans.
             leak_file = repo.path / "leak_config.txt"
             os.symlink(repo.path / ".git/config", leak_file)
             git_dir_link = repo.path / "git_link"
@@ -910,7 +871,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             repo.commit_file("src/b.py", "VAL = 1\n", "c2\n\nBug: 1\nTest: N/A")
             head = repo.head_sha()
             wt = WorkingTreeFileProvider(repo.path)
-            # Clean tree: `pre_blob_oid == post_blob_oid` AND `d_wt == d_head`!
             clean_pair = wt.read_file_pair(WORKING_TREE_REF,
                                            old_path="src/b.py",
                                            new_path="src/b.py")
@@ -920,7 +880,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             d_wt_clean = wt.dependency_tree_digest(WORKING_TREE_REF,
                                                    ["src/a.py"])
             self.assertEqual(d_wt_clean, d_head)
-            # Now mutate `src/b.py` on disk and confirm digest changes.
             repo.write_file("src/b.py", "VAL = 2\n")
             d_wt_dirty = wt.dependency_tree_digest(WORKING_TREE_REF,
                                                    ["src/a.py"])
@@ -931,7 +890,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             self.assertNotEqual(dirty_pair.pre_blob_oid,
                                 dirty_pair.post_blob_oid)
 
-            # SHA-256 object format detection & Git blob OID framing helpers.
             self.assertEqual(len(git_blob_oid_bytes(b"hi\n")), 40)
             sha256_oid = git_blob_oid_bytes(b"hi\n", object_format="sha256")
             self.assertEqual(len(sha256_oid), 64)
@@ -963,7 +921,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
                              "u\n\nBug: 1\nTest: N/A")
             repo.write_file("build/out.py", "noise\n")
             repo.write_file("scratch.tmp", "noise\n")
-            # `.gitignore` outputs excluded from `WorkingTreeFileProvider`.
             wt = WorkingTreeFileProvider(repo.path)
             view = wt.build_tree_snapshot_view(WORKING_TREE_REF)
             self.assertNotIn("build/out.py", view.paths)
@@ -971,13 +928,11 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             self.assertIsInstance(view.blob_oids, LazyWorktreeOidMap)
             assert isinstance(view.blob_oids, LazyWorktreeOidMap)
             self.assertEqual(view.blob_oids.computed_count, 0)
-            # `stateful_dependency_paths` reads ZERO OIDs via `LazyWorktreeOidMap`.
             self.assertEqual(
                 wt.stateful_dependency_paths(WORKING_TREE_REF, ["src/a.py"]),
                 frozenset({"src/b.py"}),
             )
             self.assertEqual(view.blob_oids.computed_count, 0)
-            # Accessing one path hashes only that path (never untouched.py).
             _ = view.blob_oids["src/b.py"]
             self.assertEqual(view.blob_oids.computed_count, 1)
             with self.assertRaises(KeyError):
@@ -985,7 +940,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             self.assertIn("src/b.py", list(view.blob_oids))
             self.assertGreaterEqual(len(view.blob_oids), 3)
 
-            # Failing closed when file count exceeds `max_files` cap.
             with self.assertRaises(CommitFileProviderError) as ctx_walk:
                 iter_contained_worktree_files(repo.path, max_files=2)
             self.assertEqual(ctx_walk.exception.error_code,
@@ -1002,10 +956,9 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
 
     def test_literal_u_fffd_and_crlf_parity_loose_and_packed(self) -> None:
         with TempGitRepo(ref_format="files") as repo:
-            # Valid UTF-8 containing literal U+FFFD (\xef\xbf\xbd).
             fffd_bytes = "err=\ufffd\nok\n".encode("utf-8")
             crlf_bytes = b"line1\r\nline2\r\n"
-            trunc_bytes = b"\xf0\x9f\x9a"  # truncated 4-byte UTF-8 sequence
+            trunc_bytes = b"\xf0\x9f\x9a"
             (repo.path / "literal_fffd.txt").write_bytes(fffd_bytes)
             (repo.path / "crlf.txt").write_bytes(crlf_bytes)
             (repo.path / "trunc.bin").write_bytes(trunc_bytes)
@@ -1021,26 +974,22 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
                                      cwd=repo.path,
                                      check=True)
                 wt = WorkingTreeFileProvider(repo.path)
-                # Literal U+FFFD passes strict UTF-8 in BOTH uncached & cached.
                 self.assertEqual(
                     wt.read_blob_text(head,
                                       "literal_fffd.txt",
                                       encoding_errors="strict"),
                     "err=\ufffd\nok\n",
                 )
-                # CRLF parity between HEAD pre-image and live-disk post-image!
                 pair = wt.read_file_pair(WORKING_TREE_REF,
                                          old_path="crlf.txt",
                                          new_path="crlf.txt")
                 self.assertEqual(pair.pre_text, "line1\r\nline2\r\n")
                 self.assertEqual(pair.post_text, "line1\r\nline2\r\n")
                 self.assertEqual(pair.pre_blob_oid, pair.post_blob_oid)
-                # Invalid truncated sequence MUST fail closed in strict mode.
                 with self.assertRaises(CommitFileProviderError):
                     wt.read_blob_text(head,
                                       "trunc.bin",
                                       encoding_errors="strict")
-                # Also verify cached indexed path passes same checks.
                 wt.git_provider.get_tree_index(head)
                 self.assertEqual(
                     wt.read_blob_text(head,
@@ -1054,7 +1003,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
                     wt.read_blob_text(head,
                                       "trunc.bin",
                                       encoding_errors="strict")
-            # Non-existent/invalid loose OID returns None cleanly.
             self.assertIsNone(
                 read_loose_blob_bytes(wt.git_provider.layout, "bad"))
 
@@ -1078,7 +1026,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wt.git_provider.build_tree_snapshot_view(head,
                                                          max_blob_bytes=-1)
-            # Invalid custom base_ref fails closed instead of pretending unborn.
             wt_bad = WorkingTreeFileProvider(repo.path,
                                              base_ref="nonexistent-branch")
             with self.assertRaises(CommitFileProviderError) as ctx:
@@ -1100,13 +1047,11 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
         self.assertTrue(is_null_oid("0" * 64))
         with self.assertRaises(CommitFileProviderError):
             parse_diff_tree_z(f":100644 100644 nothex {OID_1} M\x00a.py\x00")
-        # Type-change (`T`) entry between regular file and symlink.
         tc = parse_diff_tree_z(
             f":100644 120000 {OID_1} {OID_2} T\x00link.py\x00")
         self.assertEqual(tc[0].status, "T")
         self.assertEqual(tc[0].new_path, "link.py")
 
-        # Malformed glob bracket expressions never crash with `re.error`.
         for pat in ("[]", "[!]", "[z-a]", "[\\]", "[]]", "[!a-z", "[!]]"):
             self.assertIsInstance(glob_match_posix("a.py", pat), bool)
 
@@ -1115,15 +1060,12 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             repo.create_branch("tools", start_point=repo.head_sha())
             head = repo.head_sha()
             prov = GitBlobCommitFileProvider(repo.path)
-            # Directory path returns None BOTH uncached AND cached.
             self.assertIsNone(prov.lookup_single_blob_oid(head, "tools"))
             self.assertEqual(
                 len(prov.lookup_single_blob_oid(head, "tools/a.py") or ""), 40)
             prov.get_tree_index(head)
             self.assertIsNone(prov.lookup_single_blob_oid(head, "tools"))
 
-            # Run from inside `repo.path` where dir `tools/` collides with branch
-            # `tools` — verifies `--end-of-options ... --` disambiguation.
             orig_cwd = os.getcwd()
             os.chdir(repo.path)
             self.addCleanup(os.chdir, orig_cwd)
@@ -1153,13 +1095,10 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             runner.commands.clear()
             self.assertEqual(prov.read_blob_text(head, "a.py"), "A = 1\n")
             self.assertEqual(len(runner.commands), 1)
-            # Cache hit makes ZERO new `git` calls.
             self.assertEqual(prov.read_blob_text(head, "a.py"), "A = 1\n")
             self.assertEqual(len(runner.commands), 1)
-            # Reading `b.py` evicts `a.py` (`blob_cache_size=1`).
             self.assertEqual(prov.read_blob_text(head, "b.py"), "B = 2\n")
             self.assertEqual(len(runner.commands), 2)
-            # Re-reading `a.py` invokes `git cat-file` again.
             self.assertEqual(prov.read_blob_text(head, "a.py"), "A = 1\n")
             self.assertEqual(len(runner.commands), 3)
 
@@ -1192,7 +1131,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
         )
         from lib.worktree_fs_io import detect_repo_object_format
 
-        # 1. PathContainmentError default remediation & validate_git_ref echoes.
         err = PathContainmentError("bad path")
         self.assertTrue(err.remediation)
         with self.assertRaises(CommitFileProviderError) as ctx:
@@ -1200,7 +1138,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
         self.assertIn("bad\\x00ref", str(ctx.exception))
         self.assertTrue(ctx.exception.remediation)
 
-        # 2. INI parsing via git_primitives (quoted, inline, comments, last-wins).
         cfg_txt = (
             '[extensions] # comment\n'
             '  objectFormat = "sha256"\n'
@@ -1213,7 +1150,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
             "sha256",
         )
 
-        # 3. `git clone --depth=N` true root commit in `.git/shallow`.
         with TempGitRepo() as repo:
             repo.commit_file("a.txt", "hi\n", "c1\n\nBug: 1\nTest: N/A")
             prov = GitBlobCommitFileProvider(repo.path)
@@ -1225,7 +1161,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
                 prov.layout, prov._run_git, root_sha, {})
             self.assertTrue(info.is_root_commit)
             self.assertFalse(info.is_shallow_graft)
-            # Shallow-grafted merge commit raises MergeCommitInChainError.
             p1, p2 = "a" * 40, "b" * 40
             def _run(argv: list[str]) -> ProcessResult:
                 if argv[0] == "rev-list":
@@ -1241,7 +1176,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
                 resolve_first_parent(
                     prov.layout, _run, lambda _: False, root_sha, {})
 
-            # `detect_repo_object_format` via `load_git_config` (follows [include]).
             inc = prov.layout.commondir / "inc.cfg"
             inc.write_text('[extensions]\n\tobjectFormat = "sha256"\n',
                            encoding="utf-8")
@@ -1252,7 +1186,6 @@ class QaReviewProviderRegressionTest(unittest.TestCase):
                 encoding="utf-8")
             self.assertEqual(detect_repo_object_format(prov.layout), "sha256")
 
-            # `check_uncached_blob_size` distinguishes CAT_FILE_FAILED.
             def _run_bad_blob(argv: list[str]) -> ProcessResult:
                 if argv[:2] == ["cat-file", "-s"]:
                     return ProcessResult(tuple(argv), 128, "", "corrupt", 0.0, False)

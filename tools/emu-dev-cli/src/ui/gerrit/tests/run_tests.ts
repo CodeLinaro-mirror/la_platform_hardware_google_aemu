@@ -16,7 +16,6 @@ import fs from 'node:fs';
 import Module from 'node:module';
 import path from 'node:path';
 
-// Ensure Node's CommonJS resolver locates React/ReactDOM from //api/web/node_modules
 const candidateNodeModuleDirs = [
   path.resolve(__dirname, '../../../../api/web/node_modules'),
   path.resolve(__dirname, '../../../../../api/web/node_modules'),

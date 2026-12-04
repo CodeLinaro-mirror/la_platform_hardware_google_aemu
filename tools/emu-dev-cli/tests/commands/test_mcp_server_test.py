@@ -147,9 +147,6 @@ def _context(root: str) -> ExecutionContext:
     return ExecutionContext.for_testing(root)
 
 
-# Fake commands that exercise one behavior each.
-
-
 class EchoCommand(Command[argparse.Namespace, dict[str, Any]]):
     """Echoes its parsed arguments back as the result data."""
 
@@ -166,7 +163,6 @@ class EchoCommand(Command[argparse.Namespace, dict[str, Any]]):
         parser.add_argument("--loud", action="store_true", help="Shout")
         parser.add_argument("--no-color", dest="color", action="store_false", help="Disable color")
         parser.add_argument("--tag", action="append", default=[], help="Tag (repeatable)")
-        # Declared before --labels to prove REMAINDER still goes last in argv.
         parser.add_argument("--extra", nargs=argparse.REMAINDER, help="Passed through")
         parser.add_argument("--labels", nargs="+", default=["base"], help="Labels")
         parser.add_argument("--mode", choices=["fast", "slow"], default="fast", help="Speed")
@@ -436,7 +432,6 @@ class McpProtocolTest(unittest.TestCase):
         self.assertIn("initialize", error["message"])
 
     def test_unknown_methods_are_not_found_even_before_initialize(self) -> None:
-        # Newer clients probe with server/discover and fall back to initialize on an error.
         error = run_session(_message("server/discover", request_id=1))[0]["error"]
         self.assertEqual(error["code"], ErrorCode.METHOD_NOT_FOUND)
         self.assertIn("tools/call", error["message"])
@@ -582,7 +577,6 @@ class ToolArgumentTest(unittest.TestCase):
         self.assertEqual(props["count"]["type"], "integer")
         self.assertEqual(props["ratio"]["type"], "number")
         self.assertEqual(props["loud"], {"type": "boolean", "description": "Shout", "default": False})
-        # store_false flags keep the name their help text describes.
         self.assertEqual(props["no_color"]["description"], "Disable color")
         self.assertEqual(props["tag"]["items"], {"type": "string"})
         self.assertEqual(props["labels"]["default"], ["base"])
@@ -842,7 +836,6 @@ class McpCancellationTest(unittest.TestCase):
         self._wait(self.probe.cancelled)
         self.session.input.feed(_message("ping", request_id=3))
         self.assertEqual(self.session.output.wait_for(3)["result"], {})
-        # Calls run in order, so once echo answers, the cancelled call has finished.
         self.session.input.feed(_call(4, "echo", {"word": "after"}))
         self.assertFalse(self.session.output.wait_for(4)["result"]["isError"])
         self.session.input.end()

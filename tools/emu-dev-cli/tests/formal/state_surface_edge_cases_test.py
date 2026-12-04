@@ -491,7 +491,6 @@ class CompanionAndFailClosedEdgeCasesTest(unittest.TestCase):
                      "+++ b/emu/lock.cc\n"
                      "@@ -2 +1,0 @@\n"
                      "-  std::lock_guard<std::mutex> lock(mu_);\n")
-        # Stale identical blobs disagreeing with diff must NOT fast-skip.
         stale_verdict = analyze_state_surface(
             lock_diff,
             pre_texts={"emu/lock.cc": "void f() {\n  int x = 1;\n}\n"},
@@ -504,7 +503,6 @@ class CompanionAndFailClosedEdgeCasesTest(unittest.TestCase):
         self.assertIn("DIFF_BLOB_MISMATCH", stale_dec.fail_closed_detail)
         self.assertFalse(stale_dec.is_fast_skipped)
 
-        # Mismatched blobs on non-Ring-1 diff fail closed as ring2.
         plain_diff = ("diff --git a/emu/plain.cc b/emu/plain.cc\n"
                       "--- a/emu/plain.cc\n"
                       "+++ b/emu/plain.cc\n"
@@ -522,13 +520,11 @@ class CompanionAndFailClosedEdgeCasesTest(unittest.TestCase):
         self.assertIn("unreadable_input_fail_closed", mis_dec.matched_tokens)
         self.assertIn("DIFF_BLOB_MISMATCH", mis_dec.fail_closed_detail)
 
-        # Diff-only mode (no provider, no maps) still catches Ring 1.
         diff_only_lock = analyze_state_surface(lock_diff).decision_for(
             "emu/lock.cc")
         self.assertEqual(diff_only_lock.disposition, "stateful")
         self.assertEqual(diff_only_lock.matched_ring, "ring1")
 
-        # Provider returning None for non-null old_path/new_path fails closed.
         cond_diff = ("diff --git a/emu/cond.cc b/emu/cond.cc\n"
                      "--- a/emu/cond.cc\n"
                      "+++ b/emu/cond.cc\n"
@@ -784,7 +780,6 @@ class DiffSpanAndVerdictMergeTest(unittest.TestCase):
             m_dec.stateful_hunks,
         )
 
-        # Direct verdict merge across ring2 + ring1 + distinct companions.
         v_merged = build_state_surface_verdict(
             "deadbeef",
             [

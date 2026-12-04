@@ -235,7 +235,6 @@ class PurePathAndConfigPolicyTest(unittest.TestCase):
         for base, raw, expected in cases:
             with self.subTest(base=base, raw=raw):
                 self.assertEqual(resolve_pure_path(base, raw), expected)
-        # Direct helper check covers empty/dot segment skip inside loop.
         from core.git_argv_config import _collapse_dot_segments
         self.assertEqual(
             _collapse_dot_segments(["", ".", "a", "..", "b"], anchored=True),
@@ -369,7 +368,6 @@ class PurePathAndConfigPolicyTest(unittest.TestCase):
                 "GIT_CONFIG_KEY_0": "user.name",
                 "GIT_CONFIG_VALUE_0": "x"
             },
-            # Enormous digit string must not trigger int_max_str_digits error.
             {
                 "GIT_CONFIG_COUNT": "9" * 5000
             },
@@ -534,7 +532,6 @@ class PushRefspecAndOptionPolicyTest(unittest.TestCase):
                 self.assertFalse(d.allowed)
                 self.assertEqual(d.rejected_options, (bad,))
 
-        # Non-bool `can_mutate_remote` fails closed on both policy paths.
         spoof = _FakeActorPolicy(can_mutate_remote="true")
         self.assertFalse(
             validate_push_options_for_actor(["ready"], spoof).allowed)
@@ -544,7 +541,6 @@ class PushRefspecAndOptionPolicyTest(unittest.TestCase):
                 can_mutate_remote="yes",  # type: ignore[arg-type]
             ).allowed)
 
-        # Bare bool for `actor_policy` raises TypeError per protocol contract.
         with self.assertRaises(TypeError):
             validate_push_options_for_actor(["ready"],
                                             True)  # type: ignore[arg-type]
@@ -706,7 +702,6 @@ class GitArgvParserTest(unittest.TestCase):
             ["-c"],
             ["--shallow-file"],
             ["--git-dir"],
-            # Early-query tail scanner validates dangling `-c` & overrides.
             ["--help", "-c"],
             ["--help", "-c", "http.extraheader=X", "-ccore.pager=less"],
             ["--version", "--exec-path=/evil"],
@@ -747,7 +742,6 @@ class GitArgvParserTest(unittest.TestCase):
                 p1 = parse_git_argv([sub, "origin", "HEAD"], "/r")
                 self.assertTrue(p1.is_prohibited_remote_plumbing)
                 self.assertTrue(p1.mutates_head_or_refs)
-                # Mixed-case plumbing `git SEND-PACK` must also match.
                 p_up = parse_git_argv([sub.upper(), "origin", "HEAD"], "/r")
                 self.assertTrue(p_up.is_prohibited_remote_plumbing)
                 self.assertTrue(p_up.mutates_head_or_refs)
@@ -760,7 +754,6 @@ class GitArgvParserTest(unittest.TestCase):
                 self.assertTrue(p2.is_prohibited_remote_plumbing)
                 self.assertTrue(p2.mutates_head_or_refs)
 
-        # Mixed-case `git PUSH` and `git Commit` still run dedicated parsers.
         p_push = parse_git_argv(
             ["PUSH", "--exec=/evil", "goog", "HEAD:refs/for/main"], "/r")
         self.assertTrue(p_push.has_unsafe_config_override)
@@ -769,7 +762,6 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertTrue(p_commit.is_dry_run)
         self.assertTrue(p_commit.mutates_head_or_refs)
         self.assertFalse(p_commit.is_help_or_query)
-        # Non-lowercase read-only stays fail-closed `mutates_head_or_refs=True`.
         self.assertTrue(parse_git_argv(["STATUS"], "/r").mutates_head_or_refs)
 
         p_dash = parse_git_argv(
@@ -838,7 +830,6 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertTrue(
             DEFAULT_PUSH_OPTION_POLICY.evaluate_invocation(p).allowed)
 
-        # `-fno <opt>` and attached `-fnom=bad`.
         p2 = parse_git_argv([
             "push", "--dry-run", "--no-dry-run", "--repo=r1", "--no-repo",
             "-fno", "submit", "--", "goog", "HEAD:refs/for/main"
@@ -853,7 +844,6 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertFalse(
             DEFAULT_PUSH_OPTION_POLICY.evaluate_invocation(p3).allowed)
 
-        # `--receive-pack` and `--exec` (including standalone dangling EOF!).
         for flag_args in (
             ["--receive-pack=/evil", "goog", "HEAD:refs/for/main"],
             ["--receive-pack", "/evil", "goog", "HEAD:refs/for/main"],
@@ -961,7 +951,6 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertTrue(pc.no_verify)
         self.assertEqual(pc.positional_args, ("file.py",))
 
-        # `--no-ver` is ambiguous in live Git (`--no-verbose` vs `--no-verify`).
         pc_ambig = parse_git_argv(
             ["commit", "--dry-run", "--no-dry-run", "--no-ver", "-m", "ok"])
         self.assertFalse(pc_ambig.no_verify)
@@ -971,7 +960,6 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertFalse(pc_nodry.is_dry_run)
         self.assertTrue(pc_nodry.no_verify)
 
-        # Canonical `git commit` long-option table checks (`git 2.56.1`).
         self.assertEqual(len(COMMIT_ALL_LONG_FLAGS), 78)
         self.assertNotIn("--detach", COMMIT_ALL_LONG_FLAGS)
         self.assertNotIn("--no-detach", COMMIT_ALL_LONG_FLAGS)
@@ -987,13 +975,11 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertIn("U", COMMIT_SHORT_VALUE_CHARS)
         self.assertEqual(COMMIT_SHORT_OPTIONAL_CHARS, frozenset({"S", "u"}))
         self.assertIn("h", COMMIT_SHORT_BOOL_CHARS)
-        # Short option buckets must be pairwise disjoint.
         self.assertFalse(COMMIT_SHORT_BOOL_CHARS & COMMIT_SHORT_VALUE_CHARS)
         self.assertFalse(COMMIT_SHORT_BOOL_CHARS & COMMIT_SHORT_OPTIONAL_CHARS)
         self.assertFalse(COMMIT_SHORT_VALUE_CHARS & COMMIT_SHORT_OPTIONAL_CHARS)
         self.assertIn("--version", GIT_EARLY_EXIT_QUERY_FLAGS)
         self.assertIn("--help", GIT_EARLY_EXIT_QUERY_FLAGS)
-        # Verify long-option pairing invariants via public `core.git_argv` sets.
         non_negatable = frozenset({"--inter-hunk-context", "--unified"})
         self.assertTrue(non_negatable.issubset(COMMIT_VALUE_LONG_FLAGS))
         for flag in non_negatable:
@@ -1031,7 +1017,6 @@ class GitArgvParserTest(unittest.TestCase):
                 self.assertTrue(p_bad.mutates_head_or_refs)
         self.assertTrue(
             parse_git_argv(["commit", "--help-all"]).is_help_or_query)
-        # Unrecognized short flags and boolean `=<val>` clear `is_help_or_query`.
         for bad_opt_argv in (
             ["commit", "-m", "wip", "-X", "-h"],
             ["commit", "--amend=1", "-h"],
@@ -1041,7 +1026,6 @@ class GitArgvParserTest(unittest.TestCase):
                 p_err = parse_git_argv(bad_opt_argv)
                 self.assertFalse(p_err.is_help_or_query)
                 self.assertTrue(p_err.mutates_head_or_refs)
-        # `subcommand_args_index` identifies the slice start after subcommand.
         self.assertEqual(
             parse_git_argv(["-C", "/repo", "commit", "-m",
                             "ok"]).subcommand_args_index, 3)
@@ -1050,22 +1034,18 @@ class GitArgvParserTest(unittest.TestCase):
                            argv0="git-commit").subcommand_args_index, 0)
         self.assertIsNone(parse_git_argv(["--version"]).subcommand_args_index)
 
-        # Optional attached short chars (`-S<keyid>`, `-u<mode>`) stop cluster scanning.
         for opt_cluster in ("-Sh", "-Sn", "-uh", "-un"):
             with self.subTest(cluster=opt_cluster):
                 p_opt = parse_git_argv(["commit", opt_cluster, "-m", "ok"])
                 self.assertFalse(p_opt.is_help_or_query)
                 self.assertFalse(p_opt.no_verify)
 
-        # Diff-context value flags consume their separated operand (`-h` is not help).
         for ctx_flag in ("-U", "--unified", "--inter-hunk-context"):
             with self.subTest(ctx_flag=ctx_flag):
                 p_ctx = parse_git_argv(["commit", ctx_flag, "-h"])
                 self.assertFalse(p_ctx.is_help_or_query)
                 self.assertTrue(p_ctx.mutates_head_or_refs)
 
-        # Global value flags include all separated pre-subcommand options, and
-        # the renamed long `=`-capable table stays disjoint from `-c`/`-C`.
         from core.git_argv_commit_tables import GIT_LONG_EQ_VALUE_GLOBAL_FLAGS
         self.assertTrue({
             "--attr-source", "--namespace", "--shallow-file", "--super-prefix"
@@ -1075,12 +1055,10 @@ class GitArgvParserTest(unittest.TestCase):
             frozenset({"-c", "-C", "--shallow-file"}),
         )
 
-        # Unambiguous abbreviated `--mes -h` consumes `-h` as operand (not help).
         pc_abbr = parse_git_argv(["commit", "--mes", "-h"])
         self.assertFalse(pc_abbr.is_help_or_query)
         self.assertTrue(pc_abbr.mutates_head_or_refs)
 
-        # Unrecognized long option suppresses later `-h` help downgrade.
         pc_unk = parse_git_argv(["commit", "--bogus", "-h"])
         self.assertFalse(pc_unk.is_help_or_query)
         self.assertTrue(pc_unk.mutates_head_or_refs)
@@ -1104,7 +1082,6 @@ class GitArgvParserTest(unittest.TestCase):
         self.assertFalse(
             parse_git_argv(["status", "--", "-h"]).is_help_or_query)
 
-        # Safe grep / diff context args remain read-only.
         for safe_cmd in (
             ["grep", "-C", "3", "DeviceHub"],
             ["grep", "-e", "-O", "README.md"],
@@ -1119,7 +1096,6 @@ class GitArgvParserTest(unittest.TestCase):
                 self.assertFalse(ps.has_unsafe_config_override)
                 self.assertFalse(ps.mutates_head_or_refs)
 
-        # Grep pager execution and diff/log/show output write or ext-diff fail.
         for unsafe_cmd in (
             ["grep", "-O", "foo"],
             ["grep", "-nO", "foo"],
@@ -1159,11 +1135,8 @@ class GitArgvParserTest(unittest.TestCase):
             ["config", "-le"],
             ["config", "-x"],
             ["config", "-f"],
-                # `[106]`: attached `-f<path>` with `'l'` must NOT match `-l`.
             ["config", "-flocal.cfg", "user.name", "evil"],
-                # `[106]`: clustered `-zf --list` consumes `--list` as filename!
             ["config", "-zf", "--list", "user.name", "evil"],
-                # `[105]`: `--comment -h` consumes `-h` as operand, NOT help!
             ["config", "--comment", "-h", "user.name", "Alice"],
             ["config", "-f", "-h", "user.name", "Alice"],
             ["config", "--comment=x", "--list"],
@@ -1281,7 +1254,6 @@ class GitArgvParserTest(unittest.TestCase):
                     "tag", "update-ref", "custom-alias"):
             with self.subTest(mut=mut):
                 self.assertTrue(parse_git_argv([mut]).mutates_head_or_refs)
-        # Option operand `-h` must NOT trigger help classification.
         for trapped in (["tag", "-m", "-h",
                          "v1"], ["merge", "-m", "-h",
                                  "foo"], ["rebase", "-x",
@@ -1423,7 +1395,6 @@ class RepoArgvParserTest(unittest.TestCase):
         self.assertTrue(
             DEFAULT_PUSH_OPTION_POLICY.evaluate_invocation(rich).allowed)
 
-        # Blocked push options under `not can_mutate_remote`.
         for args_list, expected_tok in (
             (["upload", "--label", "Code-Review+2",
               "."], "label=Code-Review+2"),
@@ -1448,8 +1419,6 @@ class RepoArgvParserTest(unittest.TestCase):
                 self.assertIn(expected_tok, dec.rejected_options)
 
     def test_repo_upload_dest_topic_and_delimiter_smuggling(self) -> None:
-        # `[103]` `-D`/`--dest` magic refspec `%` smuggling fails closed for BOTH
-        # restricted and autonomous actors (`submit` blocked in both!).
         smuggled_dest = parse_repo_argv(
             ["upload", "-D", "main%submit,l=Code-Review+2,ready", "."])
         self.assertTrue(smuggled_dest.has_unknown_flag_or_alias)
@@ -1468,7 +1437,6 @@ class RepoArgvParserTest(unittest.TestCase):
                 p = parse_repo_argv(["upload", "--dest", bad_dest, "."])
                 self.assertTrue(p.has_unknown_flag_or_alias)
 
-        # `[104]` `--topic` comma and `%` smuggling fails closed for BOTH actors.
         for bad_topic in (
                 "t1,submit,l=Code-Review+2",
                 "t1%submit",
@@ -1483,7 +1451,6 @@ class RepoArgvParserTest(unittest.TestCase):
                     DEFAULT_PUSH_OPTION_POLICY.evaluate_invocation(
                         p, can_mutate_remote=True).allowed)
 
-        # `%` smuggling inside hashtag/reviewer/cc entries is also caught.
         p_ht = parse_repo_argv(["upload", "--hashtag", "h1%submit", "."])
         self.assertTrue(p_ht.has_unknown_flag_or_alias)
         self.assertIn("submit", p_ht.normalized_push_options)
@@ -1491,7 +1458,6 @@ class RepoArgvParserTest(unittest.TestCase):
             DEFAULT_PUSH_OPTION_POLICY.evaluate_invocation(
                 p_ht, can_mutate_remote=True).allowed)
 
-        # Standalone unknown / missing upload flags fail closed.
         for bad in (
             ["upload", "--bogus=1"],
             ["upload", "--bogus"],
@@ -1514,7 +1480,6 @@ class RepoArgvParserTest(unittest.TestCase):
                 r = parse_repo_argv([sub, "proj"])
                 expected_mut = sub not in READ_ONLY_REPO_SUBCOMMANDS
                 self.assertEqual(r.mutates_head_or_refs, expected_mut)
-        # Unmodeled fallback subcommand only treats standalone `-h`/`--help`.
         self.assertTrue(
             parse_repo_argv(["forall", "-c", "-h"]).mutates_head_or_refs)
         self.assertFalse(
@@ -1522,8 +1487,6 @@ class RepoArgvParserTest(unittest.TestCase):
 
     def test_evaluate_invocation_rejects_parser_errors_and_prefixes(
         self,) -> None:
-        # Abbreviated flags & non-submit delimiter smuggling fail closed
-        # for BOTH restricted and autonomous actors.
         for raw_args in (
             ["upload", "--la=Code-Review+2", "."],
             ["upload", "-D", "main%l=Code-Review+2,ready", "."],
@@ -1553,7 +1516,6 @@ class RepoArgvParserTest(unittest.TestCase):
                     self.assertFalse(dec.allowed)
                     self.assertTrue(dec.reasons)
 
-        # Fallback flag-only objects (empty reason tuples) still fail closed.
         class _FakeBadInv:
             all_push_options: tuple[str, ...] = ("wip",)
 
@@ -1572,19 +1534,15 @@ class RepoArgvParserTest(unittest.TestCase):
 
     def test_readonly_grep_abbreviated_pager_and_diff_inline_flags(
         self,) -> None:
-        # `git grep` unambiguous prefixes starting at `--op`.
         for tok in ("--op=sh -c id", "--ope", "--open-files-in-p=vim"):
             with self.subTest(grep_tok=tok):
                 g = parse_git_argv(["grep", tok, "pat"])
                 self.assertTrue(g.has_unsafe_config_override)
                 self.assertTrue(g.mutates_head_or_refs)
-        # `--or` stays safe (does not start with `--op`).
         safe_grep = parse_git_argv(["grep", "-e", "a", "--or", "-e", "b"])
         self.assertFalse(safe_grep.has_unsafe_config_override)
         self.assertFalse(safe_grep.mutates_head_or_refs)
 
-        # Bare `-U`, `--pretty`, `--format`, and `diff` `-L`/`-n` do not eat
-        # a following `--output=` or `--ext-diff`.
         for cmd in (
             ["diff", "-U", "--output=/tmp/out.patch"],
             ["diff", "-L", "--output=/tmp/out.patch"],
@@ -1599,7 +1557,6 @@ class RepoArgvParserTest(unittest.TestCase):
                 self.assertTrue(res.has_unsafe_config_override)
                 self.assertTrue(res.mutates_head_or_refs)
 
-        # On `log`/`show`, `-L <range>` stays a 2-token option.
         safe_log = parse_git_argv(["log", "-L", "1,2:foo.py"])
         self.assertFalse(safe_log.has_unsafe_config_override)
         self.assertFalse(safe_log.mutates_head_or_refs)

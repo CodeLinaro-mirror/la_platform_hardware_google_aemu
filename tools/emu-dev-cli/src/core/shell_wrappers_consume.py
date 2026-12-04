@@ -44,7 +44,6 @@ from core.shell_wrappers_tokens import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Callback `(flag_name, value_literal, value_raw, is_dynamic, token_raw)`.
 FlagEventHandler = Callable[[str, str | None, str, bool, str], None]
 
 
@@ -330,7 +329,7 @@ def consume_option_wrapper(
     flags: list[str] = []
     operands: list[str] = []
     consumed: list[str] = [head_tok.raw]
-    mode = [False, False, False]  # [pid_mode, query_mode, optional_int_op]
+    mode = [False, False, False]
 
     def _on_flag(
         flag_name: str,

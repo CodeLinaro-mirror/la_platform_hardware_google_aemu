@@ -237,7 +237,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                 },
             )
 
-            # Explicit stage_funnel + closed 6-mode verified_mode + would_block_under_enforce.
             manifest_r1 = json.loads(
                 Path(seeded["r1"]["manifest_path"]).read_text(encoding="utf-8")
             )
@@ -272,7 +271,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             self.assertTrue(persisted["would_block_under_enforce"])
             self.assertEqual(persisted["stage_funnel"], custom_funnel)
 
-            # Invalid verified_mode and non-bool would_block_under_enforce fail closed.
             with self.assertRaises(ValueError):
                 build_wave_metrics(manifest_r1, [], 1.0, verified_mode="bogus_mode")
             bad_flag: object = "true"
@@ -281,8 +279,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                     manifest_r1, [], 1.0, would_block_under_enforce=bad_flag
                 )
 
-            # Explicit `would_block_under_enforce=True` persists even when an
-            # unrelated raw blocking finding is dropped as out-of-bounds.
             oob_raw = [{
                 "specialist": "concurrency-and-safety-auditor",
                 "findings": [{
@@ -305,7 +301,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             )
             self.assertTrue(load_recent_swarm_metrics(cache_root, limit=10)[-1]["would_block_under_enforce"])
 
-            # Without explicit `would_block_under_enforce`, dropped OOB blocking resolves False.
             m_oob_auto = build_wave_metrics(manifest_r1, oob_raw, 1.0)
             persist_iteration_and_metrics(
                 Path(seeded["r1"]["output_dir"]),
@@ -334,7 +329,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "chore: base")
 
-            # Round 1 modifies keep.kt and leaves guard.cc untouched.
             (repo / "keep.kt").write_text("val base = 1\nval r1 = 2\n", encoding="utf-8")
             _git(repo, "add", "keep.kt")
             _git(repo, "commit", "-m", _sample_commit_message())
@@ -346,7 +340,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                 Path(r1["output_dir"]), cache_root, m1, [], agg1, met1
             )
 
-            # Round 2 adds a line to keep.kt -> diff_text MUST have valid `@@` headers.
             (repo / "keep.kt").write_text(
                 "val base = 1\nval r1 = 2\nval r2 = 3\n", encoding="utf-8"
             )
@@ -363,7 +356,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             workers_r2 = json.loads(Path(r2["swarm_briefs_path"]).read_text(encoding="utf-8"))
             self.assertIn("Enclosing File Context", workers_r2[0]["brief"])
 
-            # Persist Round 2 and amend Round 3 deleting `guard.cc` (`+++ /dev/null`).
             met2 = build_wave_metrics(m2, [], 1.0)
             agg2 = filter_and_aggregate_findings([], m2["changed_lines_by_file"], metrics=met2)
             persist_iteration_and_metrics(
@@ -400,7 +392,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "chore: base")
 
-            # Round 1 deletes `auth_guard.cc` and removes line 2 from `partial.cc`.
             _git(repo, "rm", "auth_guard.cc")
             (repo / "partial.cc").write_text(
                 "void f() {\n  work();\n}\n", encoding="utf-8"
@@ -452,7 +443,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                 Path(r1["output_dir"]), cache_root, m1, raw_r1, agg1, met1
             )
 
-            # Round 2 edits only README.md while keeping both deletions in place.
             (repo / "README.md").write_text("base\nupdated docs\n", encoding="utf-8")
             _git(repo, "add", "README.md")
             _git(repo, "commit", "--amend", "-m", _sample_commit_message())
@@ -472,7 +462,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             paths_r2 = {s.canonical_path for s in parsed_r2}
             self.assertIn("auth_guard.cc", paths_r2)
             self.assertIn("partial.cc", paths_r2)
-            # Re-reported blocking findings remain accepted (not dropped as OOB).
             agg2 = filter_and_aggregate_findings(
                 raw_r1,
                 m2["changed_lines_by_file"],
@@ -485,7 +474,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                 "PARENT",
             )
 
-            # Uppercase/padded severity in `build_wave_metrics` matches `stage_funnel`.
             m_case = build_wave_metrics(
                 {},
                 [{"specialist": "constants-auditor", "findings": [{"severity": "BLOCKING"}]}],
@@ -544,7 +532,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "chore: base")
 
-            # Round 1: pure deletion hunk removing line 2 (`check_auth();`).
             (repo / "partial.cc").write_text(
                 "void f() {\n  work();\n}\n", encoding="utf-8"
             )
@@ -554,8 +541,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                 commit="HEAD", repo_dir=repo, cache_root=cache_root
             )
             m1 = json.loads(Path(r1["manifest_path"]).read_text(encoding="utf-8"))
-            # Blocking finding omits optional `side: "PARENT"` (anchored via
-            # `changed_lines_by_file["partial.cc"] == [2]`).
             raw_r1 = [{
                 "specialist": "concurrency-and-safety-auditor",
                 "checked_count": 1,
@@ -583,7 +568,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
                 Path(r1["output_dir"]), cache_root, m1, raw_r1, agg1, met1
             )
 
-            # Round 2 edits only README.md: gate MUST stay `lite` (not `stage0_only`).
             (repo / "README.md").write_text("base\ndocs\n", encoding="utf-8")
             _git(repo, "add", "README.md")
             _git(repo, "commit", "--amend", "-m", _sample_commit_message())
@@ -601,9 +585,6 @@ class ReviewHistoryAndMetricsTest(unittest.TestCase):
             self.assertEqual(r2["specialist_count"], EXPECTED_INCREMENTAL_SPECIALISTS)
             self.assertFalse((out_r2 / "gerrit_review_payload.json").exists())
 
-        # Shifted deletion anchor: hunk 1 removes pre lines 1..5 (`keep1` -> 1),
-        # hunk 2 removes pre line 10 anchored at post line 5 (both unshifted
-        # Round 2 and shifted Round 2 after inserting a header line).
         shifted_diff = (
             "diff --git a/partial.cc b/partial.cc\n"
             "--- a/partial.cc\n+++ b/partial.cc\n"

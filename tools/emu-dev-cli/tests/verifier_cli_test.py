@@ -167,7 +167,6 @@ class VerifierCliTest(unittest.TestCase):
                 base_commit_file.read_text(encoding="utf-8").strip(), base_sha
             )
 
-            # Simulate amending the commit on FakeGitService
             amended_sha = "2222222222222222222222222222222222222222"
             git.commits[-1] = git.commits[-1].__class__(
                 sha=amended_sha,
@@ -255,7 +254,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn(needle, errors[0])
 
-        # The empty fake repository has no HEAD commit message to read.
         for check in (CHECK_CHANGE_ID_PRESENT, CHECK_FOOTER_VALID):
             with self.subTest(check=check):
                 errors = run_check_strategies(
@@ -679,7 +677,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
         studio_msg = self._studio_msg()
         studio_file = self._write("studio_rel.txt", studio_msg)
 
-        # Unexpandable ~user returns rc=1 with formatted ValueError (no raw RuntimeError).
         rc_prop, _, err_prop = _capture(
             verifier_main,
             ["--mode=verify-proposed-msg", studio_file, "--cwd=~nosuchuser_999"],
@@ -694,7 +691,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
         self.assertEqual(rc_chk, 1)
         self.assertIn("Invalid repository path", err_chk)
 
-        # Relative '.' in a non-git dir ending in tools/base resolves studio_bracket.
         non_git_base = self.tmp / "studio-main" / "tools" / "base"
         non_git_base.mkdir(parents=True)
         prev_cwd = os.getcwd()
@@ -709,7 +705,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
         finally:
             os.chdir(prev_cwd)
 
-        # Directory names with trailing spaces must be preserved under --cwd.
         spaced_repo = make_remote_git_dir(
             self.tmp / "studio_spaced ",
             "https://android.googlesource.com/platform/tools/base",
@@ -753,14 +748,12 @@ class VerifierCliErrorPathTest(unittest.TestCase):
         prev_cwd = os.getcwd()
         os.chdir(repo.path)
         try:
-            # All live CLI modes omitting `--cwd` inspect the live studio_bracket CWD.
             rc_chk, _, err_chk = _capture(
                 verifier_main,
                 ["--mode=check", "--check=footer_valid", "--commit=HEAD"],
             )
             self.assertEqual(rc_chk, 0, msg=err_chk)
 
-            # Direct FooterValidCheckStrategy against live ProdGitService honors live CWD.
             self.assertEqual(
                 run_check_strategies([CHECK_FOOTER_VALID], VerifierContext()),
                 [],
@@ -778,7 +771,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
             )
             self.assertEqual(rc_commit, 0, msg=err_commit)
 
-            # Amend HEAD in place and verify omitting `--cwd` resolves studio_bracket.
             repo.git.run_git(
                 ["commit", "--amend", "-m", amended_msg],
                 cwd=str(repo.path),
@@ -790,7 +782,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
             )
             self.assertEqual(rc_amend, 0, msg=err_amend)
 
-            # Inline --msg / --msg-file stay isolated from ambient CWD (default aemu_semantic).
             for extra in (
                 ["--mode=check", "--check=footer_valid", "--msg", studio_msg],
                 ["--mode=check", "--check=footer_valid", "--msg", VALID_COMMIT_MSG],
@@ -802,7 +793,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
                 rc_in, _, err_in = _capture(verifier_main, extra)
                 self.assertEqual(rc_in, expect_rc, msg=f"{extra}: {err_in}")
 
-            # Injected FakeGitService without --cwd stays isolated from ambient CWD.
             fake_git = FakeGitService()
             fake_git.seed_commit("aaaa1111", VALID_COMMIT_MSG)
             rc_fake, _, err_fake = _capture(
@@ -814,7 +804,6 @@ class VerifierCliErrorPathTest(unittest.TestCase):
         finally:
             os.chdir(prev_cwd)
 
-        # ProdGitService(default_cwd=studio_repo) stays anchored even from a different CWD.
         live_git = verifier_cli.ProdGitService(default_cwd=str(repo.path))
         self.assertEqual(
             run_check_strategies(

@@ -26,7 +26,6 @@ _WORKFLOWS_DIR = os.path.join(_EMU_DEV_CLI_DIR, "workflows")
 _SRC_DIR = os.path.join(_EMU_DEV_CLI_DIR, "src")
 
 
-
 from commands.workflow import find_workflow_target, list_available_workflows
 from testlib.commit_fixtures import make_remote_git_dir
 from testlib.workflows import WorkflowTestCase
@@ -73,17 +72,14 @@ class TestAmendCommitWorkflowIntegration(WorkflowTestCase):
         self.assertEqual(extract_change_id(valid_msg), cid)
         self.assertEqual(validate_commit_message(valid_msg, expected_change_id=cid), [])
 
-        # Change-Id changed
         different_cid = "I0000000000000000000000000000000000000000"
         errors = validate_commit_message(valid_msg, expected_change_id=different_cid)
         self.assertTrue(any("Change-Id must not be modified" in e for e in errors))
 
-        # Change-Id missing
         msg_no_cid = "feat: Commit\n\nExplain what and why.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(msg_no_cid, expected_change_id=cid)
         self.assertTrue(any("Change-Id line is missing" in e for e in errors))
 
-        # Multiple Change-Id lines
         msg_multi_cid = valid_msg + f"Change-Id: {cid}\n"
         errors = validate_commit_message(msg_multi_cid, expected_change_id=cid)
         self.assertTrue(any("Multiple 'Change-Id' lines" in e for e in errors))
@@ -105,7 +101,6 @@ class TestAmendCommitWorkflowIntegration(WorkflowTestCase):
         self.assertEqual(res.returncode, 0)
         self.assertIn("Commit amendment verification passed", res.stdout)
 
-        # CLI rejection on multiple Change-Id lines
         multi_msg = valid_msg + f"Change-Id: {cid}\n"
         res = subprocess.run(
             [sys.executable, self.verifier_py, "dummy_base", cid, "--commit", "HEAD~1", "--msg", multi_msg],

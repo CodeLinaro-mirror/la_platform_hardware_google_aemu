@@ -54,7 +54,6 @@ def _subst(expr: str, mapping: Mapping[str, str]) -> str:
     toks = tokenize_lean_expr(expr)
     out: list[str] = []
     scope_stack: list[tuple[int, frozenset[str]]] = []
-    # Pending `(depth, name)` binders for `let`/`have` activate AFTER `;`/`in`.
     pending_let: list[tuple[int, str]] = []
     shadow: frozenset[str] = frozenset()
     dep, i, n = 0, 0, len(toks)

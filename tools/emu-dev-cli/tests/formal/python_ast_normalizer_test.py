@@ -88,7 +88,6 @@ class NormalizerTypesAndValidationTest(unittest.TestCase):
     def test_split_blob_lines_and_monotonic_line_pairs(self) -> None:
         self.assertEqual(nv.split_blob_lines(""), ())
         self.assertEqual(nv.split_blob_lines("a\r\nb\nc\n"), ("a", "b", "c"))
-        # Unicode line separator U+2028 must NOT split line numbering.
         self.assertEqual(nv.split_blob_lines("a\u2028b"), ("a\u2028b",))
         self.assertEqual(
             nv.normalize_monotonic_line_pairs(
@@ -175,7 +174,6 @@ class NormalizerTypesAndValidationTest(unittest.TestCase):
         payload = summary.to_dict()
         self.assertTrue(payload["is_non_expanding"])
         self.assertEqual(payload["removed_modules"], ["b"])
-        # Reject bare str/non-str iterables and contradictory module deltas.
         with self.assertRaises(TypeError):
             nt.ImportDeltaSummary(pre_modules="abc")  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
@@ -386,7 +384,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
         self.assertTrue(res.fast_skip_allowed, res.fallback_record)
         self.assertIsNone(res.fallback_reason)
         self.assertGreater(len(res.aligned_token_line_pairs), 3)
-        # Verify strict line-bounds & monotonicity matching anchors.py contract.
         pre_n = len(nv.split_blob_lines(pre))
         post_n = len(nv.split_blob_lines(post))
         prev = (0, 0)
@@ -406,13 +403,11 @@ class PythonAstNormalizerTest(unittest.TestCase):
                 '    async def run(self):\n        """Method doc."""\n'
                 "        return 1\n")
         self.assertTrue(self.norm.compare_blobs(pre, post).fast_skip_allowed)
-        # Docstring-only body change allowed.
         self.assertTrue(
             self.norm.compare_blobs(
                 'def f():\n    """a"""\n',
                 'def f():\n    """b"""\n',
             ).fast_skip_allowed)
-        # Trailing (second) bare string expression is NOT a docstring.
         r = self.norm.compare_blobs(
             "def f():\n    x = 1\n    'keep'\n",
             "def f():\n    x = 1\n    'changed'\n",
@@ -429,7 +424,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
                 "msg = 'hello world'\r\n",
                 "msg = (\n    'hello '\n    'world'\n)\n",
             ).fast_skip_allowed)
-        # Wrapped `IfExp` produces strictly monotonic `(origin, candidate)` pairs.
         wrapped = self.norm.compare_blobs(
             "x = a if cond else b\n",
             "x = (\n    a\n    if cond\n    else b\n)\n",
@@ -452,7 +446,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
         ):
             r = self.norm.compare_blobs(a, b)
             self.assertFalse(r.fast_skip_allowed, f"{a!r} vs {b!r}")
-        # Negative zero, nan, complex, fallback repr branch of canonical_constant.
         self.assertNotEqual(ps.canonical_constant(-0.0),
                             ps.canonical_constant(0.0))
         self.assertEqual(ps.canonical_constant(float("nan")), ("float", "nan"))
@@ -483,13 +476,11 @@ class PythonAstNormalizerTest(unittest.TestCase):
             res.import_delta_summary.removed_modules,
             frozenset({"json", "re"}),
         )
-        # Reordered same-root dotted imports are allowed.
         self.assertTrue(
             self.norm.compare_blobs(
                 "import xml.dom\nimport xml.etree\n",
                 "import xml.etree\nimport xml.dom\n",
             ).fast_skip_allowed)
-        # Trailing import block anchors when post also has imports after stmt.
         self.assertTrue(
             self.norm.compare_blobs(
                 "x = 1\nimport os\n",
@@ -498,26 +489,22 @@ class PythonAstNormalizerTest(unittest.TestCase):
 
     def test_import_failures_expand_used_drop_shadow_wildcard_future(
             self) -> None:
-        # Adding a new module -> IMPORT_EXPANSION.
         r = self.norm.compare_blobs("import math\n", "import math\nimport os\n")
         self.assertFalse(r.fast_skip_allowed)
         self.assertEqual(r.fallback_reason,
                          nt.NormalizationFallbackReason.IMPORT_EXPANSION)
-        # Adding a new binding from already-imported module -> IMPORT_BINDING_CHANGED.
         r = self.norm.compare_blobs("from pkg import a\n",
                                     "from pkg import a, b\n")
         self.assertEqual(
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Dropping a referenced import.
         r = self.norm.compare_blobs("import math\nx = math.pi\n",
                                     "x = math.pi\n")
         self.assertEqual(
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Dropping an import referenced inside quoted annotation or __all__.
         r = self.norm.compare_blobs("from pkg import T\nx: 'T' = 1\n",
                                     "x: 'T' = 1\n")
         self.assertEqual(
@@ -538,7 +525,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Dynamic __all__ rejects dropping any import.
         r = self.norm.compare_blobs(
             "import unused\n__all__: list = build()\n",
             "__all__: list = build()\n",
@@ -555,19 +541,16 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Dropping wildcard import.
         r = self.norm.compare_blobs("from pkg import *\n", "")
         self.assertEqual(
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Matching wildcard import in both blobs skips cleanly in conflict scan.
         self.assertTrue(
             self.norm.compare_blobs(
                 "from pkg import *\nx = 1\n",
                 "from pkg import *  # keep\nx = 1\n",
             ).fast_skip_allowed)
-        # Reordering shadowing alias imports changes winner.
         r = self.norm.compare_blobs(
             "from a import f as x\nfrom b import g as x\n",
             "from b import g as x\nfrom a import f as x\n",
@@ -576,7 +559,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # Moving import across top-level statement changes side-effect order.
         r = self.norm.compare_blobs(
             "import a\nrun()\nimport b\n",
             "import a\nimport b\nrun()\n",
@@ -585,7 +567,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # __future__ import change.
         r = self.norm.compare_blobs(
             "from __future__ import annotations\nx = 1\n",
             "x = 1\n",
@@ -594,20 +575,17 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r.fallback_reason,
             nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
         )
-        # __future__ with alias exercises alias path in partition.
         r = self.norm.compare_blobs(
             "from __future__ import annotations as ann\nx = 1\n",
             "from __future__ import annotations as ann\nx = 1\n",
         )
         self.assertTrue(r.fast_skip_allowed)
-        # Nested function import added -> IMPORT_EXPANSION.
         r = self.norm.compare_blobs(
             "def f():\n    return 1\n",
             "def f():\n    import secret\n    return 1\n",
         )
         self.assertEqual(r.fallback_reason,
                          nt.NormalizationFallbackReason.IMPORT_EXPANSION)
-        # Structured ImportSlotsOutcome API + strict zip slot mismatch guard.
         outcome = pi.check_import_slots([[]], [[]], frozenset(), False,
                                         frozenset({"a"}), frozenset({"a", "b"}))
         self.assertEqual(outcome.fallback_reason,
@@ -628,7 +606,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
                                   frozenset(), frozenset())
 
     def test_indent_dedent_block_scope_shifts_and_syntax_errors(self) -> None:
-        # Dedenting `b()` out of `if flag:` keeps identical flattened stmts.
         r = self.norm.compare_blobs(
             "if flag:\n    a()\n    b()\n",
             "if flag:\n    a()\nb()\n",
@@ -638,7 +615,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r.fallback_reason,
             nt.NormalizationFallbackReason.INDENTATION_MISMATCH,
         )
-        # Compound try/except/finally & match/case flattening coverage.
         pre_try = ("try:\n    a()\nexcept ValueError:\n    b()\n"
                    "else:\n    c()\nfinally:\n    d()\n")
         post_try = ("try:\n    a()\nexcept ValueError:\n    b()\n"
@@ -655,7 +631,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             self.norm.compare_blobs(pre_m, post_m).fallback_reason,
             nt.NormalizationFallbackReason.INDENTATION_MISMATCH,
         )
-        # Extra/removed trailing statement length mismatch.
         self.assertEqual(
             self.norm.compare_blobs("x = 1\ny = 2\n",
                                     "x = 1\n").fallback_reason,
@@ -666,7 +641,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
                                     "x = 1\ny = 2\n").fallback_reason,
             nt.NormalizationFallbackReason.AST_STRUCTURE_CHANGED,
         )
-        # SyntaxError, IndentationError, TabError, coding cookie, invalid text.
         self.assertEqual(
             self.norm.compare_blobs("def broken(:\n",
                                     "x = 1\n").fallback_reason,
@@ -705,7 +679,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
         )
 
     def test_recursion_and_deep_ast_boundaries(self) -> None:
-        # Exact unmocked BinOp depth equal to MAX_AST_DEPTH (256) must not crash.
         boundary = "x = 1" + " + 1" * 255 + "\n"
         r_same = self.norm.compare_blobs(boundary, boundary)
         self.assertTrue(r_same.fast_skip_allowed, r_same.fallback_record)
@@ -715,7 +688,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r_diff.fallback_reason,
             nt.NormalizationFallbackReason.RECURSION_ERROR,
         )
-        # Exceeding MAX_AST_DEPTH cleanly returns RECURSION_ERROR without mocks.
         too_deep = "x = 1" + " + 1" * 270 + "\n"
         r_deep = self.norm.compare_blobs(too_deep, too_deep)
         self.assertFalse(r_deep.fast_skip_allowed)
@@ -723,7 +695,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
             r_deep.fallback_reason,
             nt.NormalizationFallbackReason.RECURSION_ERROR,
         )
-        # Unmocked RecursionError path inside flatten_simple_stmt_signatures.
         with self.assertRaises(RecursionError):
             ps.flatten_simple_stmt_signatures(ast.parse("x = 1\n").body,
                                               depth=ps.MAX_AST_DEPTH + 1)
@@ -734,7 +705,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
                 [],
                 depth=ps.MAX_AST_DEPTH + 1,
             )
-        # CPython parser RecursionError / ValueError error-handling paths.
         with mock.patch.object(ast, "parse",
                                side_effect=RecursionError("deep")):
             self.assertEqual(
@@ -842,7 +812,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
                 self.assertFalse(res.fast_skip_allowed)
                 self.assertEqual(res.fallback_reason, expected)
 
-        # Bare leading docstring before `from __future__` with `__doc__` ref.
         self.assertTrue(
             self.norm.compare_blobs(
                 '"""keep"""\nfrom __future__ import annotations\nH = __doc__\n',
@@ -855,7 +824,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
         self.assertTrue(doc_same.fast_skip_allowed, doc_same.fallback_record)
         self.assertIn((1, 1), doc_same.aligned_token_line_pairs)
         self.assertIn((2, 3), doc_same.aligned_token_line_pairs)
-        # Future alias reorder detail must name distinct before/after order.
         r_fut_order = self.norm.compare_blobs(
             "from __future__ import annotations as f\n"
             "from __future__ import division as f\nuse(f)\n",
@@ -867,14 +835,12 @@ class PythonAstNormalizerTest(unittest.TestCase):
                       r_fut_order.fallback_record.detail)
         self.assertIn("('division', 'annotations')",
                       r_fut_order.fallback_record.detail)
-        # Matching empty/same PEP 263 cookie & f-string comment edit.
         self.assertIsNone(ps.extract_coding_cookie(""))
         self.assertTrue(
             self.norm.compare_blobs(
                 's = f"x={a}"\n',
                 's = f"x={a}"  # fmt\n',
             ).fast_skip_allowed)
-        # Barrel modules `__init__.py`, `.pyi`, and empty-body modules refuse drop.
         for path in ("pkg/__init__.py", "pkg/api.pyi"):
             with self.subTest(barrel=path):
                 r = self.norm.compare_blobs("from .impl import PublicAPI\n",
@@ -884,7 +850,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
                     r.fallback_reason,
                     nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
                 )
-        # Bare relative import adds `.secret` to `import_delta_summary`.
         r_rel = self.norm.compare_blobs(
             "from . import a\ndef f():\n    return a()\n",
             "from . import a\ndef f():\n    from . import secret\n    return a()\n",
@@ -895,7 +860,6 @@ class PythonAstNormalizerTest(unittest.TestCase):
         self.assertEqual(r_rel.import_delta_summary.added_modules,
                          frozenset({".secret"}))
         self.assertFalse(r_rel.import_delta_summary.is_invariant)
-        # PEP 695 TypeAlias / TypeVar/ParamSpec/TypeVarTuple on Python 3.12+.
         if sys.version_info >= (3, 12):
             self.assertEqual(
                 self.norm.compare_blobs(
@@ -926,14 +890,12 @@ class PythonAstNormalizerTest(unittest.TestCase):
                 ).fallback_reason,
                 nt.NormalizationFallbackReason.IMPORT_BINDING_CHANGED,
             )
-        # PEP 701 quote-reusing f-strings on Python 3.12+.
         if sys.version_info >= (3, 12):
             self.assertTrue(
                 self.norm.compare_blobs(
                     's = f"hi {d["k"]}"\n',
                     's = f"hi {d["k"]}"  # pep701\n',
                 ).fast_skip_allowed)
-        # Thread-safe concurrent parsing with SyntaxWarning-emitting string.
         def _run_one(_: int) -> bool:
             return self.norm.compare_blobs(
                 'x = "\\d"\n', 'x = "\\d"  # escape\n').fast_skip_allowed

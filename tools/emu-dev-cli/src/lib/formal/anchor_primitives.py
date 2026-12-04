@@ -82,10 +82,6 @@ SUCCESSFUL_REMAP_STATUSES: Final[frozenset[str]] = frozenset({
     "mapped_shifted",
 })
 
-# Lattice-meet precedence: DegradedBoundary > AnchoredProof(state_transition >
-# equivalence) > ApprovedRing2Exemption(not_state_mutating) > fast_skip.
-# `advisory_unverified` ranks highest so fail-closed checks never label a
-# failing or unverified record as proven.
 PROOF_MODE_PRECEDENCE: Final[Mapping[str, int]] = MappingProxyType({
     "stateless_fast_skip": 0,
     "not_state_mutating": 1,
@@ -97,8 +93,6 @@ PROOF_MODE_PRECEDENCE: Final[Mapping[str, int]] = MappingProxyType({
 
 _DRIVE_LETTER_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z]:")
 
-# TODO(corakwue): Import `FormalGateError` unconditionally from `core.errors`
-# once this stack rebases onto `goog/studio-main` `ag/43973652` (`CL 3a-1`).
 try:
     from core.errors import FormalGateError  # type: ignore[attr-defined]
 except ImportError:
@@ -166,7 +160,6 @@ def normalize_relative_path(raw: str, *, label: str = "file_path") -> str:
         normalized = validate_relative_repo_path(raw)
     except PathContainmentError as exc:
         raise ValueError(f"Invalid {label}={raw!r}: {exc.message}") from exc
-    # Guard after stripping `./` segments so `./C:/win.py` cannot slip past.
     if _DRIVE_LETTER_RE.match(normalized):
         raise ValueError(
             f"Invalid {label}={raw!r}: path must be repository-relative, "

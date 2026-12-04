@@ -377,7 +377,6 @@ class GerritUIServiceFacadeAndHandlerTest(unittest.TestCase):
         self.assertIs(facade.vote_submit_service, vote_svc)
         self.assertIs(facade.inline_qa_service, qa_svc)
 
-        # Updating a shared context attribute on the facade propagates to all composed services
         facade.default_viewer = "updated_测试@google.com"
         self.assertEqual(ctx.default_viewer, "updated_测试@google.com")
         self.assertEqual(diff_svc.default_viewer, "updated_测试@google.com")
@@ -454,13 +453,11 @@ class GerritUIServiceFacadeAndHandlerTest(unittest.TestCase):
                 self.assertEqual(details["bug"]["id"], "499640155")
                 self.assertEqual(details["bug"]["severity"], "S1")
                 self.assertTrue(details["bug"]["details_loaded"])
-                # Second call without force_refresh hits in-memory cache without subprocess
                 cached_details = facade.fetch_bug_details("499640155")
                 self.assertTrue(cached_details["cached"])
                 self.assertEqual(cached_details["bug"]["title"], details["bug"]["title"])
                 self.assertEqual(mock_run.call_count, 1)
 
-            # Verify HTTP route endpoint handler for /api/gerrit/bug
             from core.web.router import WebRequest
 
             recorded = {}

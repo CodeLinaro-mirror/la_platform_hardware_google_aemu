@@ -147,10 +147,8 @@ def messages_match(
         return True
 
     if allow_added_change_id:
-        # Strip trailing Change-Id from git_msg if proposed_msg did not have one
         proposed_has_change_id = bool(extract_all_change_ids(clean_proposed))
         if not proposed_has_change_id:
-            # Remove any trailing Change-Id: I... from clean_git
             git_without_change_id = CHANGE_ID_PATTERN.sub("", clean_git).strip()
             if git_without_change_id == clean_proposed:
                 return True

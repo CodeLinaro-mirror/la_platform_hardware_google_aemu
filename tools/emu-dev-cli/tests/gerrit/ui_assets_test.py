@@ -171,7 +171,6 @@ class GerritUiAssetsTest(unittest.TestCase):
             self.assertNotIn(ASSET_ROUTE_CSS, inlined)
             self.assertNotIn(f'src="{ASSET_ROUTE_PREVIEW_SANDBOX_JS}', inlined)
 
-            # Updating a modular CSS file must change the computed UI version hash.
             (tpl_path.parent.parent / "ui" / "gerrit" / "styles" / "01_layout.css").write_text(
                 ".pg-shell { color: #fff; }\n", encoding="utf-8"
             )
@@ -210,7 +209,6 @@ class GerritUiAssetsTest(unittest.TestCase):
                 thread = threading.Thread(target=httpd.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    # 1. Authenticated index serves lightweight linked HTML shell.
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/?token=tok-secret", timeout=5
                     ) as resp:
@@ -221,7 +219,6 @@ class GerritUiAssetsTest(unittest.TestCase):
                     self.assertIn(f"{ASSET_ROUTE_APP_JS}?v={expected_v}", index_html)
                     self.assertIn('"viewer": "dev@google.com"', index_html)
 
-                    # 2. Static asset routes are public (no token needed) and set immutable cache on version match.
                     for route, expected_ct, expected_snippet, expect_unicode in (
                         (ASSET_ROUTE_CSS, CONTENT_TYPE_CSS, "--pg-accent", True),
                         (ASSET_ROUTE_PREVIEW_SANDBOX_JS, CONTENT_TYPE_JS, "buildSandboxedHtmlSrcdoc", False),
@@ -240,7 +237,6 @@ class GerritUiAssetsTest(unittest.TestCase):
                             if expect_unicode:
                                 self.assertIn("测试_🚀_é", body)
 
-                        # Mismatched or absent `?v=` falls back to `no-store`.
                         with urllib.request.urlopen(
                             f"http://127.0.0.1:{port}{route}?v=stale", timeout=5
                         ) as resp:
@@ -293,7 +289,6 @@ class GerritUiAssetsTest(unittest.TestCase):
         lines = bundle_js.splitlines()
         self.assertGreater(len(lines), 100)
         max_line_len = max(len(line) for line in lines)
-        # Keep every line well below Python asyncio StreamReader's 64 KiB readline limit.
         self.assertLess(max_line_len, 16384)
 
     def test_polygerrit_shell_stays_minimal_and_modular(self) -> None:
@@ -317,7 +312,6 @@ class GerritUiAssetsTest(unittest.TestCase):
             variant="polygerrit",
             inline_assets=False,
         )
-        # Live HTTP shell expands HTML partials (~110 KB) but links CSS/React/JS externally.
         self.assertLess(len(linked_html.encode("utf-8")), 200_000)
         self.assertIn(f"{ASSET_ROUTE_CSS}?v=", linked_html)
         self.assertIn(f"{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v=", linked_html)
@@ -442,8 +436,6 @@ class GerritUiAssetsTest(unittest.TestCase):
                         )
                     self.assertIn("marker-v1", body_v1)
 
-                    # Overwrite with same byte length and preserved mtime_ns to prove
-                    # `/preview_sandbox.js` never serves a stale cached spec JSON.
                     v2_spec = dict(base_spec)
                     v2_spec["textPreviewCss"] = "pre { color: #222222; } /* marker-v2 */"
                     spec_path.write_text(json.dumps(v2_spec), encoding="utf-8")
@@ -466,14 +458,12 @@ class GerritUiAssetsTest(unittest.TestCase):
                     self.assertIn("marker-v2", body_v2)
                     self.assertNotIn("marker-v1", body_v2)
 
-                    # Stale `?v=<v1>` now falls back to `no-store`.
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={v1}",
                         timeout=5,
                     ) as resp:
                         self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
 
-                    # Distinct mtime/size also refreshes `load_whatwg_sandbox_spec()`.
                     v3_spec = dict(base_spec)
                     v3_spec["textPreviewCss"] = (
                         "pre { color: #333333; } /* marker-v3-extended */"

@@ -268,7 +268,6 @@ def _scan_top_level_decls(
         if depth == 0 and let_depth == 0:
             if tok.kind == "DASHES":
                 if _is_module_header(tokens, idx, body_end):
-                    # Submodule separator terminates prior top-level decl.
                     starts.append(_DeclStart("SUBMOD", idx, idx))
                     idx = _skip_submodule(tokens, idx, body_end, source_name)
                     continue
@@ -294,14 +293,11 @@ def _scan_top_level_decls(
                                    header_signature=hdr[3],
                                    header_refs=hdr[4]))
                     idx = hdr[2]
-                    # Skip immediate `INSTANCE` in `LOCAL S == INSTANCE Mod`
-                    # so `S` stays a single operator keeping its `WITH` clause.
                     if idx < body_end and tokens[idx].value == "INSTANCE":
                         idx += 1
                     continue
             if tok.value in _STMT_KEYWORDS:
                 c_start = idx + 1
-                # Advance past `Name ==` on named ASSUME/AXIOM/THEOREM forms.
                 if (tok.value in _NAMED_PROP_STMTS and idx + 2 < body_end and
                         tokens[idx + 1].kind == "IDENT" and
                         tokens[idx + 2].value == "=="):
@@ -323,8 +319,6 @@ def _scan_top_level_decls(
                                header_signature=hdr[3],
                                header_refs=hdr[4]))
                 idx = hdr[2]
-                # Skip immediate `INSTANCE` in `S == INSTANCE Mod [WITH ...]`
-                # so `S` stays intact instead of breaking at `_STMT_KEYWORDS`.
                 if idx < body_end and tokens[idx].value == "INSTANCE":
                     idx += 1
                 continue
@@ -378,7 +372,6 @@ def parse_tla_module(source: str, *, source_name: str = "<tla>") -> TlaModule:
                 _extract_decl_idents(tokens, decl.content_start, c_end))
         elif kind in ("ASSUME", "ASSUMPTION", "AXIOM"):
             slice_toks = tokens[decl.content_start:c_end]
-            # Strip optional leading `Name ==` label so clause parity checks expr.
             if (len(slice_toks) >= 2 and slice_toks[0].kind == "IDENT" and
                     slice_toks[1].value == "=="):
                 slice_toks = slice_toks[2:]

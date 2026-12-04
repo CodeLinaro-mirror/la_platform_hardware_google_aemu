@@ -69,7 +69,6 @@ _STATES_RE: Final[re.Pattern[str]] = re.compile(
     r"([\d,]+)\s+states?\s+generated,\s*([\d,]+)\s+distinct\s+states?\s+found")
 _DEPTH_RE: Final[re.Pattern[str]] = re.compile(
     r"The depth of the complete state graph search is\s+([\d,]+)\.")
-# Allows `!` for INSTANCE-qualified actions (e.g. `<Sub!Step line ...>`).
 _COVERAGE_HDR_RE: Final[re.Pattern[str]] = re.compile(
     r"^\s*<{1,2}(?:(?P<name>[A-Za-z0-9_!]+)\s+)?"
     r"line\s+(?P<sl>\d+),\s*col\s+(?P<sc>\d+)\s+to\s+"

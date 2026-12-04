@@ -181,8 +181,6 @@ class OAuthTokenManager:
     def _cache_env_var_name(self) -> str | None:
         if not self.env_vars:
             return None
-        # Prefer `OAUTH2_TOKEN` when present so default managers share the
-        # canonical token variable; scoped managers write only `env_vars[0]`.
         if "OAUTH2_TOKEN" in self.env_vars:
             return "OAUTH2_TOKEN"
         return self.env_vars[0]
@@ -199,8 +197,6 @@ class OAuthTokenManager:
         principal_name: str | None,
         google_data_exists: bool,
     ) -> bool:
-        # GCS `devstorage` buckets require corp SSO ahead of ADC to avoid
-        # public/expired workstation ADC tokens blocking internal buckets.
         if any("devstorage" in scope for scope in self.scopes):
             return True
         has_internal = any(("androidbuild.internal" in s or "buganizer" in s)
@@ -235,8 +231,6 @@ class OAuthTokenManager:
         cleaned = self.clean_token(token)
         if not cleaned:
             return False
-        # Leave configured `env_vars` untouched in `env` so sibling managers
-        # sharing the process environment do not suffer cross-eviction.
         self._rejected_tokens.add(cleaned)
         if (self._cached_token is not None and
                 self.clean_token(self._cached_token) == cleaned):
@@ -444,8 +438,6 @@ class OAuthTokenManager:
             active_env = self._active_env()
             for var in self.env_vars:
                 active_env.pop(var, None)
-            # Only reset the shared `oauth2l` cache for managers using
-            # `OAUTH2_TOKEN`; scoped managers must not wipe host caches.
             if "OAUTH2_TOKEN" in self.env_vars:
                 try:
                     self._runner.run(

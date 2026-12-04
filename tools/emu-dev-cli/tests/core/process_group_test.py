@@ -155,19 +155,16 @@ class ProcessGroupHelpersTest(unittest.TestCase):
         self.assertIsNone(_valid_pid("123"))
 
     def test_kill_posix_group_guards_and_error_fallbacks(self) -> None:
-        # Invalid PID never calls os.killpg (prevents signalling own group).
         bad_proc = _FakePopen(pid=0, returncode=None)
         with mock.patch("os.killpg", create=True) as killpg_mock:
             _kill_posix_group(bad_proc)  # type: ignore[arg-type]
         killpg_mock.assert_not_called()
         self.assertEqual(bad_proc.kill_calls, 1)
 
-        # Already exited process skips fallback proc.kill.
         exited = _FakePopen(pid=-5, returncode=0)
         _kill_posix_group(exited)  # type: ignore[arg-type]
         self.assertEqual(exited.kill_calls, 0)
 
-        # Missing os.killpg falls back to proc.kill if alive, ignores OSError.
         no_killpg = _FakePopen(pid=99,
                                returncode=None,
                                kill_exc=OSError("gone"))
@@ -175,13 +172,11 @@ class ProcessGroupHelpersTest(unittest.TestCase):
             _kill_posix_group(no_killpg)  # type: ignore[arg-type]
         self.assertEqual(no_killpg.kill_calls, 1)
 
-        # Dead group with already-exited proc ignores ProcessLookupError.
         dead_proc = _FakePopen(pid=101, returncode=0)
         with mock.patch("os.killpg", side_effect=ProcessLookupError, create=True):
             _kill_posix_group(dead_proc)  # type: ignore[arg-type]
         self.assertEqual(dead_proc.kill_calls, 0)
 
-        # PermissionError/OSError on live proc falls back to proc.kill.
         for err_cls in (ProcessLookupError, PermissionError, OSError):
             live = _FakePopen(pid=202, returncode=None)
             with mock.patch("os.killpg", side_effect=err_cls("denied"), create=True):
@@ -189,14 +184,12 @@ class ProcessGroupHelpersTest(unittest.TestCase):
             self.assertEqual(live.kill_calls, 1)
 
     def test_kill_windows_tree_branches(self) -> None:
-        # Invalid PID skips taskkill and falls back to proc.kill when alive.
         runner = FakeProcessRunner()
         bad = _FakePopen(pid=0, returncode=None)
         _kill_windows_tree(bad, runner)  # type: ignore[arg-type]
         self.assertEqual(runner.calls, [])
         self.assertEqual(bad.kill_calls, 1)
 
-        # taskkill success exits without fallback proc.kill.
         ok_runner = FakeProcessRunner()
         ok_runner.queue_response(returncode=0, stdout="SUCCESS\n")
         live = _FakePopen(pid=777, returncode=None)
@@ -209,19 +202,16 @@ class ProcessGroupHelpersTest(unittest.TestCase):
         self.assertFalse(call.kill_process_group)
         self.assertEqual(live.kill_calls, 0)
 
-        # Non-zero taskkill exit falls back to proc.kill when alive.
         fail_runner = FakeProcessRunner()
         fail_runner.queue_response(returncode=128, stderr="access denied")
         live2 = _FakePopen(pid=888, returncode=None)
         _kill_windows_tree(live2, fail_runner)  # type: ignore[arg-type]
         self.assertEqual(live2.kill_calls, 1)
 
-        # No runner falls back directly to proc.kill (and suppresses OSError).
         live3 = _FakePopen(pid=999, returncode=None, kill_exc=OSError("gone"))
         _kill_windows_tree(live3, None)  # type: ignore[arg-type]
         self.assertEqual(live3.kill_calls, 1)
 
-        # Runner raising OSError/ValueError/RuntimeError falls back safely.
         for err in (OSError("e"), ValueError("v"), RuntimeError("r")):
             err_runner = mock.Mock()
             err_runner.run.side_effect = err
@@ -229,7 +219,6 @@ class ProcessGroupHelpersTest(unittest.TestCase):
             _kill_windows_tree(live4, err_runner)  # type: ignore[arg-type]
             self.assertEqual(live4.kill_calls, 1)
 
-        # Already exited process skips proc.kill.
         exited = _FakePopen(pid=1002, returncode=0)
         _kill_windows_tree(exited, None)  # type: ignore[arg-type]
         self.assertEqual(exited.kill_calls, 0)
@@ -255,7 +244,6 @@ class ProcessGroupPosixIntegrationTest(unittest.TestCase):
         self.assertEqual(outcome.stdout.strip(), "out_你好_🚀_世界_é")
         self.assertEqual(outcome.stderr.strip(), "err_café_δ")
 
-        # Empty non-None stdin still routes cleanly through stdin PIPE.
         empty_in = run_in_process_group(
             [sys.executable, "-c", "import sys; print(len(sys.stdin.read()))"],
             input_text="",
@@ -290,9 +278,6 @@ class ProcessGroupPosixIntegrationTest(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "POSIX PGID test")
     def test_timeout_reaps_grandchild_holding_stdout_and_stderr_pipes(
         self,) -> None:
-        # Child prints UTF-8 output, launches a sleeping grandchild holding the
-        # inherited stdout/stderr pipes open, writes grandchild PID, and exits
-        # quickly so only the grandchild keeps the pipes open past timeout.
         with tempfile.TemporaryDirectory(prefix="pgid_reap_测试_") as tmp:
             pid_file = Path(tmp) / "grandchild.pid"
             launcher = (
@@ -313,7 +298,6 @@ class ProcessGroupPosixIntegrationTest(unittest.TestCase):
             elapsed = time.monotonic() - start
             self.assertTrue(outcome.timed_out)
             self.assertEqual(outcome.returncode, TIMEOUT_EXIT_CODE)
-            # Bounded well below the grandchild's 60s sleep.
             self.assertLess(elapsed, 4.0)
             self.assertIn("before_timeout_你好_🚀", outcome.stdout)
             self.assertIn("err_before_café", outcome.stderr)
@@ -329,8 +313,6 @@ class ProcessGroupPosixIntegrationTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX PGID test")
     def test_finally_reaps_detached_grandchild_after_normal_exit(self) -> None:
-        # Child spawns a grandchild with pipes redirected to /dev/null and exits
-        # rc=0 immediately. `finally:` os.killpg still reaps the grandchild.
         with tempfile.TemporaryDirectory(prefix="pgid_detach_") as tmp:
             pid_file = Path(tmp) / "detached.pid"
             launcher = (
@@ -428,7 +410,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(open_err.close_calls, 1)
         self.assertTrue(open_err.closed)
 
-        # When drain_exc.stdout is None, fallback uses initial exc.stdout.
         drain_empty = subprocess.TimeoutExpired(["cmd"],
                                                 POSIX_DRAIN_TIMEOUT_SEC,
                                                 output=None,
@@ -447,7 +428,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(out_none.stdout, "first_out_é")
         self.assertEqual(out_none.stderr, "d_err")
 
-        # When post-kill communicate raises OSError/ValueError, keep exc bytes.
         fake_oserr = _FakePopen(
             pid=5557,
             communicate_outcomes=[first_exc, ValueError("closed")],
@@ -482,7 +462,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(fake.wait_calls, [POSIX_DRAIN_TIMEOUT_SEC])
 
     def test_windows_success_timeout_and_interrupt_paths(self) -> None:
-        # Normal completion passes CREATE_NEW_PROCESS_GROUP.
         win_ok = _FakePopen(
             pid=3001,
             communicate_outcomes=[("win_out_🚀\n", "win_err\n")],
@@ -511,8 +490,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(res.stdout, "win_out_🚀\n")
         self.assertEqual(runner.calls, [])
 
-        # Timeout calls taskkill /F /T /PID with kill_process_group=False
-        # and drains with bounded WINDOWS_DRAIN_TIMEOUT_SEC (1.0s).
         t_exc = subprocess.TimeoutExpired(["tool.exe"],
                                           0.2,
                                           output=b"partial",
@@ -546,8 +523,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         )
         self.assertFalse(runner_to.calls[0].kill_process_group)
 
-        # Windows timeout where post-kill drain leaves proc still alive ->
-        # finally invokes proc.kill() without double-calling taskkill.
         win_stubborn = _FakePopen(
             pid=3003,
             communicate_outcomes=[
@@ -573,7 +548,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(win_stubborn.kill_calls, 1)
         self.assertEqual(win_stubborn.wait_calls, [WINDOWS_DRAIN_TIMEOUT_SEC])
 
-        # Windows interrupt kills tree inside finally when not yet terminated.
         win_int = _FakePopen(
             pid=3004,
             communicate_outcomes=[KeyboardInterrupt()],
@@ -597,7 +571,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(win_int.wait_calls, [WINDOWS_DRAIN_TIMEOUT_SEC])
 
     def test_invalid_args_and_pathlike_cwd_validation(self) -> None:
-        # Reject raw str/bytes, empty sequences, and whitespace executables.
         for bad_args in ("echo hi", b"echo hi", [], [""], ["   "]):
             with self.subTest(bad_args=bad_args):
                 with self.assertRaises(UsageError) as ctx:
@@ -608,7 +581,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertIsNone(normalize_cwd(None))
         self.assertEqual(normalize_cwd(Path("/tmp/work")), "/tmp/work")
 
-        # Verify PathLike cwd is normalized before passing to Popen.
         fake = _FakePopen(pid=4001,
                           communicate_outcomes=[("ok\n", "")],
                           returncode=0)
@@ -622,7 +594,6 @@ class ProcessGroupMockedBranchesTest(unittest.TestCase):
         self.assertEqual(p_mock.call_args.kwargs["cwd"], "/tmp/work_测试")
 
     def test_windows_timeout_default_runner_instantiates_lazily(self) -> None:
-        # Default runner=None on Windows lazily builds SubprocessRunner(event_bus=None).
         t_exc = subprocess.TimeoutExpired(["tool.exe"], 0.2)
         win_to = _FakePopen(
             pid=3005,

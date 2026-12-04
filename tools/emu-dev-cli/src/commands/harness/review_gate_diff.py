@@ -269,7 +269,6 @@ def _parse_diff_sections(diff_text: str) -> list[_SectionRecord]:
     sections: list[_SectionRecord] = []
     sec = _SectionBuffer()
     for line in split_blob_lines(diff_text):
-        # `diff --git ` forces a section boundary even on truncated hunks.
         if line.startswith("diff --git "):
             sec.flush_into(sections)
             sec.headers = [line]

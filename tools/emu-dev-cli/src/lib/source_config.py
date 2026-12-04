@@ -29,8 +29,6 @@ from lib.path_utils import atomic_write_text
 
 LOGGER = logging.getLogger(__name__)
 
-# TODO(b/485291270): Remove ImportError fallback once installed pre-CL
-# `emu-dev-cli update` binaries have rolled past this CL.
 try:
     from core.context import (
         BAZEL_REPO_DIRS,

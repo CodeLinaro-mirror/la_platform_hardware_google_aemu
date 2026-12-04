@@ -1,5 +1,3 @@
-# Code Review: 8-Specialist Single-Wave Parallel Code-Review Swarm (YAML)
-
 name: review-swarm
 description: Fan out 8 non-overlapping review specialists in a single wave and deterministically filter findings to modified diff lines.
 

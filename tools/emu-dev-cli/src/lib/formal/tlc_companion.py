@@ -161,10 +161,6 @@ def _emit_progress_pair(
     conj_parts.append(_embed_paren(disj.body, disj.body_start_col))
     conj_parts.append(progress_guard)
     core = " /\\ ".join(conj_parts)
-    # Double `LET` wrapping rationale: `_Progress_i` is emitted at module top
-    # level, so local `LET` helpers referenced inside `body`/conjuncts must be
-    # bound inside `_Progress_i`'s body while outer `LET` definitions governing
-    # `\E` quantifier domains must also wrap the call inside `_CompanionNext`.
     rhs = _wrap_let_frames(disj.context.frames, core)
     if params:
         sig = ", ".join(params)
@@ -310,8 +306,6 @@ def plan_phase1_coverage(
                                            cand,
                                            name_counts=name_counts,
                                            tlc_action_counts=tlc_action_counts)
-            # Only fast-pass a per-var obligation when `cand` exclusively
-            # mutates `t_var`; otherwise another var could cause distinct_succs.
             if (cov.distinct_succs > 0 and cov.is_exact and
                     cand.mutated_vars == frozenset({t_var})):
                 fast_match = cand

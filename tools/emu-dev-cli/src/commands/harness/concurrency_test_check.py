@@ -56,7 +56,6 @@ _COMMENT_LINE_RE = re.compile(r"^\s*(?://|/\*|\*)")
 _NEW_FILE_HEADER_RE = re.compile(r"^\+\+\+ (?:b/)?(.+)$")
 _DEV_NULL = "/dev/null"
 
-# (label, pattern) pairs matched against added, non-comment C/C++ lines.
 CONCURRENCY_SIGNALS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "mutex/lock",
@@ -254,8 +253,6 @@ def build_concurrency_test_warning(
     command_without_messages = GIT_COMMIT_MSG_FLAG_PATTERN.sub("", command)
     if HELP_FLAG_PATTERN.search(command_without_messages):
         return None
-    # Like the Semantic Commit guardrail, only a top-level `git commit` counts, so
-    # quoted mentions such as `grep "git commit" docs/` do not trigger the check.
     if not (
         find_command_segment(command, GIT_COMMIT_SEGMENT_PATTERN)
         or GERRIT_UPLOAD_CMD_PATTERN.search(command_without_messages)

@@ -124,7 +124,6 @@ class SmtLexerAndSexprTest(unittest.TestCase):
             )
 
     def test_string_doubled_quotes_and_backslash_is_not_escape(self) -> None:
-        # SMT-LIB2 §3.1: `\` inside "..." does NOT escape the closing quote.
         src = '(assert (= s "\\"))\n(reset)\n(assert (= t "a""b"))\n'
         cmds = oracle.parse_smtlib2(src)
         self.assertEqual(len(cmds), 3)
@@ -132,7 +131,6 @@ class SmtLexerAndSexprTest(unittest.TestCase):
         self.assertEqual(cmds[0].items[1].items[2].value, "\\")
         self.assertEqual(cmds[2].items[1].items[2].value, 'a"b')
         self.assertEqual(oracle.format_smt_string('a"b'), '"a""b"')
-        # Multi-line string updates line/col cleanly.
         ml = oracle.parse_smtlib2('(assert (= s "line1\nline2"))')
         self.assertEqual(ml[0].items[1].items[2].value, "line1\nline2")
 
@@ -152,7 +150,6 @@ class SmtLexerAndSexprTest(unittest.TestCase):
         self.assertEqual(oracle.format_smt_symbol("has space"), "|has space|")
         self.assertEqual(oracle.format_smt_symbol("测试_🚀_é"), "|测试_🚀_é|")
         self.assertEqual(oracle.format_smt_symbol(""), "||")
-        # SMT-LIB 2.6 §3.1: `|` and `\` are forbidden inside quoted symbols.
         for bad_q in (
                 "(declare-const |a\\|b| Int)",
                 "(declare-const |a\\b| Int)",
@@ -244,7 +241,6 @@ class SmtLexerAndSexprTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaisesRegex(FormalGateError, pat):
                     oracle.parse_smtlib2(bad, label="bad.smt2")
-        # Depth guard (#12): rejects excessive nesting and bad `max_depth`.
         deep = "(check-sat) (assert " + "(not " * 300 + "true" + ")" * 300 + ")"
         with self.assertRaisesRegex(FormalGateError,
                                     r"nesting exceeds max depth"):
@@ -337,7 +333,6 @@ class SmtAstAllowlistTest(unittest.TestCase):
         self.assertEqual(script.selector_names, frozenset({"fst", "snd",
                                                            "val"}))
         self.assertEqual(script.zero_arity_decls["z"].sort_str, "Int")
-        # Deep-frozen checks on MappingProxyType and dataclass.
         with self.assertRaises(TypeError):
             script.constructor_arities["x"] = 1  # type: ignore[index]
         with self.assertRaises(FrozenInstanceError):
@@ -400,7 +395,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
     def test_match_pattern_binders_and_shadowing(self) -> None:
         nullary = frozenset({"None", "Red"})
         arities = {"None": 0, "Some": 1, "Pair": 2}
-        # Valid bare nullary vs catch-all vs constructor args.
         self.assertEqual(
             oracle.extract_match_pattern_vars(smt_sexpr.make_symbol("None"),
                                               nullary, arities), ())
@@ -425,7 +419,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
             oracle.extract_match_pattern_vars(
                 oracle.parse_smtlib2("(Pair _ x)")[0], nullary, arities),
             ("x",))
-        # Errors: non-symbol atom, empty, wrong arity, dup var, non-sym var.
         for bad_pat, pat in (
             (smt_lexer.SmtAtom("numeral", "1", "1", 1,
                                1), r"atom must be a symbol"),
@@ -454,7 +447,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
             },
         )
         self.assertEqual(free, frozenset({"o", "k", "+", "m"}))
-        # Shadowed by catch-all or constructor pattern or let/forall/exists.
         shadow_match = oracle.parse_smtlib2(
             "(match o ((None 0) ((Some k) k)))")[0]
         self.assertFalse(
@@ -480,7 +472,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
             "(and ((_ is Some) o) (= (as nil L) o) (! 0 :named k))")[0]
         self.assertFalse(oracle.has_free_param_occurrence(idx_and_as, "k"))
         self.assertIn("nil", oracle.collect_free_symbols(idx_and_as))
-        # Malformed binder shapes fail closed.
         for bad, pat in (
             ("(let bad x)", r"let bindings must be a list"),
             ("(let ((x 1) (x 2)) x)", r"duplicate let binder 'x'"),
@@ -527,9 +518,7 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
         self.assertIn("(None x__a)", text)
         self.assertIn("((Some x) (+ x y__a))", text)
         self.assertIn("(as x__a Int)", text)
-        # #9: `:pattern` and `:no-pattern` attribute terms ARE rewritten!
         self.assertIn("(! y__a :pattern ((f y__a)) :no-pattern (g x__a))", text)
-        # #9: Capture-avoiding alpha-rename when binder collides with target!
         cap_let = oracle.parse_smtlib2("(let ((y 1)) (+ x y))")[0]
         rw_let = oracle.render_sexpr(
             oracle.clone_rename_symbols(cap_let, {"x": "y"}))
@@ -554,7 +543,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
         self.assertIn("(__cl_1 (+ y __cl_1))", rw_catch)
 
     def test_assert_closed_pure_define_funs_and_recursion(self) -> None:
-        # Global capture directly in step_fn and transitively via helper.
         cap_direct = """
         (declare-const secret Int)
         (define-fun step ((x Int)) Int (+ x secret))
@@ -588,7 +576,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
                                     r"references self/later define-fun 'step'"):
             oracle.assert_closed_pure_define_funs(
                 oracle.extract_parsed_script(self_rec), ("step",))
-        # Parameter shadowing same name as global is valid and closed.
         shadow_ok = """
         (declare-datatype Opt ((None) (Some (v Int))))
         (declare-const x Int)
@@ -616,12 +603,10 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
                                          param_order=("y",),
                                          nullary_ctors=frozenset({"None"}))
         self.assertEqual(n1, n2)
-        # Special atoms inside alpha-norm: string, as, indexed, empty list.
         special = oracle.parse_smtlib2('(and "hi" (_ bv1 8) (as x Int))')[0]
         self.assertIn('"hi"', oracle.alpha_normalize_expr(special))
         self.assertEqual(
             oracle.alpha_normalize_expr(smt_lexer.SmtList((), 1, 1)), "()")
-        # Capture avoidance on `let`, `forall`, and `match` during inlining.
         script = oracle.extract_parsed_script("""
         (declare-datatype Opt ((None) (Some (val Int))))
         (define-fun zero_c () Int 5)
@@ -661,7 +646,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
         in_z = oracle.inline_trivial_aliases(smt_sexpr.make_symbol("zero_c"),
                                              script.define_funs)
         self.assertEqual(oracle.render_sexpr(in_z), "5")
-        # Multi-use compound let is kept intact; budget limit halts expansion.
         multi = oracle.parse_smtlib2("(let ((t (+ a 1))) (+ t t))")[0]
         self.assertIn(
             "let", oracle.render_sexpr(oracle.inline_trivial_aliases(multi,
@@ -671,11 +655,9 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
                 oracle.inline_trivial_aliases(multi, {}, max_nodes=0)),
             oracle.render_sexpr(multi),
         )
-        # Exercise remaining binder/empty-list edge branches cleanly.
         empty = smt_lexer.SmtList((), 1, 1)
         self.assertEqual(oracle.collect_free_symbols(empty), frozenset())
         ann_keep = oracle.parse_smtlib2("(! x :pattern ((f x)))")[0]
-        # #9: `:pattern` trigger symbols are scanned as free occurrences.
         self.assertEqual(oracle.collect_free_symbols(ann_keep),
                          frozenset({"f", "x"}))
         self.assertEqual(oracle.clone_rename_symbols(empty, {"x": "y"}), empty)
@@ -698,7 +680,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
             ),
             "(match o (((Pair _ _) 1)))",
         )
-        # Unused / single-use let inside compound terms via public inliner API.
         compound_let = oracle.parse_smtlib2(
             "(let ((x (+ a 1)) (dead (+ b 2)))"
             " (and (_ bv1 8) (as x Int) (let ((a 0)) a)"
@@ -716,7 +697,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
             ))
         self.assertNotIn("dead", inlined_compound)
         self.assertIn("(as (+ a 1) Int)", inlined_compound)
-        # Non-colliding binders & empty/indexed expressions during inlining.
         wrap_plain = oracle.extract_parsed_script("""
         (declare-datatype Opt ((None) (Some (v Int))))
         (define-fun h_mix ((a Int) (o Opt)) Int
@@ -735,7 +715,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
             },
         )
         self.assertIn("z", oracle.render_sexpr(in_mix))
-        # Tight budget (#4): substitution finishes without leaking callee `a`.
         in_budget = oracle.render_sexpr(
             oracle.inline_trivial_aliases(
                 oracle.parse_smtlib2("(wrap_let z)")[0],
@@ -757,7 +736,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
                                            0), empty), 0, 0), {})),
             "()",
         )
-        # Non-list / parametric sort checks via public progress helper.
         self.assertIsNone(
             smt_spine.match_inequality_pair(smt_sexpr.make_symbol("x")))
         par_script = oracle.extract_parsed_script("""
@@ -777,7 +755,6 @@ class SmtClosureAndNormalizeTest(unittest.TestCase):
                 smt_sexpr.make_symbol("Int"),
                 par_script,
             ))
-        # Non-pinning `(not (> x 0))` returns None without raising.
         self.assertIsNone(
             oracle.check_precondition_anti_pinning(
                 par_script, (par_script.pre_assertions[0].items[1],), ("x",)))
@@ -811,7 +788,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
             self.assertTrue(q.startswith("(set-logic ALL)\n"))
             self.assertNotIn(":named", q)
             self.assertEqual(q.count("(check-sat)"), 1)
-        # Immutability check on verdict maps.
         with self.assertRaises(TypeError):
             verdict.fixed.sensitivity_queries["cur"] = ""  # type: ignore[index]
 
@@ -857,7 +833,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
                     oracle.validate_differential_pair(
                         oracle.SmtDifferentialPair(_VALID_BUGGY, bad_fixed,
                                                    "step", "s_next"))
-        # Direct sha256 tampering fails `assert_shared_differential_smt_env`.
         d1 = oracle.SmtEnvironmentDigest((), (), ("s",), "false", sha256="aaa")
         d2 = oracle.SmtEnvironmentDigest((), (), ("s",), "false", sha256="bbb")
         with self.assertRaisesRegex(FormalGateError, r"mismatch on: sha256"):
@@ -894,12 +869,10 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
         (check-sat)
         """
         fixed = buggy.replace("St cur)", "St Idle)")
-        # Fails without allow_constant_state_reset=True.
         with self.assertRaisesRegex(FormalGateError,
                                     r"no unshadowed free occurrence"):
             oracle.validate_differential_pair(
                 oracle.SmtDifferentialPair(buggy, fixed, "reset", "st_next"))
-        # Passes with allow_constant_state_reset=True.
         v = oracle.validate_differential_pair(
             oracle.SmtDifferentialPair(buggy,
                                        fixed,
@@ -910,7 +883,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
         self.assertIsNotNone(v.fixed.progress_query)
         self.assertIsNotNone(v.buggy_sensitivity_query)
         self.assertEqual(dict(v.fixed.sensitivity_queries), {})
-        # Fails when Buggy ALSO ignores `param_0` (bare or dead `let` bind).
         for bad_buggy in (
                 buggy.replace("St cur)", "St Busy)"),
                 buggy.replace("St cur)", "St (let ((_u cur)) Busy))"),
@@ -1074,7 +1046,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
                 self.assertIn("col", cm.exception.details)
                 self.assertNotIn("ALLOWED_SMT_TOP_COMMANDS",
                                  cm.exception.remediation or "")
-        # Decomposition `(= x (+ c1 c2))` is allowed + `x__a` collision-safe!
         decomp = """
         (declare-const x Int)
         (declare-const x__a Int)
@@ -1096,7 +1067,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
                                         post_state_var="r")
         self.assertIn("x__a_1", vd.sensitivity_queries["v"])
         self.assertIn("pre_cap__a", vd.sensitivity_queries["v"])
-        # Domain restriction tags for `Bool`, `(_ BitVec 1)`, `define-sort`.
         flags = """
         (define-sort Flag () Bool)
         (declare-datatype Mode ((A) (B)))
@@ -1120,7 +1090,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
         self.assertIn("bool_param:pf", vf.domain_restriction_reasons)
         self.assertIn("narrow_bitvec_param:pb", vf.domain_restriction_reasons)
         self.assertIn("enum_param:pm:Mode", vf.domain_restriction_reasons)
-        # Explicit / auto `success_ctor` handling and validation errors.
         opt_src = """
         (declare-datatype Res ((Fail) (Some (val Int))))
         (declare-const x Int)
@@ -1135,7 +1104,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
                                           step_fn="step",
                                           post_state_var="r",
                                           success_ctor="Some")
-        # #8: IsProgressOutcome lives in standalone `progress_query`.
         self.assertIsNotNone(vopt.progress_query)
         self.assertIn("(_ is Some)", vopt.progress_query or "")
         self.assertNotIn("(_ is Some)", vopt.sensitivity_queries["v"])
@@ -1156,7 +1124,6 @@ class SmtDifferentialAndQueriesTest(unittest.TestCase):
                                        step_fn="step",
                                        post_state_var="s_next",
                                        success_ctor="Some")
-        # Parameterless non-sensitivity call validates success_ctor too.
         v_nosens = oracle.validate_smt_script(opt_src,
                                               step_fn="step",
                                               post_state_var="r",
@@ -1175,14 +1142,12 @@ class SmtEquivalenceContractTest(unittest.TestCase):
         self.assertEqual(v_dir.root_call_args, ("a", "b"))
         self.assertFalse(v_dir.has_domain_restriction)
         self.assertEqual(set(v_dir.sensitivity_queries), {"p", "q"})
-        # Reversed order (new_step vs old_step) also accepted.
         rev = _VALID_EQUIV_DIRECT.replace(
             "(distinct (old_step a b) (new_step a b))",
             "(not (= (new_step a b) (old_step a b)))",
         )
         self.assertEqual(
             oracle.validate_equivalence_script(rev).root_call_args, ("a", "b"))
-        # Bound variable form.
         v_bnd = oracle.validate_equivalence_script(_VALID_EQUIV_BOUND,
                                                    old_post_var="out_old",
                                                    new_post_var="out_new")
@@ -1289,7 +1254,6 @@ class SmtEquivalenceContractTest(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(FormalGateError, pat):
                     oracle.validate_equivalence_script(src)
-        # Bound spine error checks.
         for bad_b, pat in (
             (_VALID_EQUIV_BOUND.replace("(declare-const out_new Int)",
                                         ""), r"missing new_post_var 'out_new'"),
@@ -1309,7 +1273,6 @@ class SmtEquivalenceContractTest(unittest.TestCase):
                 oracle.validate_equivalence_script(bad_b,
                                                    old_post_var="out_old",
                                                    new_post_var="out_new")
-        # Constrained cardinality query generated on equivalence proof.
         with_pre = _VALID_EQUIV_DIRECT.replace(
             "(check-sat)\n(assert (distinct",
             "(assert (>= a 0))\n(check-sat)\n(assert (distinct",
@@ -1324,7 +1287,6 @@ class SmtQaRegressionTest(unittest.TestCase):
     """Adversarial regression tests covering QA findings #1-#26."""
 
     def test_named_alias_hijacking_and_malformed_rejected(self) -> None:
-        # #1: Referenced `:named` alias across assertions is forbidden.
         bug = """
         (set-logic ALL)
         (declare-const s Int)
@@ -1341,7 +1303,6 @@ class SmtQaRegressionTest(unittest.TestCase):
             oracle.validate_smt_script(bug,
                                        step_fn="step",
                                        post_state_var="s_next")
-        # #1: Malformed `:named` (missing label, non-symbol, dup, decl clash).
         bad_named = (
             ("(assert (! true :named))", r"missing label symbol"),
             ("(assert (! true :named 123))", r"must be a symbol atom"),
@@ -1355,7 +1316,6 @@ class SmtQaRegressionTest(unittest.TestCase):
             with self.subTest(stmt=stmt):
                 with self.assertRaisesRegex(FormalGateError, pat):
                     oracle.extract_parsed_script(src, label="n.smt2")
-        # #1: `:named` forbidden inside root binding assertion (state & equiv).
         root_named = """
         (declare-const s Int)
         (declare-const r Int)
@@ -1389,7 +1349,6 @@ class SmtQaRegressionTest(unittest.TestCase):
 
     def test_alpha_norm_bound_placeholders_disjoint_from_dollar_symbols(
             self) -> None:
-        # #2: Free `$l0`/`$p0`/`$q0`/`$m0` must NOT collide with binders!
         bug = """
         (set-logic ALL)
         (declare-const $l0 Int)
@@ -1417,13 +1376,11 @@ class SmtQaRegressionTest(unittest.TestCase):
                 r"environment digest mismatch on: .*negated_invariant"):
             oracle.validate_differential_pair(
                 oracle.SmtDifferentialPair(bug, fix, "step", "s_next"))
-        # Also verify direct symbol `[l0]` quotes to `|[l0]|` vs bare `[l0]`.
         n_free = oracle.alpha_normalize_expr(
             oracle.parse_smtlib2("(let ((z 0)) (distinct z |[l0]|))")[0])
         n_bound = oracle.alpha_normalize_expr(
             oracle.parse_smtlib2("(let ((z 0)) (distinct z z))")[0])
         self.assertNotEqual(n_free, n_bound)
-        # Disjointness for `$p0`, `$q0`, `$m0`.
         self.assertNotEqual(
             oracle.alpha_normalize_expr(oracle.parse_smtlib2("(+ $p0 x)")[0],
                                         param_order=("x",)),
@@ -1445,7 +1402,6 @@ class SmtQaRegressionTest(unittest.TestCase):
 
     def test_capturing_zero_arity_define_fun_anti_pinning_and_cardinality(
             self) -> None:
-        # #3: Wrapped disjunctive pin `(or (= a 0) (= a 1))` caught syntactically.
         pin_wrap = """
         (set-logic ALL)
         (declare-const a Int)
@@ -1459,7 +1415,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         """
         with self.assertRaisesRegex(FormalGateError, r"pins scalar input 'a'"):
             oracle.validate_equivalence_script(pin_wrap)
-        # #3: Range inside 0-arity helper forces 4-copy cardinality query!
         range_wrap = """
         (set-logic ALL)
         (declare-const a Int)
@@ -1474,7 +1429,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         v = oracle.validate_equivalence_script(range_wrap)
         self.assertEqual(v.constrained_cardinality_params, ("y",))
         self.assertIn("y", v.cardinality_queries)
-        # #22: Symbolic equality `(= x sum_c)` via capturing helper is NOT a pin.
         sym_eq = """
         (set-logic ALL)
         (declare-const c1 Int)
@@ -1495,7 +1449,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         self.assertEqual(vs.root_call_args, ("x",))
 
     def test_inliner_scoping_shadowing_and_parallel_let(self) -> None:
-        # #4: `define-fun x () Int 0` shadowed by formal param `(x Int)`.
         param_shadow = """
         (set-logic ALL)
         (declare-const a Int)
@@ -1508,7 +1461,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         """
         v_ps = oracle.validate_equivalence_script(param_shadow)
         self.assertEqual(v_ps.param_names, ("y",))
-        # #4: `(define-fun k () Int 5)` does not corrupt `match`/`forall` binders.
         match_q = """
         (set-logic ALL)
         (declare-datatype Opt ((None) (Some (val Int))))
@@ -1527,13 +1479,11 @@ class SmtQaRegressionTest(unittest.TestCase):
         norm_str = smt_spine.alpha_inlined_step(s_bug, "step")
         self.assertIn("(Some [m", norm_str)
         self.assertIn("(forall (([q", norm_str)
-        # #4: Parallel `let ((t (+ a 1)) (u t)) (+ t t u)` avoids capturing `t`!
         par_let = oracle.parse_smtlib2("(let ((t (+ a 1)) (u t)) (+ t t u))")[0]
         expanded = oracle.render_sexpr(
             oracle.inline_trivial_aliases(par_let, {}))
         self.assertIn("(u t)", expanded)
         self.assertIn("(+ t t u)", expanded)
-        # #4: Annotated `!` and `as` inside `_expand` & `_subst`.
         ann_fn = oracle.extract_parsed_script("""
         (define-fun h ((z Int)) Int (! (as z Int) :pattern ((f z))))
         (check-sat) (assert false) (check-sat)
@@ -1546,7 +1496,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         self.assertEqual(ann_out, "(! (as (+ p 1) Int) :pattern ((f (+ p 1))))")
 
     def test_scoped_shadowing_for_post_state_var_and_step_fn(self) -> None:
-        # #5: Parameter `r` shadowing global `post_state_var` `r` is VALID.
         src = """
         (set-logic ALL)
         (declare-const s Int)
@@ -1563,8 +1512,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         self.assertEqual(v.root_call_args, ("s",))
 
     def test_reset_check_ordering_after_signature_parity(self) -> None:
-        # #16: Mismatched 2-param Buggy + 1-param reset Fixed reports signature
-        # mismatch first, NOT a misleading constant-state-reset param error.
         bug = """
         (set-logic ALL)
         (declare-datatype St ((Idle) (Busy)))
@@ -1600,8 +1547,6 @@ class SmtQaRegressionTest(unittest.TestCase):
                                            allow_constant_state_reset=True))
 
     def test_define_sort_zero_arity_alias_resolution(self) -> None:
-        # #17: `(define-sort State () Int)` accepted across spine, post_var,
-        # reset eligibility, and equivalence signatures.
         src = """
         (set-logic ALL)
         (define-sort RawInt () Int)
@@ -1617,7 +1562,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         v = oracle.validate_smt_script(src, step_fn="step", post_state_var="r")
         self.assertEqual(v.return_sort, "Int")
         self.assertEqual(v.param_sorts, ("Int",))
-        # Reset eligibility with aliased sorts.
         rst = """
         (set-logic ALL)
         (declare-datatype St ((Idle) (Busy)))
@@ -1636,7 +1580,6 @@ class SmtQaRegressionTest(unittest.TestCase):
                                         post_state_var="st_next",
                                         allow_constant_state_reset=True)
         self.assertTrue(vr.is_constant_state_reset)
-        # Compound sort alias resolution inside equivalence proof.
         eq_alias = """
         (set-logic ALL)
         (define-sort Num () Int)
@@ -1650,7 +1593,6 @@ class SmtQaRegressionTest(unittest.TestCase):
         ve = oracle.validate_equivalence_script(eq_alias)
         self.assertEqual(ve.param_sorts, ("Int",))
         self.assertEqual(ve.return_sort, "Int")
-        # Huge BitVec width numeral doesn't throw int_max_str_digits ValueError.
         huge_bv = f"(declare-const b (_ BitVec {'9' * 5000}))\n"
         hs = oracle.extract_parsed_script(
             huge_bv + "(check-sat) (assert false) (check-sat)")
@@ -1658,7 +1600,6 @@ class SmtQaRegressionTest(unittest.TestCase):
             oracle.is_finite_small_sort(hs.zero_arity_decls["b"].sort, hs))
 
     def test_digest_sha256_injective_for_comma_quoted_symbols(self) -> None:
-        # #23: `(|a,b|, c)` vs `(a, |b,c|)` MUST hash distinctly!
         s1 = oracle.extract_parsed_script("""
         (declare-const |a,b| Int)
         (declare-const c Int)
@@ -1694,11 +1635,9 @@ class SmtQaRegressionTest(unittest.TestCase):
             root_call_args=("a", "b,c"),
         )
         self.assertNotEqual(d1.sha256, d2.sha256)
-        # #26: `SmtSyntaxVerdict` has no unused `warnings` field.
         self.assertFalse(hasattr(oracle.SmtSyntaxVerdict, "warnings"))
 
     def test_utf8_quoted_symbols_and_strings_and_error_locations(self) -> None:
-        # #18 + UTF-8: line/col populated in `details`, distinct `remediation`.
         src = """
         (set-logic ALL)
         ; comment 测试_🚀_é
@@ -1715,10 +1654,8 @@ class SmtQaRegressionTest(unittest.TestCase):
                                        post_state_var="s_next")
         self.assertEqual(v.root_call_args, ("测试_🚀_é",))
         self.assertIn("|测试_🚀_é__a|", v.sensitivity_queries["cur"])
-        # Private string literal round-trip with UTF-8.
         sc = oracle.parse_smtlib2('(assert (= s "测试_🚀_é""q"))')[0]
         self.assertEqual(oracle.render_sexpr(sc), '(assert (= s "测试_🚀_é""q"))')
-        # #18: Error from closed define-fun records exact line/col & remediation.
         cap = """(declare-const g Int)
 (declare-const s Int)
 (declare-const r Int)
@@ -1737,27 +1674,23 @@ class SmtQaRegressionTest(unittest.TestCase):
                          "")
 
     def test_malformed_binders_and_remaining_edge_branches(self) -> None:
-        # `SmtParam.sort_str`, `SmtDefineFun.return_sort_str`, `signature_str`.
         sc = oracle.extract_parsed_script(_VALID_BUGGY)
         fn = sc.define_funs["step"]
         self.assertEqual(fn.params[0].sort_str, "Int")
         self.assertEqual(fn.return_sort_str, "Int")
         self.assertEqual(fn.signature_str, "((Int Int) -> Int)")
-        # `collect_named_annotation_labels` with flag & bare/non-kw attributes.
         ann = oracle.parse_smtlib2(
             "(assert (! true :flag :weight 5 bare_attr :named ok_tag))")
         self.assertEqual(
             oracle.collect_named_annotation_labels(ann),
             frozenset({"ok_tag"}),
         )
-        # `alpha_normalize_expr` with `:pattern` trigger bound variables.
         trig = oracle.parse_smtlib2(
             "(forall ((k Int)) (! (> k 0) :pattern ((f k)) :qid q))")[0]
         self.assertEqual(
             oracle.alpha_normalize_expr(trig),
             "(forall (([q0] Int)) (! (> [q0] 0) :pattern ((f [q0])) :qid q))",
         )
-        # Malformed `let`/`forall`/`match` fail closed across all walkers.
         for bad, pat in (
             ("(let ((x 1)))", r"malformed \(let"),
             ("(forall ((x Int)))", r"malformed \(forall"),
@@ -1770,7 +1703,6 @@ class SmtQaRegressionTest(unittest.TestCase):
                 oracle.clone_rename_symbols(node, {"x": "y"})
             with self.assertRaisesRegex(FormalGateError, pat):
                 oracle.inline_trivial_aliases(node, {})
-        # `inline_trivial_aliases` capture avoidance on nested kept `let`!
         let_cap = oracle.extract_parsed_script("""
         (define-fun wrap ((a Int)) Int
           (let ((x (+ a 1))) (+ x x)))
@@ -1784,15 +1716,12 @@ class SmtQaRegressionTest(unittest.TestCase):
                     let_cap.define_funs,
                 )),
         )
-        # Inner `(! ... :pattern ...)` inside `let` body counts binder uses.
         pat_let = oracle.parse_smtlib2(
             "(let ((t (+ a 1))) (! t :pattern ((f t))))")[0]
         self.assertIn(
             "(let ((t (+ a 1)))",
             oracle.render_sexpr(oracle.inline_trivial_aliases(pat_let, {})),
         )
-        # 2-arg unused param with `allow_constant_state_reset=True` is NOT
-        # reset-eligible (`len(params) != 1`).
         two_arg = """
         (declare-const a Int) (declare-const b Int) (declare-const r Int)
         (define-fun step ((x Int) (y Int)) Int y)
@@ -1805,14 +1734,12 @@ class SmtQaRegressionTest(unittest.TestCase):
                                        step_fn="step",
                                        post_state_var="r",
                                        allow_constant_state_reset=True)
-        # `is_finite_small_sort` on non-BitVec 3-elem list & symbol width.
         self.assertFalse(
             oracle.is_finite_small_sort(
                 oracle.parse_smtlib2("(Array Int Int)")[0], sc))
         self.assertFalse(
             oracle.is_finite_small_sort(
                 oracle.parse_smtlib2("(_ BitVec w)")[0], sc))
-        # Empty `define-sort` cycle stops without infinite recursion.
         cyc = oracle.extract_parsed_script("""
         (define-sort A () B)
         (define-sort B () A)
@@ -1857,7 +1784,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
                                                post_state_var="r")
 
     def test_2_match_pattern_nullary_shadowing_and_wildcard(self) -> None:
-        # `(Some None)` binds local `None`, shadowing outer `None` param.
         shadow_src = """
         (declare-datatype Opt ((None) (Some (val Int))))
         (declare-const p Opt)
@@ -1875,7 +1801,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
             oracle.validate_smt_script(shadow_src,
                                        step_fn="step",
                                        post_state_var="r")
-        # Reflexive equivalence `(Some x)` vs `(Some None)` is rejected.
         refl_src = """
         (declare-datatype Opt ((None) (Some (val Int))))
         (declare-const p Opt)
@@ -1890,7 +1815,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
         with self.assertRaisesRegex(FormalGateError,
                                     r"alpha-equivalent after trivial alias"):
             oracle.validate_equivalence_script(refl_src)
-        # Repeatable `_` wildcard in constructor and bare catch-all patterns.
         wild_src = """
         (declare-datatype Pair ((mk (fst Int) (snd Int))))
         (declare-const p Pair)
@@ -1933,7 +1857,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
                                      cm.exception.remediation or "")
 
     def test_4_lambda_binder_handled_across_all_walkers(self) -> None:
-        # Post-assertion `(lambda ((r Int)) r)` must NOT satisfy post_state_var.
         vac_post = """
         (set-logic ALL)
         (declare-const s Int)
@@ -1949,7 +1872,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
             oracle.validate_smt_script(vac_post,
                                        step_fn="step",
                                        post_state_var="r")
-        # Step parameter shadowed by `lambda` fails free param check.
         shadow_param = """
         (set-logic ALL)
         (declare-const s Int)
@@ -1965,7 +1887,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
             oracle.validate_smt_script(shadow_param,
                                        step_fn="step",
                                        post_state_var="r")
-        # Closed `lambda` shadowing a global constant is accepted as closed.
         closed_lam = """
         (set-logic ALL)
         (declare-const g Int)
@@ -1982,7 +1903,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
                                         step_fn="step",
                                         post_state_var="r")
         self.assertEqual(vc.root_call_args, ("s",))
-        # Capture avoidance + alpha-normalization on `lambda`.
         lam_cap = oracle.parse_smtlib2("(lambda ((y Int)) (+ x y))")[0]
         rw_lam = oracle.render_sexpr(
             oracle.clone_rename_symbols(lam_cap, {"x": "y"}))
@@ -1995,7 +1915,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
 
     def test_5_define_fun_inlining_avoids_enclosing_binder_capture(
             self) -> None:
-        # `helper` uses global `x`; `(let ((x 99)) (= helper 5))` still pins `x`.
         pin_via_let = """
         (declare-const x Int)
         (declare-const r Int)
@@ -2011,7 +1930,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
             oracle.validate_smt_script(pin_via_let,
                                        step_fn="step",
                                        post_state_var="r")
-        # Transitive callee + enclosing `forall`/`lambda`/`match`/param capture.
         sc = oracle.extract_parsed_script("""
         (declare-datatype Opt ((None) (Some (val Int))))
         (declare-const x Int)
@@ -2036,7 +1954,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
                     ctor_arities={"Some": 1},
                 )
                 self.assertIn("x", oracle.collect_free_symbols(inlined))
-        # Callee whose free symbol intersects `initial_shadowed` is NOT expanded.
         skipped = oracle.inline_trivial_aliases(
             oracle.parse_smtlib2("(+ x h2)")[0],
             sc.define_funs,
@@ -2085,7 +2002,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
         with self.assertRaisesRegex(FormalGateError,
                                     r"alpha-equivalent after trivial alias"):
             oracle.validate_equivalence_script(dec_src)
-        # Polymorphic `(as nil ...)` on non-bound symbol stays distinct.
         poly_src = """
         (set-logic ALL)
         (declare-datatypes ((L 1)) ((par (T) ((nil) (cons (hd T) (tl (L T)))))))
@@ -2099,7 +2015,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
         """
         vp = oracle.validate_equivalence_script(poly_src)
         self.assertEqual(vp.root_call_args, ("a",))
-        # Differential pair also rejects annotated/as/leading-zero copy.
         diff_bug = """
         (declare-const s Int) (declare-const r Int)
         (define-fun step ((x Int)) Int (+ x 1))
@@ -2110,7 +2025,6 @@ class SmtAstraeaReviewRegressionTest(unittest.TestCase):
         with self.assertRaisesRegex(FormalGateError, r"alpha-equivalent"):
             oracle.validate_differential_pair(
                 oracle.SmtDifferentialPair(diff_bug, diff_fix, "step", "r"))
-        # Let-aliases wrapping `(! ...)` or `(as ...)` are re-inlined after canon.
         for let_rhs in (
                 "(let ((t (! y :tag a))) (+ t t))",
                 "(let ((t (as y Int))) (+ t t))",

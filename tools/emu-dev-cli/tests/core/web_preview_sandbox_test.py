@@ -486,7 +486,6 @@ def _build_adversarial_html_corpus() -> list[tuple[str, str]]:
         ("svg_self_closing_root", '<svg width="10" height="10"/>'),
         ("void_html_slash_dropped", '<p>a<br/>b<hr class="x"/></p>'),
     ]
-    # Add all 44 §13.2.6.5 foreign breakout start tags inside `<svg>`/`<math>`.
     for tag in EXPECTED_BREAKOUT_TAGS:
         cases.append((
             f"svg_breakout_{tag}",
@@ -580,8 +579,6 @@ class SpecAndAssetBundleTest(unittest.TestCase):
         )
         self.assertTrue(spec.text_preview_css)
 
-        # `[169]` Callers must receive an isolated copy each time so mutating
-        # the returned dict cannot corrupt subsequent calls or JS bundling.
         baseline_csp = raw["cspPolicy"]
         raw["cspPolicy"] = "poisoned"
         raw["strippedActiveTags"].append("div")
@@ -608,8 +605,6 @@ class SpecAndAssetBundleTest(unittest.TestCase):
         self.assertTrue(bundle.startswith("{\nconst WHATWG_SANDBOX_SPEC = "))
         self.assertTrue(bundle.rstrip().endswith("}"))
         self.assertIn("aemuPreview", bundle)
-        # Embedding in `<script>...</script>` must NEVER risk early close
-        # or `ScriptDataEscaped` transitions.
         self.assertNotIn("</", bundle)
         self.assertNotIn("<!--", bundle)
         self.assertNotIn("-->", bundle)
@@ -644,7 +639,6 @@ class SpecAndAssetBundleTest(unittest.TestCase):
         self.assertNotIn("<!--", escaped)
         self.assertNotIn("-->", escaped)
         self.assertEqual(json.loads(escaped), payload)
-        # Also verify `ensure_ascii=False, compact=False` round-trips cleanly.
         pretty = escape_json_for_inline_script(
             {
                 **payload, "u": "测试_🚀_é"
@@ -690,8 +684,6 @@ class LowLevelHelpersUnitTest(unittest.TestCase):
             ),
             "te&&unknown;\ufffd\ufffd\ufffd\u2237:\t\n&",
         )
-        # `[172]` Overlong numeric character refs never trigger Python 3.11+
-        # `int_max_str_digits` `ValueError`.
         self.assertEqual(
             decode_basic_char_refs(f"&#{'9' * 5000};", spec.named_char_refs),
             "\ufffd",
@@ -723,7 +715,6 @@ class LowLevelHelpersUnitTest(unittest.TestCase):
         self.assertFalse(is_valid_attr_name("a=b"))
         self.assertFalse(is_valid_attr_name("a\x01b"))
         self.assertTrue(is_valid_attr_name("data-theme"))
-        # Comment-wrapped / escaped CSS tokens.
         css_out = sanitize_css_text("/* unclosed comment <", spec)
         self.assertNotIn("<", css_out)
         self.assertIn("\\3c ", css_out)
@@ -763,7 +754,6 @@ class LowLevelHelpersUnitTest(unittest.TestCase):
             sanitize_css_text("a{x:u\\rl(https://evil.example);}", spec),
             "a{x:none;}",
         )
-        # `[167]` & `[184]` CSS Syntax Level 3 bypass regressions.
         self.assertEqual(
             sanitize_css_text(
                 "a{content:'unclosed\n@import 'https://evil.example';}",
@@ -804,7 +794,6 @@ class LowLevelHelpersUnitTest(unittest.TestCase):
             ),
             "/* blocked-import */ /* blocked-import */.ok{color:red}",
         )
-        # Drop bad names, valueless `src`/`href`, event handlers, `style` attr.
         attrs = serialize_sanitized_attrs(
             "div",
             [
@@ -894,7 +883,6 @@ class LowLevelHelpersUnitTest(unittest.TestCase):
         self.assertFalse(
             is_effective_html_context([StackFrame(NS_SVG, "g", "g", INT_NONE)],
                                       "p", spec))
-        # `[173]` WHATWG §13.2.6.2: `<svg>` inside MathML `<annotation-xml>`.
         self.assertTrue(
             is_effective_html_context(
                 [StackFrame(NS_MATHML, "annotation-xml", "annotation-xml")],
@@ -907,7 +895,6 @@ class LowLevelHelpersUnitTest(unittest.TestCase):
                 "p",
                 spec,
             ))
-        # `[174]` Leading `=` starts the attribute name.
         eq_attrs, _, _, eq_closed = parse_tag_attrs(' =foo="bar" id="ok">', 0,
                                                     ws)
         self.assertTrue(eq_closed)
@@ -930,8 +917,6 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
                 self.assertIn('<meta charset="utf-8">', out)
                 self.assertIn(csp_meta, out)
                 self.assertTrue(out.endswith("</body></html>"))
-                # Strip our exact 2 safe byte-0 `<meta>` tags, then verify ZERO
-                # active/neutralized tags survive anywhere outside `<meta>`.
                 body_check = out.replace('<meta charset="utf-8">', "", 1)
                 body_check = body_check.replace(csp_meta, "", 1)
                 lower = body_check.lower()
@@ -955,20 +940,15 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
                         "<![cdata[",
                 ):
                     self.assertNotIn(forbidden, lower, f"Leak in {name}: {out}")
-                # Unconditional no-`javascript:` in href/xlink:href.
                 self.assertNotIn("javascript:", lower)
                 self.assertNotIn("vbscript:", lower)
                 self.assertNotIn("onclick=", lower)
                 self.assertNotIn("onload=", lower)
                 self.assertNotIn("attributionsrc=", lower)
-                # Confirm no live `srcdoc=` attribute exists outside escaped
-                # `<style>` CSS bodies (`<` inside `<style>` is `\3c `).
                 body_no_style = _strip_style_bodies(lower)
                 self.assertNotIn("srcdoc=", body_no_style)
 
     def test_qa_regression_invariants_and_tokenizer_reuse(self) -> None:
-        # `[166]` Foreign `<style>` buffers across CDATA/comment/entity/tag
-        # splits and prevents double-decode on re-parse.
         cdata_svg = build_sandboxed_html_srcdoc(
             "<svg><style>@im<![CDATA[port 'https://evil.example/c.css';]]>"
             ".ok{color:red}</style></svg>")
@@ -997,7 +977,6 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
         self.assertIn("/* blocked-import */", tag_svg)
         self.assertNotIn("<g", tag_svg)
 
-        # `[168]` SVG `cursor` / `marker` presentation attrs & `attributionsrc`.
         pres = build_sandboxed_html_srcdoc(
             '<svg><path cursor="url(#c1)" marker="url(#m1)"/>'
             '<path cursor="url(https://evil.example/c.cur)" '
@@ -1010,7 +989,6 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
         self.assertNotIn("evil.example", pres)
         self.assertNotIn("attributionsrc", pres)
 
-        # `[170]` `Html5TagTokenizer` resets per-document state on reuse.
         tok = Html5TagTokenizer()
         first = tok.build_srcdoc(
             '<html lang="en" class="theme-a"><head><title>First</title></head>'
@@ -1026,18 +1004,15 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
         self.assertEqual(
             second, build_sandboxed_html_srcdoc("<p>second-doc-marker</p>"))
 
-        # `[175]` Single `</p>` on open HTML `<p>` followed by `<svg></p>`.
         no_dup_p = build_sandboxed_html_srcdoc("<p><svg></p>")
         self.assertEqual(no_dup_p.count("</p>"), 1)
         self.assertIn("<p><svg></svg></p>", no_dup_p)
 
-        # `[187]` Text inside stripped foreign active tags is suppressed.
         no_script_txt = build_sandboxed_html_srcdoc(
             "<svg><text><script>alert(1)</script>safe</text></svg>")
         self.assertNotIn("alert(1)", no_script_txt)
         self.assertIn("safe", no_script_txt)
 
-        # `[177]` Unclosed Markdown brackets execute in linear O(n) time.
         spec = load_whatwg_sandbox_spec()
         start = time.monotonic()
         _ = format_markdown_inline("[" * 40000, spec)
@@ -1053,7 +1028,6 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
         self.assertIn("<svg></svg><!----><style>", out)
         self.assertTrue(out.endswith("</style></body></html>"))
 
-        # Inline SVG marker-end arrow and gradient refs survive!
         graph_html = (
             '<svg><defs><marker id="arrow-0:1_a"></marker></defs>'
             '<path marker-end="url(#arrow-0:1_a)" fill="url(\'#grad\')" '
@@ -1130,10 +1104,8 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
             )
             self.assertNotIn("<script>", out)
             self.assertIn("&lt;script&gt;", out)
-            # `arch.svg` was referenced twice -> cached deduplication applied.
             self.assertEqual(inliner.cached_count, 2)
 
-            # Verify fallback construction via `allowed_roots` + empty helper.
             out_auto = build_sandboxed_preview_srcdoc(
                 "![arch](./arch.svg)",
                 filename="readme.md",
@@ -1191,8 +1163,6 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
             build_sandboxed_markdown_srcdoc("![e](./empty.png)",
                                             inlined_images={"./empty.png": ""}),
         )
-        # `[171]`/`[185]` `inlined_images` object entries (`dataUri`/`data_uri`
-        # + `reason`) and `invalid_data_uri` fallback reason.
         obj_out = build_sandboxed_markdown_srcdoc(
             "![a](./a.png) ![b](./b.png) ![c](./c.png) ![d](./d.png) "
             "![e](./e.png) ![f](./f.png) "
@@ -1218,12 +1188,10 @@ class SecurityInvariantsAndPreviewKindsTest(unittest.TestCase):
         self.assertIn('data-reason="invalid_data_uri"', obj_out)
         self.assertIn('data-reason="budget_exceeded"', obj_out)
         self.assertNotIn('data-reason="ok"', obj_out)
-        # `[186]` ATX closing `#` requires preceding horizontal whitespace.
         self.assertIn('<h2 id="c">C#</h2>',
                       render_markdown_body_html("## C#", spec))
         self.assertIn('<h2 id="c">C</h2>',
                       render_markdown_body_html("## C #", spec))
-        # `[171]` / `[186]` Trailing-slash directory names resolve as `text`.
         self.assertIn(
             "<pre>&lt;p&gt;raw&lt;/p&gt;</pre>",
             build_sandboxed_preview_srcdoc("<p>raw</p>", filename="dir.html/"),
@@ -1256,13 +1224,11 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
         parity_cases: list[dict[str, object]] = []
         py_expected: list[tuple[str, str]] = []
 
-        # 1. Complete adversarial HTML5/SVG/MathML/RCDATA/RAWTEXT/Script corpus.
         for name, raw_html in _build_adversarial_html_corpus():
             parity_cases.append({"op": "html", "name": name, "input": raw_html})
             py_expected.append(
                 (f"html:{name}", build_sandboxed_html_srcdoc(raw_html)))
 
-        # 2. SVG Base64 UTF-8 + math Unicode + astral + truncation notice card.
         svg_cases = [
             ("svg_ascii", "<svg><circle r='5'/></svg>", {
                 "filename": "c.svg"
@@ -1301,7 +1267,6 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
                 ),
             ))
 
-        # 3. Markdown corpus (links, images, tables, headings, escapes).
         sample_img_uri = "data:image/png;base64,iVBORw0KGgo="
         md_doc = ("# Intro → 𝔸 🚀\n"
                   "## Intro → 𝔸 🚀\n\n"
@@ -1359,7 +1324,6 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
                                             inlined_images={"./empty.png": ""}),
         ))
 
-        # 4. Markdown object-entry `inlinedImages`, invalid data URIs & `## C#`.
         md_obj_input = (
             "## C#\n\n## C #\n\n"
             "[empty]() [titled](https://example.com \"t\") *lone\n\n"
@@ -1394,7 +1358,6 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
                                             inlined_images=md_obj_map),
         ))
 
-        # 5. Generic preview dispatch (`filename`, trailing slash, `mediaType`).
         for fname, txt in (("a.html", "<p>hi</p>"), ("b.svg", "<svg/>"),
                            ("c.md", "# Hi"), ("d.log", "x < y 🚀"),
                            ("dir.html/", "<p>raw</p>"), ("dir.svg\\",
@@ -1430,7 +1393,6 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
                 build_sandboxed_preview_srcdoc(txt, media_type=mtype),
             ))
 
-        # 6. Direct CSS & UTF-8 Base64 parity.
         for cname, css in (
             ("safe_frag", "path{marker-end:url(#arr);fill:url('#g');}"),
             ("evil_url", "a{bg:url(https://evil.example/x);"
@@ -1498,7 +1460,6 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
 
     def test_svg_presentation_comments_blocked_funcs_and_select_mode(
         self,) -> None:
-        # Comment-split url() and CSS image functions must be dropped.
         for name, html in (
             ("filter_comment",
              '<svg><rect filter="url/**/(https://evil.example/f.svg#x)"/></svg>'
@@ -1517,12 +1478,9 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
                 out = build_sandboxed_html_srcdoc(html)
                 self.assertNotIn("evil.example", out)
 
-        # Self-closing foreign <style/> canonicalizes to <style></style>.
         out_sc = build_sandboxed_html_srcdoc("<svg><style/></svg>")
         self.assertIn("<svg><style></style></svg>", out_sc)
 
-        # WHATWG §13.2.6.4.16 "in select": ignore <svg>/<math>, pop <select> on
-        # <input>/<select>/<keygen>/<textarea> so following <style/> sanitizes CSS.
         payload = (
             "<select><svg><input><style/>"
             '@import "https://evil.example/leak.css"; '
@@ -1534,18 +1492,15 @@ class NodeVsPythonDifferentialParityTest(unittest.TestCase):
         self.assertIn("blocked-import", out_sel)
         self.assertIn("</select>", out_sel)
 
-        # Nested <select> inside <select> closes the open <select> cleanly.
         nested_sel = build_sandboxed_html_srcdoc(
             "<select><select><svg><rect/></svg>")
         self.assertIn("<select></select><svg><rect/></svg>", nested_sel)
 
-        # Rich error message for unsupported media_type lists allowed types.
         with self.assertRaises(ValueError) as err_ctx:
             build_sandboxed_preview_srcdoc("x", media_type="application/pdf")
         self.assertIn("text/html", str(err_ctx.exception))
         self.assertIn("omit media_type", str(err_ctx.exception))
 
-        # Verify byte-for-byte Python-vs-JS parity on the new edge cases.
         node_bin = shutil.which("node")
         if node_bin is None:
             return

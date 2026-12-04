@@ -41,12 +41,9 @@ EMUTF_CLI_BINARY_NAME = "emutf_cli.par"
 DEFAULT_EMUTF_CLI_BIN = f"/google/bin/releases/emutf-cli/{EMUTF_CLI_BINARY_NAME}"
 ENV_EMUTF_CLI_BIN = "AEMU_EMUTF_CLI_BIN"
 
-# A query over a few weeks of results takes about half a minute. The limit only
-# keeps a hung query from blocking the caller forever.
 EMUTF_CLI_TIMEOUT_SEC = 900.0
 
 _OUTPUT_FORMAT_FLAG = "--output_format"
-# emutf_cli also accepts its flags with a single dash.
 _OUTPUT_FORMAT_FLAG_NAMES = (_OUTPUT_FORMAT_FLAG, "-output_format")
 _ARGS_SEPARATOR = "--"
 _NARROW_QUERY_REMEDIATION = (
@@ -85,13 +82,9 @@ def resolve_emutf_cli_binary(
                     "emutf_cli."
                 ),
             )
-        # Absolute, so that this very file is started: the process runner
-        # would look a bare file name up on PATH.
         return os.path.abspath(override)
     if why_not_runnable(default_bin) is None:
         return default_bin
-    # An environment that was passed in is the only one read: `which` would
-    # turn to the PATH of this process if it got None.
     search_path = None if environ is None else env.get("PATH", "")
     return shutil.which(EMUTF_CLI_BINARY_NAME, path=search_path)
 
@@ -100,7 +93,6 @@ def _chooses_output_format(emutf_args: Sequence[str]) -> bool:
     """Returns whether the arguments set the output format of emutf_cli."""
     for arg in emutf_args:
         if arg == _ARGS_SEPARATOR:
-            # emutf_cli reads no flags after a separator.
             return False
         if arg.split("=", 1)[0] in _OUTPUT_FORMAT_FLAG_NAMES:
             return True
@@ -119,7 +111,6 @@ def build_emutf_cli_args(forwarded_args: Sequence[str], json_mode: bool) -> list
     if emutf_args[:1] == [_ARGS_SEPARATOR]:
         emutf_args = emutf_args[1:]
     if json_mode and not _chooses_output_format(emutf_args):
-        # In front, where it is a flag even if a separator follows.
         emutf_args.insert(0, f"{_OUTPUT_FORMAT_FLAG}=json")
     return emutf_args
 
@@ -204,8 +195,6 @@ class EmutfCommand(Command[argparse.Namespace, dict[str, Any]]):
                 remediation=_NARROW_QUERY_REMEDIATION,
             )
         if result.stderr:
-            # The output of emutf_cli is streamed, so text here comes from the
-            # process runner: it could not start the binary.
             raise ExecutionError(
                 f"emutf_cli could not be started: {result.stderr.strip()}",
                 remediation=f"Check that {binary} can be executed on this machine.",
@@ -217,8 +206,6 @@ class EmutfCommand(Command[argparse.Namespace, dict[str, Any]]):
                 f"emutf_cli was stopped by {sig_desc} (arguments: {shown_args}).",
                 remediation=_NARROW_QUERY_REMEDIATION,
             )
-        # emutf_cli wrote its own output and error messages; only its exit code
-        # is left to report.
         return CommandResult(
             data={},
             action=self.name,
