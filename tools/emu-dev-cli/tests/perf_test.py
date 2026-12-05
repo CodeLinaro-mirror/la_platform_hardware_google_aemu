@@ -49,11 +49,13 @@ from lib.perf_telemetry import (
     compute_guest_hypervisor_deltas,
     compute_kvm_exit_deltas,
     compute_proc_telemetry,
-    parse_guest_proc_interrupts,
-    parse_guest_proc_vmstat,
     parse_perf_report_stdio,
     parse_perf_stat_output,
     take_proc_snapshot,
+)
+from lib.perf_telemetry_kvm import (
+    parse_guest_proc_interrupts,
+    parse_guest_proc_vmstat,
 )
 from lib.perf_telemetry_proc import (
     cmdline_matches_port,
@@ -1419,7 +1421,7 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
         """Verifies `find_emulator_pid(serial)` never returns an unrelated highest-PID `qemu-system`."""
         from lib import perf_telemetry
         from lib.perf_telemetry import (
-            _find_emulator_pid_via_pgrep,
+            _find_emulator_pid_via_ps,
             _find_emulator_pid_via_psutil,
             find_emulator_pid,
         )
@@ -1445,9 +1447,9 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
             self.assertEqual(find_emulator_pid(None, proc_root=fake_proc), 99999)
 
         with patch.object(perf_telemetry, "psutil", object()):
-            self.assertIsNone(_find_emulator_pid_via_psutil(""))
+            self.assertEqual(_find_emulator_pid_via_psutil(""), (True, None))
         with patch.object(perf_telemetry, "SubprocessRunner") as runner_cls:
-            self.assertIsNone(_find_emulator_pid_via_pgrep(""))
+            self.assertIsNone(_find_emulator_pid_via_ps(""))
             runner_cls.assert_not_called()
 
         fake_runner = FakeProcessRunner()
@@ -1571,6 +1573,29 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
             ],
         )
 
+
+    def test_stop_linux_perf_kills_child_and_reaps_pipe_on_timeout(self):
+        import subprocess
+        from unittest.mock import MagicMock
+        from lib.perf_telemetry import WorkloadProfilerSession
+
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            perf_data = tf.name
+        session = WorkloadProfilerSession(pid=1234, profiles=["perf-record"])
+        proc = MagicMock()
+        proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd=["perf"], timeout=10.0),
+            (None, ""),
+        ]
+        session._perf_proc = proc
+        session._perf_mode = "record"
+        session._perf_data_file = perf_data
+
+        session._stop_linux_perf()
+
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.communicate.call_count, 2)
+        self.assertFalse(os.path.exists(perf_data))
 
     def test_cmdline_matches_port_respects_digit_boundaries(self):
         self.assertTrue(cmdline_matches_port("qemu-system-x86_64 -port 5554", "5554"))

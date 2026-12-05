@@ -66,7 +66,7 @@ __PURE_ZERO_IO__: Final[bool] = True
 AUTHORIZED_ADAPTER_CEILING_CAPS: Final[Mapping[str, int]] = MappingProxyType({
     "ALL_EXIT_CEILINGS": 24,
     "LIBRARY_EXIT_CEILINGS": 0,
-    "RAW_SUBPROCESS_CEILINGS": 43,
+    "RAW_SUBPROCESS_CEILINGS": 42,
     "SYS_PATH_MUTATION_CEILINGS": 9,
 })
 
@@ -140,7 +140,7 @@ RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "src/lib/corp_sso.py": 3,
     "src/lib/emulator.py": 2,
     "src/lib/mesh.py": 3,
-    "src/lib/perf_telemetry.py": 2,
+    "src/lib/perf_telemetry.py": 1,
     "src/lib/screencast.py": 1,
     "workflows/address_review/verify_fixes.py": 1,
     "workflows/core/steps.py": 1,
@@ -301,7 +301,6 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/lib/perf/target_resolver.py": 628,
     "src/lib/perf_insights.py": 628,
     "src/lib/perf_probe_client.py": 692,
-    "src/lib/perf_telemetry.py": 650,
     "src/lib/prebuilt_updater.py": 555,
     "src/lib/resultstore_api.py": 503,
     "src/lib/screencast.py": 564,
