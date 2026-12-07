@@ -183,6 +183,14 @@ def is_valid_skill_dir_name(name: object) -> bool:
                       str) and SKILL_DIR_NAME_RE.fullmatch(name) is not None
 
 
+def normalize_skill_dir_slug(name: object) -> str | None:
+    """Normalizes kebab/snake skill slugs via `is_valid_skill_dir_name`."""
+    if not isinstance(name, str):
+        return None
+    candidate = name.replace("-", "_")
+    return candidate if is_valid_skill_dir_name(candidate) else None
+
+
 def extract_base_version(raw_version: object) -> str | None:
     """Extracts and validates the base version ahead of `+`.
 

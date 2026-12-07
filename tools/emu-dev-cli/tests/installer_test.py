@@ -870,6 +870,127 @@ class InstallerTest(unittest.TestCase):
             )
             self.assertIsNotNone(mock_install_plugin.call_args.kwargs["fs"])
 
+    def test_pstack_skills_flag_wired_through_install_init_and_entrypoint(self):
+        """Verifies `--pstack-skills` parser, forwarding, and conditional persistence."""
+        import importlib.util
+        import json
+        from commands.init_cmd import InitCommand, run_init
+        from install.installer import InstallCommand, run_install_cmd
+        from install.pstack_skills_preference import (
+            ENV_HARNESS_INSTALL_STATE_FILE,
+            canonical_dest_dir_key,
+            read_pstack_skills_preference,
+        )
+        from install.user_home_fs import TargetUserIdentity, create_installer_user_home_fs
+        install_py = Path(__file__).resolve().parents[1] / "install.py"
+        spec = importlib.util.spec_from_file_location("emu_dev_cli_top_install", install_py)
+        top_install = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(top_install)
+
+        for cmd_cls in (InstallCommand, InitCommand):
+            parser = argparse.ArgumentParser()
+            cmd_cls().configure_parser(parser)
+            self.assertIsNone(parser.parse_args([]).pstack_skills)
+            for mode in ("auto", "bundle", "omit"):
+                self.assertEqual(
+                    parser.parse_args([f"--pstack-skills={mode}"]).pstack_skills, mode
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            home = root / "home"
+            (home / ".gemini" / "config" / "plugins" / "pstack").mkdir(parents=True)
+            plugin_dir = home / ".gemini" / "config" / "plugins" / "aemu-harness"
+            state_file = home / ".android" / "emu-dev-cli" / "harness_install_state.json"
+            fake_bin = root / "emu-dev-cli"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            ident = TargetUserIdentity(
+                os.geteuid(), os.getegid(), "tester", home, False, "linux"
+            )
+            ufs = create_installer_user_home_fs(ident)
+
+            with patch.dict(os.environ, {
+                "EMU_DEV_CLI_LAUNCHER_EXE": str(fake_bin),
+                ENV_HARNESS_INSTALL_STATE_FILE: str(state_file),
+            }):
+                # run_install_cmd persists explicit bundle on installed=True.
+                with patch("install.installer.resolve_session_user_fs", return_value=(ident, ufs)), \
+                     patch("install.installer.install_launcher_wrapper"), \
+                     patch("install.installer.get_all_source_directories", return_value=[]), \
+                     patch("install.installer.reconcile_agent_assets", return_value={
+                         "skill_files": [str(home / "SKILL.md")],
+                         "harness_plugin": {"installed": True, "plugin_dir": str(plugin_dir)},
+                         "codesearch_urls_updated": True,
+                         "plugin_installed": True,
+                     }) as mock_rec:
+                    res_ok = run_install_cmd(argparse.Namespace(
+                        path=str(home / "bin" / "emu-dev-cli"),
+                        pstack_skills="bundle", json=True,
+                    ))
+                self.assertEqual(res_ok.exit_code, 0)
+                self.assertEqual(mock_rec.call_args.kwargs["pstack_skills"], "bundle")
+                self.assertEqual(
+                    read_pstack_skills_preference(plugin_dir, home_dir=home).mode, "bundle"
+                )
+
+                # run_install_cmd does not overwrite when installed=False.
+                with patch("install.installer.resolve_session_user_fs", return_value=(ident, ufs)), \
+                     patch("install.installer.install_launcher_wrapper"), \
+                     patch("install.installer.get_all_source_directories", return_value=[]), \
+                     patch("install.installer.reconcile_agent_assets", return_value={
+                         "skill_files": [str(home / "SKILL.md")],
+                         "harness_plugin": {"installed": False, "error": "boom"},
+                         "codesearch_urls_updated": True,
+                         "plugin_installed": False,
+                     }):
+                    res_fail = run_install_cmd(argparse.Namespace(
+                        path=str(home / "bin" / "emu-dev-cli"),
+                        pstack_skills="omit", json=True,
+                    ))
+                self.assertEqual(res_fail.exit_code, 1)
+                self.assertEqual(
+                    read_pstack_skills_preference(plugin_dir, home_dir=home).mode, "bundle"
+                )
+
+                # run_init forwards pstack_skills and persists on success.
+                with patch("commands.init_cmd.resolve_target_user_identity", return_value=ident), \
+                     patch("commands.init_cmd.create_installer_user_home_fs", return_value=ufs), \
+                     patch("commands.init_cmd.load_config", return_value={"source_directories": [{"path": str(root)}]}), \
+                     patch("commands.init_cmd.install_skill", return_value=[str(home / "SKILL.md")]), \
+                     patch("commands.init_cmd.install_harness_plugin", return_value={
+                         "installed": True, "plugin_dir": str(plugin_dir)
+                     }) as mock_init_plugin:
+                    init_ok = run_init(argparse.Namespace(pstack_skills="auto", json=True))
+                self.assertEqual(init_ok.exit_code, 0)
+                self.assertEqual(mock_init_plugin.call_args.kwargs["pstack_skills"], "auto")
+                self.assertEqual(
+                    read_pstack_skills_preference(plugin_dir, home_dir=home).mode, "auto"
+                )
+
+                # install.py entrypoint forwards --pstack-skills=bundle and persists on success.
+                with patch.object(top_install, "resolve_target_user_identity", return_value=ident), \
+                     patch.object(top_install, "create_installer_user_home_fs", return_value=ufs), \
+                     patch.object(top_install, "find_bazel_cmd", return_value="bazel"), \
+                     patch.object(top_install, "ensure_codesearch_urls_config"), \
+                     patch("subprocess.run", return_value=MagicMock(returncode=0)), \
+                     patch.object(top_install.installer, "resolve_built_artifact", return_value=str(fake_bin)), \
+                     patch.object(top_install.installer, "install_launcher_wrapper", return_value={
+                         "installed": True, "plugin_dir": str(plugin_dir)
+                     }) as mock_wrap, \
+                     patch.object(top_install.installer, "install_skill", return_value=[]), \
+                     patch.object(top_install.installer, "cleanup_legacy_workspace_files"), \
+                     patch.object(top_install.installer, "print_path_instructions"):
+                    rc = top_install.run_install([
+                        "--install-path", str(home / "bin" / "emu-dev-cli"),
+                        "--pstack-skills=bundle", "--yes",
+                    ])
+                self.assertEqual(rc, 0)
+                self.assertEqual(mock_wrap.call_args.kwargs["pstack_skills"], "bundle")
+                stored = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    stored["destinations"][canonical_dest_dir_key(plugin_dir)], "bundle"
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

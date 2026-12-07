@@ -36,6 +36,7 @@ from commands.harness import (
     HarnessStatusCommand,
     HarnessUninstallCommand,
     register_parser,
+    run_harness_install,
     run_harness_uninstall,
 )
 from commands.harness.pstack_bundle_cmd import run_harness_pstack_bundle
@@ -122,6 +123,169 @@ class HarnessCommandsTest(unittest.TestCase):
                 json.loads(stdout_buf.getvalue()), expected_removed
             )
             self.assertFalse(target_dir.exists())
+
+    def test_run_harness_install_payloads_success_and_error(self) -> None:
+        import io
+        import json
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            target_dir = base / "plugin_install_测试"
+            ok_args = argparse.Namespace(
+                scope="workspace",
+                target_dir=str(target_dir),
+                json=True,
+            )
+            stdout_buf = io.StringIO()
+            with patch("sys.stdout", stdout_buf):
+                ok_payload = run_harness_install(ok_args, render_output=True)
+            self.assertEqual(ok_payload["status"], "success")
+            self.assertEqual(ok_payload["action"], "harness install")
+            self.assertEqual(
+                ok_payload["summary"],
+                f"Installed aemu-harness plugin to {target_dir}",
+            )
+            self.assertEqual(ok_payload["plugin_dir"], str(target_dir))
+            self.assertTrue(ok_payload["cli_command"])
+            self.assertTrue(ok_payload["installed_files"])
+            self.assertEqual(json.loads(stdout_buf.getvalue()), ok_payload)
+
+            text_out = io.StringIO()
+            with patch("sys.stdout", text_out):
+                run_harness_install(
+                    argparse.Namespace(
+                        scope="workspace",
+                        target_dir=str(target_dir),
+                        json=False,
+                    ),
+                    render_output=True,
+                )
+            self.assertIn(f"Installed aemu-harness plugin to {target_dir}", text_out.getvalue())
+
+            bad_target = base / "regular_file_blocker"
+            bad_target.write_text("not a dir\n", encoding="utf-8")
+            err_args = argparse.Namespace(
+                scope="workspace",
+                target_dir=str(bad_target),
+                json=True,
+            )
+            stderr_buf = io.StringIO()
+            with self.assertLogs("install.plugin_bundle_installer", level="WARNING"), patch("sys.stderr", stderr_buf):
+                err_payload = run_harness_install(err_args, render_output=True)
+            self.assertEqual(err_payload["status"], "error")
+            self.assertEqual(err_payload["action"], "harness install")
+            self.assertEqual(err_payload["exit_code"], 1)
+            self.assertFalse(err_payload["details"]["installed"])
+            self.assertEqual(err_payload["summary"], err_payload["details"]["error"])
+            self.assertEqual(json.loads(stderr_buf.getvalue()), err_payload)
+
+            err_text = io.StringIO()
+            with self.assertLogs("install.plugin_bundle_installer", level="WARNING"), patch("sys.stdout", err_text):
+                run_harness_install(
+                    argparse.Namespace(
+                        scope="workspace",
+                        target_dir=str(bad_target),
+                        json=False,
+                    ),
+                    render_output=True,
+                )
+            self.assertIn(err_payload["summary"], err_text.getvalue())
+
+    def test_harness_install_pstack_skills_flag_and_persistence(self) -> None:
+        import json
+        import os
+        from unittest.mock import patch
+        from install.pstack_skills_preference import (
+            ENV_HARNESS_INSTALL_STATE_FILE,
+            canonical_dest_dir_key,
+        )
+
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers(dest="sub")
+        register_parser(sub)
+        parsed_default = parser.parse_args(["harness", "install"])
+        self.assertIsNone(parsed_default.pstack_skills)
+        for mode in ("auto", "bundle", "omit"):
+            parsed = parser.parse_args(["harness", "install", f"--pstack-skills={mode}"])
+            self.assertEqual(parsed.pstack_skills, mode)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            state_file = base / "harness_install_state.json"
+            with patch.dict(os.environ, {ENV_HARNESS_INSTALL_STATE_FILE: str(state_file)}):
+                plugins_with_pstack = base / "with_pstack" / "plugins"
+                (plugins_with_pstack / "pstack" / "skills" / "architect").mkdir(parents=True)
+                (plugins_with_pstack / "pstack" / "plugin.json").write_text("{}\n", encoding="utf-8")
+                target = plugins_with_pstack / "aemu-harness"
+
+                # Explicit bundle installs colliding skills and persists preference.
+                rep_b = run_harness_install(
+                    argparse.Namespace(
+                        scope="workspace", target_dir=str(target),
+                        pstack_skills="bundle", json=True,
+                    ),
+                    render_output=False,
+                )
+                self.assertEqual(rep_b["status"], "success")
+                self.assertTrue((target / "skills" / "architect").is_dir())
+                stored = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    stored["destinations"][canonical_dest_dir_key(target)], "bundle"
+                )
+
+                # Omitting flag reads persisted bundle preference.
+                rep_omitted = run_harness_install(
+                    argparse.Namespace(
+                        scope="workspace", target_dir=str(target),
+                        pstack_skills=None, json=True,
+                    ),
+                    render_output=False,
+                )
+                self.assertEqual(rep_omitted["status"], "success")
+                self.assertTrue((target / "skills" / "architect").is_dir())
+
+                # Explicit auto next to pstack omits colliding skills and updates state.
+                rep_auto = run_harness_install(
+                    argparse.Namespace(
+                        scope="workspace", target_dir=str(target),
+                        pstack_skills="auto", json=True,
+                    ),
+                    render_output=False,
+                )
+                self.assertEqual(rep_auto["status"], "success")
+                self.assertFalse((target / "skills" / "architect").exists())
+                stored = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    stored["destinations"][canonical_dest_dir_key(target)], "auto"
+                )
+
+                # Isolated plugins dir without sibling pstack: auto installs colliding skills.
+                isolated_target = base / "no_pstack" / "plugins" / "aemu-harness"
+                rep_iso = run_harness_install(
+                    argparse.Namespace(
+                        scope="workspace", target_dir=str(isolated_target),
+                        pstack_skills="auto", json=True,
+                    ),
+                    render_output=False,
+                )
+                self.assertEqual(rep_iso["status"], "success")
+                self.assertTrue((isolated_target / "skills" / "architect").is_dir())
+
+                # Failed install does not overwrite existing stored preference for target.
+                bad_target = base / "file_blocker"
+                bad_target.write_text("x\n", encoding="utf-8")
+                with self.assertLogs("install.plugin_bundle_installer", level="WARNING"):
+                    rep_fail = run_harness_install(
+                        argparse.Namespace(
+                            scope="workspace", target_dir=str(bad_target),
+                            pstack_skills="omit", json=True,
+                        ),
+                        render_output=False,
+                    )
+                self.assertEqual(rep_fail["status"], "error")
+                stored = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertNotIn(canonical_dest_dir_key(bad_target), stored["destinations"])
 
     def test_harness_presets_and_validation_guards(self) -> None:
         ctx = ExecutionContext.for_testing()

@@ -34,6 +34,7 @@ from commands.harness import plugin_installer as facade
 from install import plugin_bundle as pb
 from install import plugin_bundle_installer as pbi
 from install import plugin_installer_config as pic
+from install import pstack_skills_preference as psp
 from install.installer import _load_fresh_plugin_installer_module
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from testlib.plugin_bundle_fixtures import (
@@ -1304,6 +1305,85 @@ class FaultEnvelopeTest(unittest.TestCase):
                 pbi.get_default_plugin_dest_dir(home_dir=base),
                 base / ".gemini" / "config" / "plugins" / pbi.PLUGIN_DIR_NAME,
             )
+
+    def test_pstack_skills_preference_roundtrip_override_and_fault_fallback(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = build_standard_reconciliation_fixture(base / "src")
+            cli_src = build_minimal_cli_src(base / "cli_src")
+            state_file = base / "state.json"
+
+            p1 = base / "inst1" / "plugins"
+            (p1 / "pstack" / "skills" / "alpha").mkdir(parents=True)
+            (p1 / "pstack" / "plugin.json").write_text("{}\n", encoding="utf-8")
+            dest1 = p1 / "aemu-harness"
+            p2 = base / "inst2" / "plugins"
+            (p2 / "pstack" / "skills" / "alpha").mkdir(parents=True)
+            (p2 / "pstack" / "plugin.json").write_text("{}\n", encoding="utf-8")
+            dest2 = p2 / "aemu-harness"
+
+            prev_env = os.environ.get(psp.ENV_HARNESS_INSTALL_STATE_FILE)
+            os.environ[psp.ENV_HARNESS_INSTALL_STATE_FILE] = str(state_file)
+            try:
+                psp.write_pstack_skills_preference(dest1, "bundle", state_file=state_file)
+                rep1 = pbi.install_harness_plugin(
+                    target_dir=dest1, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills=None,
+                )
+                self.assertTrue(rep1["installed"], msg=str(rep1))
+                self.assertEqual(rep1["pstack_skills"]["requested_mode"], "bundle")
+                self.assertEqual(rep1["pstack_skills"]["effective_mode"], "bundle")
+                self.assertTrue((dest1 / "skills" / "alpha").is_dir())
+
+                st1 = pbi.get_harness_plugin_status(
+                    target_dir=dest1, source_plugin_dir=src, cli_src_dir=cli_src
+                )
+                self.assertEqual(st1["probed_mode"], "bundle")
+                self.assertEqual(st1["refresh_due"], pb.REFRESH_NOT_DUE)
+
+                # Different destination remains isolated and resolves auto -> omit.
+                rep2 = pbi.install_harness_plugin(
+                    target_dir=dest2, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills=None,
+                )
+                self.assertTrue(rep2["installed"], msg=str(rep2))
+                self.assertEqual(rep2["pstack_skills"]["effective_mode"], "omit")
+                self.assertFalse((dest2 / "skills" / "alpha").exists())
+
+                # Explicit auto overrides stored bundle for dest1.
+                rep1_auto = pbi.install_harness_plugin(
+                    target_dir=dest1, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills="auto",
+                )
+                self.assertTrue(rep1_auto["installed"])
+                self.assertEqual(rep1_auto["pstack_skills"]["effective_mode"], "omit")
+                self.assertFalse((dest1 / "skills" / "alpha").exists())
+
+                # Corrupt state JSON falls back safely to auto with named problem.
+                state_file.write_text("{corrupt", encoding="utf-8")
+                rep_corrupt = pbi.install_harness_plugin(
+                    target_dir=dest1, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills=None,
+                )
+                self.assertTrue(rep_corrupt["installed"])
+                self.assertEqual(rep_corrupt["pstack_skills"]["effective_mode"], "omit")
+                self.assertTrue(
+                    any(p["code"] == "invalid_preference_json"
+                        for p in rep_corrupt["pstack_skills"]["problems"])
+                )
+                st_corrupt = pbi.get_harness_plugin_status(
+                    target_dir=dest1, source_plugin_dir=src, cli_src_dir=cli_src
+                )
+                self.assertTrue(
+                    any(p["code"] == "invalid_preference_json" for p in st_corrupt["problems"])
+                )
+            finally:
+                if prev_env is None:
+                    os.environ.pop(psp.ENV_HARNESS_INSTALL_STATE_FILE, None)
+                else:
+                    os.environ[psp.ENV_HARNESS_INSTALL_STATE_FILE] = prev_env
 
 
 if __name__ == "__main__":

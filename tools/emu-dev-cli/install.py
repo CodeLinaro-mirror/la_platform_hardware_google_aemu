@@ -120,6 +120,13 @@ def run_install(argv=None):
         dest="disable_agents_skills",
         help=argparse.SUPPRESS,
     )
+    persist_pstack_skills_if_explicit = None
+    if _IMPORT_ERROR is None:
+        from install.pstack_skills_preference import (
+            add_pstack_skills_argument,
+            persist_pstack_skills_if_explicit,
+        )
+        add_pstack_skills_argument(parser)
     args = parser.parse_args(argv)
 
     source_root = _SOURCE_ROOT
@@ -207,6 +214,9 @@ def run_install(argv=None):
         dest_path = Path(install_path_str)
         final_installed = None
         refresh_report = None
+        pstack_skills = getattr(args, "pstack_skills", None)
+        wrapper_extra = ({"pstack_skills": pstack_skills}
+                         if pstack_skills is not None else {})
         try:
             refresh_report = installer.install_launcher_wrapper(
                 str(built_bin),
@@ -214,6 +224,7 @@ def run_install(argv=None):
                 source_dir=str(source_root),
                 target_identity=target_identity,
                 user_fs=user_fs,
+                **wrapper_extra,
             )
             final_installed = dest_path
             print(f"  + Installed emu-dev-cli global launcher to {dest_path}")
@@ -242,11 +253,20 @@ def run_install(argv=None):
                     source_dir=str(source_root),
                     target_identity=target_identity,
                     user_fs=user_fs,
+                    **wrapper_extra,
                 )
                 final_installed = fallback_path
                 print(
                     f"  ! Sudo escalation failed; installed to fallback location: {fallback_path}"
                 )
+
+        if persist_pstack_skills_if_explicit is not None:
+            persist_pstack_skills_if_explicit(
+                refresh_report,
+                pstack_skills,
+                user_fs=user_fs,
+                home_dir=target_identity.home_dir,
+            )
 
         plugin_failed = (isinstance(refresh_report, dict) and
                          "installed" in refresh_report and

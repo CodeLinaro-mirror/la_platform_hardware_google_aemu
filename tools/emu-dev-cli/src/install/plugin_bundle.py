@@ -36,6 +36,8 @@ from install.plugin_bundle_core import (
     ModeDecision,
     PstackReconciliationPlan,
     RefreshDecision,
+    build_initial_pstack_meta,
+    build_initial_status_dict,
     decide_pstack_skills_mode,
     evaluate_refresh_due,
 )
@@ -59,6 +61,7 @@ from install.plugin_bundle_manifest import (
 from install.plugin_bundle_ops import (
     build_reconciliation_context,
     compute_expected_plugin_stamp,
+    discover_live_pstack_skill_dirs,
     inspect_required_files,
     plan_pstack_reconciliation,
     prepare_source_bundle,
@@ -221,21 +224,7 @@ def execute_reconciled_install(
     pruned: list[str] = []
     installed_files: list[str] = []
     problems: list[BundleProblem] = []
-    pstack_meta: dict[str, Any] = {
-        "requested_mode":
-            "auto" if requested_mode is None else str(requested_mode),
-        "effective_mode":
-            None,
-        "decision_origin":
-            None,
-        "sibling_kind":
-            "unknown",
-        "sibling_target":
-            None,
-        "pruned":
-            pruned,
-        "problems": [],
-    }
+    pstack_meta = build_initial_pstack_meta(requested_mode, pruned)
     try:
         ctx = build_reconciliation_context(
             src_dir,
@@ -367,6 +356,7 @@ def inspect_installed_plugin_status(
     cli_root: Path,
     cli_command: str,
     spec: PluginBundleSpec,
+    requested_mode: object = "auto",
     fs: PluginBundleFs = DEFAULT_FS,
 ) -> StatusInspectionResult:
     """Inspects an installed plugin directory and evaluates refresh status.
@@ -377,6 +367,8 @@ def inspect_installed_plugin_status(
         cli_root: Resolved CLI `src/` or release `lib/` directory.
         cli_command: Resolved CLI command string for reporting.
         spec: Static plugin layout and sidecar asset spec.
+        requested_mode: Effective or stored `--pstack-skills` mode (`"auto"`,
+            `"bundle"`, or `"omit"`).
         fs: Injectable filesystem seam.
 
     Returns:
@@ -384,23 +376,11 @@ def inspect_installed_plugin_status(
         all recorded `BundleProblem`s, and an optional fatal exception string.
     """
     problems: list[BundleProblem] = []
-    status: dict[str, Any] = {
-        "installed": False,
-        "plugin_dir": str(dest_dir),
-        "present_files": [],
-        "missing_files": list(spec.required_plugin_files),
-        "cli_command": cli_command,
-        "installed_version": None,
-        "stamp_kind": "unknown",
-        "stamped_mode": None,
-        "sibling_kind": "unknown",
-        "sibling_target": None,
-        "probed_mode": None,
-        "expected_version": None,
-        "refresh_due": REFRESH_UNKNOWN,
-        "refresh_reason": "status_exception",
-        "problems": [],
-    }
+    status = build_initial_status_dict(
+        str(dest_dir),
+        cli_command,
+        spec.required_plugin_files,
+    )
     try:
         installed, present_files, missing_files, req_problems = (
             inspect_required_files(dest_dir, spec.required_plugin_files, fs))
@@ -412,8 +392,14 @@ def inspect_installed_plugin_status(
         })
 
         probe = probe_sibling_pstack(dest_dir, fs=fs)
-        decision = decide_pstack_skills_mode("auto", probe.kind)
+        decision = decide_pstack_skills_mode(requested_mode, probe.kind)
         problems.extend(probe.problems)
+        live_dirs, live_problems = discover_live_pstack_skill_dirs(
+            dest_dir,
+            probe,
+            fs=fs,
+        )
+        problems.extend(live_problems)
         installed_version, parsed, stamp_problems = read_installed_stamp(
             dest_dir, fs)
         problems.extend(stamp_problems)
@@ -432,6 +418,7 @@ def inspect_installed_plugin_status(
                 decision.effective_mode,
                 spec,
                 fs=fs,
+                live_pstack_skill_dirs=live_dirs,
             )
             problems.extend(prepared.problems)
             manifest = prepared.manifest

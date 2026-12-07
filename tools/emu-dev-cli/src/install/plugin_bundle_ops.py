@@ -28,6 +28,7 @@ from typing import Any, NamedTuple
 
 from install.plugin_bundle_core import (
     PstackReconciliationPlan,
+    SiblingProbeResult,
     SkillsDirInspection,
     build_pstack_reconciliation_plan,
     decide_pstack_skills_mode,
@@ -44,10 +45,14 @@ from install.plugin_bundle_fs import (
     probe_sibling_pstack,
     read_json_object_no_follow,
 )
-from install.plugin_bundle_manifest import SkillBundleManifest
+from install.plugin_bundle_manifest import (
+    SkillBundleManifest,
+    build_skill_bundle_manifest,
+)
 from install.plugin_bundle_stamp import (
     FIRST_PARTY_SHARED_MANIFEST_RELPATH,
     PLUGIN_JSON_NAME,
+    SIBLING_PSTACK_DIR_NAME,
     SKILLS_DIR_NAME,
     UPSTREAM_MANIFEST_RELPATH,
     WATCHED_CLI_SRC_RELPATHS,
@@ -58,6 +63,7 @@ from install.plugin_bundle_stamp import (
     PluginBundleSpec,
     PluginInstallStamp,
     compute_plugin_install_stamp,
+    normalize_skill_dir_slug,
     parse_plugin_install_stamp,
 )
 
@@ -147,6 +153,119 @@ def compute_expected_plugin_stamp(
     )
 
 
+def _resolve_pstack_root(
+    dest_dir: Path,
+    probe: SiblingProbeResult,
+) -> Path | None:
+    """Resolves the sibling `pstack` root directory from `probe`, or `None`."""
+    if probe.kind not in (
+            "symlink",
+            "reparse_point",
+            "plugin_dir",
+            "dir_without_plugin_json",
+    ):
+        return None
+    if probe.kind in ("symlink", "reparse_point"):
+        if not probe.target:
+            return None
+        raw_t = Path(probe.target)
+        joined = raw_t if raw_t.is_absolute() else Path(dest_dir).parent / raw_t
+        return Path(os.path.normpath(str(joined)))
+    return Path(dest_dir).parent / SIBLING_PSTACK_DIR_NAME
+
+
+def _scan_live_skills_dir(
+    skills_dir: Path,
+    fs: PluginBundleFs,
+) -> tuple[set[str], bool, list[BundleProblem]]:
+    """Scans `<pstack>/skills/` for valid live skill directory slugs."""
+    discovered: set[str] = set()
+    try:
+        names = sorted(fs.listdir(skills_dir))
+    except FileNotFoundError:
+        return discovered, True, []
+    except Exception as exc:
+        return discovered, False, [
+            BundleProblem(
+                "pstack_live_skills_unreadable",
+                str(skills_dir),
+                str(exc),
+            )
+        ]
+    problems: list[BundleProblem] = []
+    for name in names:
+        slug = normalize_skill_dir_slug(name)
+        if slug is None:
+            continue
+        entry = classify_entry(skills_dir / name, fs)
+        if entry.kind in ("dir", "symlink", "reparse_point"):
+            discovered.add(slug)
+        elif entry.kind == "error" and entry.problem is not None:
+            problems.append(entry.problem)
+    return discovered, False, problems
+
+
+def _read_pstack_skills_json(
+    skills_json: Path,
+    fs: PluginBundleFs,
+) -> tuple[set[str], bool, list[BundleProblem]]:
+    """Parses `<pstack>/skills.json` `include_only` slugs without raising."""
+    discovered: set[str] = set()
+    parsed = read_json_object_no_follow(skills_json, fs)
+    if isinstance(parsed, BundleProblem):
+        if parsed.code == "missing_file":
+            return discovered, True, []
+        return discovered, False, [
+            BundleProblem(
+                "pstack_skills_json_unreadable",
+                str(skills_json),
+                parsed.detail,
+            )
+        ]
+    entries = parsed.get("entries")
+    if entries is None:
+        return discovered, False, []
+    if not isinstance(entries, list):
+        return discovered, False, [
+            BundleProblem(
+                "pstack_skills_json_invalid",
+                str(skills_json),
+                f"Expected 'entries' list, got {type(entries).__name__}",
+            )
+        ]
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(
+                inc := entry.get("include_only"), list):
+            discovered.update(
+                s for item in inc
+                if (s := normalize_skill_dir_slug(item)) is not None)
+    return discovered, False, []
+
+
+def discover_live_pstack_skill_dirs(
+    dest_dir: Path,
+    probe: SiblingProbeResult,
+    fs: PluginBundleFs = DEFAULT_FS,
+) -> tuple[frozenset[str], tuple[BundleProblem, ...]]:
+    """Discovers live personal `pstack` skills from sibling `skills/` & `skills.json`."""
+    pstack_root = _resolve_pstack_root(dest_dir, probe)
+    if pstack_root is None:
+        return frozenset(), ()
+    dir_slugs, skills_missing, dir_probs = _scan_live_skills_dir(
+        pstack_root / SKILLS_DIR_NAME, fs)
+    json_slugs, json_missing, json_probs = _read_pstack_skills_json(
+        pstack_root / "skills.json", fs)
+    problems = [*dir_probs, *json_probs]
+    if skills_missing and json_missing and not problems:
+        problems.append(
+            BundleProblem(
+                "pstack_live_discovery_unavailable",
+                str(pstack_root),
+                "Live pstack skills unavailable; using declarative manifests",
+            ))
+    return frozenset(dir_slugs | json_slugs), tuple(problems)
+
+
 def prepare_source_bundle(
     source_dir: Path,
     cli_src_root: Path,
@@ -155,6 +274,7 @@ def prepare_source_bundle(
     *,
     fs: PluginBundleFs = DEFAULT_FS,
     preloaded_ctx: ReconciliationContext | None = None,
+    live_pstack_skill_dirs: frozenset[str] = frozenset(),
 ) -> SourceBundleResult:
     """Validates source manifests, `skills/` root, `plugin.json`, and stamp.
 
@@ -166,6 +286,8 @@ def prepare_source_bundle(
         fs: Injectable filesystem seam.
         preloaded_ctx: Optional `ReconciliationContext` already loaded during
             install; when `None`, manifests and source skills are loaded here.
+        live_pstack_skill_dirs: Live personal `pstack` skill dirs discovered
+            next to `dest_dir` when `preloaded_ctx` is `None`.
 
     Returns:
         `SourceBundleResult` with `expected_stamp` populated on success or
@@ -176,14 +298,18 @@ def prepare_source_bundle(
         loaded = preloaded_ctx.loaded_manifests
         src_skills = preloaded_ctx.source_skills
         plan_fatal = preloaded_ctx.plan.fatal
+        manifest = loaded.manifest
     else:
         loaded = load_skill_bundle_manifests(source_dir, fs=fs)
         src_skills = inspect_skills_dir(source_dir, fs=fs)
-        problems.extend(loaded.manifest.problems)
+        manifest = build_skill_bundle_manifest(
+            loaded.manifest.upstream,
+            loaded.manifest.first_party,
+            live_pstack_skill_dirs=live_pstack_skill_dirs,
+        )
+        problems.extend(manifest.problems)
         problems.extend(src_skills.problems)
         plan_fatal = False
-
-    manifest = loaded.manifest
     missing_src: list[str] = []
     if src_skills.root_kind in ("missing", "dir") and not manifest.fatal:
         skills_dir = Path(source_dir) / SKILLS_DIR_NAME
@@ -250,6 +376,14 @@ def build_reconciliation_context(
     decision = decide_pstack_skills_mode(requested_mode, probe.kind)
     alias_problem = check_source_dest_aliasing(source_path, dest_path, fs)
     loaded = load_skill_bundle_manifests(source_path, fs)
+    live_dirs, live_problems = discover_live_pstack_skill_dirs(
+        dest_path, probe, fs)
+    manifest = build_skill_bundle_manifest(
+        loaded.manifest.upstream,
+        loaded.manifest.first_party,
+        live_pstack_skill_dirs=live_dirs,
+    )
+    loaded = loaded._replace(manifest=manifest)
     dest_insp = inspect_skills_dir(dest_path, fs)
     src_insp = inspect_skills_dir(source_path, fs)
     plan = build_pstack_reconciliation_plan(
@@ -259,9 +393,10 @@ def build_reconciliation_context(
         probe=probe,
         decision=decision,
         alias_problem=alias_problem,
-        manifest=loaded.manifest,
+        manifest=manifest,
         dest_skills=dest_insp,
         source_skills=src_insp,
+        extra_problems=live_problems,
     )
     return ReconciliationContext(
         plan=plan,
