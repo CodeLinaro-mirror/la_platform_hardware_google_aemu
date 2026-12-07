@@ -28,27 +28,42 @@ def _compat_config_path() -> str | None:
     return None
 
 
-def _display_config_path() -> str:
+def _display_config_path(*,
+                         home_dir: str | os.PathLike[str] | None = None) -> str:
     """Returns the effective config file path for display and JSON output."""
-    return str(_source_config.resolve_config_file_path(_compat_config_path()))
+    return str(
+        _source_config.resolve_config_file_path(_compat_config_path(),
+                                                home_dir=home_dir))
 
 
 # TODO(b/485291270): Compatibility shims forwarding to `lib.source_config`.
-def load_config(strict: bool = False) -> dict[str, Any]:
+def load_config(
+    strict: bool = False,
+    *,
+    home_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
     """Delegates `load_config` to `lib.source_config`."""
     override = _compat_config_path()
     if override is not None:
         return _source_config.load_config(strict=strict, config_path=override)
-    return _source_config.load_config(strict=strict)
+    return _source_config.load_config(strict=strict, home_dir=home_dir)
 
 
-def save_config(config_data: dict[str, Any]) -> None:
+def save_config(
+    config_data: dict[str, Any],
+    *,
+    home_dir: str | os.PathLike[str] | None = None,
+    text_writer: Any = None,
+) -> None:
     """Delegates `save_config` to `lib.source_config`."""
     override = _compat_config_path()
+    kwargs: dict[str, Any] = {}
+    if text_writer is not None:
+        kwargs["text_writer"] = text_writer
     if override is not None:
-        _source_config.save_config(config_data, config_path=override)
+        _source_config.save_config(config_data, config_path=override, **kwargs)
         return
-    _source_config.save_config(config_data)
+    _source_config.save_config(config_data, home_dir=home_dir, **kwargs)
 
 
 def get_source_directory(branch_name: str) -> str | None:
@@ -83,14 +98,21 @@ def set_codesearch_url_prefix(branch_name: str, url_prefix: str) -> str:
     return _source_config.set_codesearch_url_prefix(branch_name, url_prefix)
 
 
-def ensure_codesearch_urls_config() -> dict[str, str]:
-    """Delegates `ensure_codesearch_urls_config` to `lib.source_config`."""
+def ensure_codesearch_urls_config(
+    *,
+    home_dir: str | os.PathLike[str] | None = None,
+    text_writer: Any = None,
+) -> dict[str, str]:
+    """Ensures default `codesearch_urls` without wiping corrupt configs."""
     override = _compat_config_path()
+    kwargs: dict[str, Any] = {}
+    if text_writer is not None:
+        kwargs["text_writer"] = text_writer
     if override is not None:
         return _source_config.ensure_codesearch_urls_config(
-            config_path=override
-        )
-    return _source_config.ensure_codesearch_urls_config()
+            config_path=override, **kwargs)
+    return _source_config.ensure_codesearch_urls_config(home_dir=home_dir,
+                                                        **kwargs)
 
 
 def build_codesearch_url(
@@ -134,11 +156,17 @@ def set_source_directory(branch_name: str, source_path: str) -> str:
     return _source_config.set_source_directory(branch_name, source_path)
 
 
-def run_first_time_setup(interactive: bool = True) -> dict[str, Any]:
+def run_first_time_setup(
+    interactive: bool = True,
+    *,
+    home_dir: str | os.PathLike[str] | None = None,
+    text_writer: Any = None,
+) -> dict[str, Any]:
     """Runs interactive first-time configuration for `emu-dev-cli.json`."""
-    config = load_config(strict=True)
+    config = load_config(strict=True, home_dir=home_dir)
     source_dirs = config.get("source_directories", {})
-    config["codesearch_urls"] = ensure_codesearch_urls_config()
+    config["codesearch_urls"] = ensure_codesearch_urls_config(
+        home_dir=home_dir, text_writer=text_writer)
 
     if source_dirs:
         return config
@@ -169,8 +197,8 @@ def run_first_time_setup(interactive: bool = True) -> dict[str, Any]:
             new_dirs[branch] = ""
 
     config["source_directories"] = new_dirs
-    save_config(config)
-    print(f"\nSaved configuration to {_display_config_path()}")
+    save_config(config, home_dir=home_dir, text_writer=text_writer)
+    print(f"\nSaved configuration to {_display_config_path(home_dir=home_dir)}")
     return config
 
 

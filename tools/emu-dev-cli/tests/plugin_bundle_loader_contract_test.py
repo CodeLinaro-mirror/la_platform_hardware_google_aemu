@@ -68,6 +68,7 @@ EXPECTED_FUNCTION_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({
         ("install", "plugin_bundle"),
         ("install", "plugin_installer_config"),
+        ("install", "user_home_fs"),
     })
 EXPECTED_FACADE_MODULE_LEVEL_IMPORTS: frozenset[tuple[str, str]] = frozenset()
 EXPECTED_FACADE_FUNCTION_LEVEL_IMPORTS: frozenset[tuple[str, str]] = frozenset({
@@ -409,6 +410,11 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
             for name in list(sys.modules)
             if _is_lazy_bundle_mod(name)
         }
+        saved_user_home_mods = {
+            name: sys.modules[name]
+            for name in list(sys.modules)
+            if name.startswith("install.user_home_")
+        }
         prev_fresh = sys.modules.get(FRESH_INSTALLER_MOD_NAME)
         self.assertGreaterEqual(len(saved_bundle_mods), 2)
 
@@ -435,7 +441,7 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                 )
                 self.assertTrue(rep["installed"], msg=str(rep))
                 self.assertTrue((dest / "plugin.json").is_file())
-                for full_name in saved_bundle_mods:
+                for full_name in {**saved_bundle_mods, **saved_user_home_mods}:
                     reloaded = sys.modules[full_name]
                     reloaded_path = Path(reloaded.__file__).resolve()
                     self.assertTrue(
@@ -449,7 +455,19 @@ class FreshLoadAndSameTreePairingTest(unittest.TestCase):
                     sys.modules.pop(FRESH_INSTALLER_MOD_NAME, None)
                 else:
                     sys.modules[FRESH_INSTALLER_MOD_NAME] = prev_fresh
-                for full_name, orig_mod in saved_bundle_mods.items():
+                for name in list(sys.modules):
+                    if ((_is_lazy_bundle_mod(name) and
+                         name not in saved_bundle_mods) or
+                        (name.startswith("install.user_home_") and
+                         name not in saved_user_home_mods)):
+                        sys.modules.pop(name, None)
+                        sub = name.removeprefix("install.")
+                        if hasattr(install_pkg, sub):
+                            delattr(install_pkg, sub)
+                for full_name, orig_mod in {
+                        **saved_bundle_mods,
+                        **saved_user_home_mods,
+                }.items():
                     sys.modules[full_name] = orig_mod
                     setattr(
                         install_pkg,
@@ -1197,6 +1215,84 @@ class LazyResolutionFailureTest(unittest.TestCase):
                             self.assertIsNone(sys.modules[key])
                     finally:
                         _restore()
+
+
+class WarmInstallerSentinelGuardTest(unittest.TestCase):
+    """CL 4a-2a lane-note (b): old-signature stand-in `lib.*` modules fail at load time."""
+
+    def test_installer_module_falls_back_against_old_signature_lib_standins(
+        self,) -> None:
+        installer_src = SRC_ROOT / "install" / "installer.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel_root = Path(tmp) / "workspace"
+            target_src = (sentinel_root / "hardware" / "google" / "aemu" /
+                          "tools" / "emu-dev-cli" / "src" / "install")
+            target_src.mkdir(parents=True)
+            shutil.copy2(installer_src, target_src / "installer.py")
+            snap_before = snapshot_tree(sentinel_root)
+
+            # Test each stand-in omitting ONE of the three new CL 4a-2a sentinels.
+            standin_cases = (
+                ("lib.bazel", "BAZEL_RUNNER_SUBPROCESS_KWARGS_API"),
+                ("lib.source_config", "SOURCE_CONFIG_USER_HOME_FS_API"),
+                ("lib.version", "VERSION_TEXT_WRITER_API_VERSION"),
+            )
+            for mod_name, omitted_symbol in standin_cases:
+                with self.subTest(module=mod_name, omitted=omitted_symbol):
+                    script = textwrap.dedent(f"""
+                        import importlib
+                        import importlib.util
+                        import json
+                        import sys
+                        import types
+
+                        sys.dont_write_bytecode = True
+                        sys.path.insert(0, {str(SRC_ROOT)!r})
+                        from commands import update_cmd
+
+                        real_mod = importlib.import_module({mod_name!r})
+                        standin = types.ModuleType({mod_name!r})
+                        for attr, val in vars(real_mod).items():
+                            if attr == {omitted_symbol!r}:
+                                continue
+                            setattr(standin, attr, val)
+                        sys.modules[{mod_name!r}] = standin
+
+                        inst_path = {str(target_src / "installer.py")!r}
+                        direct_err = None
+                        spec = importlib.util.spec_from_file_location(
+                            "_test_warm_installer_sentinel", inst_path
+                        )
+                        try:
+                            m = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(m)
+                        except ImportError as exc:
+                            direct_err = str(exc)
+
+                        w_fn, s_fn = update_cmd._resolve_installer_hooks({str(sentinel_root)!r})
+                        print(json.dumps({{
+                            "direct_err": direct_err,
+                            "fell_back_wrapper": w_fn is update_cmd.install_launcher_wrapper,
+                            "fell_back_skill": s_fn is update_cmd.install_skill,
+                        }}))
+                    """)
+                    proc = _run_child_python(script)
+                    self.assertEqual(
+                        proc.returncode,
+                        0,
+                        msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
+                    )
+                    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+                    self.assertIsNotNone(payload["direct_err"])
+                    self.assertIn(omitted_symbol, payload["direct_err"])
+                    self.assertTrue(payload["fell_back_wrapper"])
+                    self.assertTrue(payload["fell_back_skill"])
+
+            # Verify zero files inside the workspace tree were mutated.
+            self.assertEqual(
+                diff_snapshots(snap_before, snapshot_tree(sentinel_root)),
+                [],
+            )
 
 
 if __name__ == "__main__":

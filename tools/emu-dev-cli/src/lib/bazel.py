@@ -18,6 +18,7 @@ Lifts and adapts core Bazel execution, exit code taxonomy, and artifact resoluti
 capabilities from the AEMU build infrastructure.
 """
 
+from collections.abc import Mapping
 import enum
 import logging
 import os
@@ -25,9 +26,11 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
-from typing import Dict, Iterable, List, Optional, Type, TypeVar, Union
+from typing import Any, Dict, Iterable, List, Optional, Type, TypeVar, Union
 
 logger = logging.getLogger(__name__)
+
+BAZEL_RUNNER_SUBPROCESS_KWARGS_API: int = 1
 
 PLATFORM_TARGETS: Dict[str, str] = {
     "linux_x64": "@goldfish_build//platforms:linux_x64",
@@ -198,16 +201,22 @@ class BazelRunner:
         self,
         source_dir: Optional[Union[str, Path]] = None,
         bazel_binary: Optional[str] = None,
+        subprocess_kwargs: Optional[Mapping[str, Any]] = None,
     ) -> None:
         """Initializes BazelRunner.
 
         Args:
             source_dir: Optional workspace source directory root.
             bazel_binary: Optional explicit bazel command/path override.
+            subprocess_kwargs: Optional extra kwargs merged into `subprocess.run`
+                (for example dropped-privilege `user`/`group`/`extra_groups`/`env`).
         """
         self.source_dir = Path(source_dir) if source_dir else None
         self._source_dir_str = str(source_dir) if source_dir else None
         self._bazel_binary = bazel_binary
+        self._subprocess_kwargs: Dict[str, Any] = (
+            dict(subprocess_kwargs) if subprocess_kwargs else {}
+        )
         self._cached_info: Optional[Dict[str, str]] = None
 
     def _resolve_cwd(self, cwd: Optional[Union[str, Path]]) -> Optional[str]:
@@ -248,7 +257,7 @@ class BazelRunner:
 
         run_cwd = self._resolve_cwd(cwd)
         logger.debug("Executing Bazel command: %s (cwd=%s)", " ".join(cmd), run_cwd)
-        return subprocess.run(cmd, cwd=run_cwd, check=check)
+        return subprocess.run(cmd, cwd=run_cwd, check=check, **self._subprocess_kwargs)
 
     def build(
         self,
@@ -285,6 +294,7 @@ class BazelRunner:
             text=text,
             encoding="utf-8" if text else None,
             errors="replace" if text else None,
+            **self._subprocess_kwargs,
         )
 
     def test(
@@ -322,6 +332,7 @@ class BazelRunner:
             text=text,
             encoding="utf-8" if text else None,
             errors="replace" if text else None,
+            **self._subprocess_kwargs,
         )
 
     def cquery(
@@ -356,6 +367,7 @@ class BazelRunner:
             text=True,
             encoding="utf-8",
             errors="replace",
+            **self._subprocess_kwargs,
         )
 
     def get_info(
@@ -381,6 +393,7 @@ class BazelRunner:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                **self._subprocess_kwargs,
             )
             info_dict = {}
             for line in res.stdout.splitlines():

@@ -15,6 +15,8 @@
 """Unit tests for installer and update logic."""
 
 import argparse
+import contextlib
+import io
 import os
 from pathlib import Path
 import platform
@@ -470,6 +472,403 @@ class InstallerTest(unittest.TestCase):
             self.assertFalse(
                 (release_lib / "ui" / "gerrit" / "tsconfig.test.json").exists()
             )
+
+    def test_install_launcher_with_sudo_prepends_mkdir_p(self):
+        """Verifies install_launcher_with_sudo creates dest dir via `mkdir -p`."""
+        from install.installer import install_launcher_with_sudo
+        from install.user_home_fs import PosixDirFdUserFs, TargetUserIdentity
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            home = root / "home"
+            home.mkdir()
+            src_root = root / "repo"
+            (src_root / "src").mkdir(parents=True)
+            (src_root / "src" / "dummy.py").write_text("X = 1\n",
+                                                       encoding="utf-8")
+            built_bin = root / "built_bin"
+            built_bin.write_bytes(b"#!/bin/sh\n")
+            dest_path = root / "sys" / "bin" / "emu-dev-cli"
+
+            ident = TargetUserIdentity(os.geteuid(), os.getegid(), "tester",
+                                       home, False, "linux")
+            ufs = PosixDirFdUserFs(ident, allow_sticky_tmp_parent=True)
+
+            with patch("install.installer.platform.system",
+                       return_value="Linux"), patch(
+                           "install.installer.subprocess.run",
+                           return_value=MagicMock(returncode=0),
+                       ) as mock_run:
+                ok = install_launcher_with_sudo(
+                    str(built_bin),
+                    str(dest_path),
+                    source_dir=str(src_root),
+                    target_identity=ident,
+                    user_fs=ufs,
+                )
+            self.assertTrue(ok)
+            cmd = mock_run.call_args.args[0]
+            self.assertEqual(cmd[:3], ["sudo", "sh", "-c"])
+            self.assertIn(f"mkdir -p {str(dest_path.parent)}", cmd[3])
+            self.assertIn("&& (ln -sf ", cmd[3])
+
+    def test_restart_running_harness_sidecars_skips_foreign_uid(self):
+        """Verifies sidecar restart does NOT SIGTERM processes owned by another UID."""
+        from install.installer import restart_running_harness_sidecars
+        from install.user_home_fs import TargetUserIdentity
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            plugin_dir = root / "plugins" / "aemu-harness"
+            sidecar_dir = plugin_dir / "sidecars" / "aemu_gerrit_ui"
+            sidecar_dir.mkdir(parents=True)
+            fake_proc = root / "proc"
+            (fake_proc / "12345").mkdir(parents=True)
+            os.symlink(sidecar_dir, fake_proc / "12345" / "cwd")
+
+            foreign_ident = TargetUserIdentity(
+                uid=os.geteuid() + 999,
+                gid=os.getegid(),
+                username="other",
+                home_dir=root,
+                is_sudo_escalated=False,
+                platform_name="linux",
+            )
+            with patch("install.installer.os.kill") as mock_kill:
+                restarted = restart_running_harness_sidecars(
+                    plugin_dir,
+                    proc_root=fake_proc,
+                    target_identity=foreign_ident,
+                )
+            self.assertEqual(restarted, [])
+            mock_kill.assert_not_called()
+
+    def test_respawn_sidecar_forwards_dropped_subprocess_kwargs(self):
+        """Verifies sidecar respawn applies dropped-privilege kwargs under sudo."""
+        from install.installer import _respawn_sidecar_if_needed
+        from install.user_home_fs import TargetUserIdentity
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            sidecars_dir = root / "sidecars"
+            sidecars_dir.mkdir()
+            proc_root = root / "proc"
+            proc_root.mkdir()
+            sudo_ident = TargetUserIdentity(
+                uid=1001,
+                gid=200,
+                username="alice",
+                home_dir=root / "alice",
+                is_sudo_escalated=True,
+                platform_name="linux",
+            )
+            spec = {
+                "cmdline": ["python3", "server.py"],
+                "cwd": str(sidecars_dir),
+                "env": {
+                    "PATH": "/usr/bin",
+                    "SUDO_UID": "1001"
+                },
+            }
+            with patch(
+                    "install.installer.os.kill",
+                    side_effect=ProcessLookupError()
+            ), patch("install.installer.subprocess.Popen") as mock_popen, patch(
+                    "install.user_home_identity._default_getgrouplist",
+                    return_value=[200]), patch("time.sleep"):
+                _respawn_sidecar_if_needed(spec,
+                                           999999,
+                                           sidecars_dir,
+                                           proc_root,
+                                           target_identity=sudo_ident)
+            mock_popen.assert_called_once()
+            pkw = mock_popen.call_args.kwargs
+            self.assertEqual(pkw["user"], 1001)
+            self.assertEqual(pkw["group"], 200)
+            self.assertEqual(pkw["extra_groups"], [200])
+            self.assertNotIn("SUDO_UID", pkw["env"])
+            self.assertEqual(pkw["env"]["HOME"], str(root / "alice"))
+
+    def test_reconcile_agent_assets_and_install_init_check_installed_flag(self):
+        """Verifies `run_install_cmd` and `run_init` report errors when plugin install fails."""
+        from commands.init_cmd import run_init
+        from install.installer import reconcile_agent_assets, run_install_cmd
+        from install.user_home_fs import PosixDirFdUserFs, TargetUserIdentity
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            home = root / "home"
+            home.mkdir()
+            ident = TargetUserIdentity(os.geteuid(), os.getegid(), "t", home,
+                                       False, "linux")
+            ufs = PosixDirFdUserFs(ident, allow_sticky_tmp_parent=True)
+
+            with patch("install.installer.install_skill",
+                       return_value=[str(home / "SKILL.md")]), patch(
+                           "install.installer.ensure_codesearch_urls_config"
+                       ) as mock_cs, patch(
+                           "install.installer.refresh_installed_harness_plugin",
+                           return_value={
+                               "installed": True,
+                               "plugin_dir": str(home / "p")
+                           },
+                       ):
+                rec = reconcile_agent_assets(
+                    str(home / ".android" / "bin" / "emu-dev-cli"),
+                    refresh_plugin_only=True,
+                    target_identity=ident,
+                    user_fs=ufs,
+                )
+            self.assertTrue(rec["plugin_installed"])
+            self.assertTrue(rec["codesearch_urls_updated"])
+            mock_cs.assert_called_once()
+
+            # run_install_cmd checks `installed` before printing success.
+            fake_bin = root / "emu-dev-cli"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            with patch.dict(
+                    os.environ,
+                {"EMU_DEV_CLI_LAUNCHER_EXE": str(fake_bin)}), patch(
+                    "install.installer.resolve_session_user_fs",
+                    return_value=(ident, ufs)), patch(
+                        "install.installer.install_launcher_wrapper"
+                    ) as mock_ilw, patch(
+                        "install.installer.get_all_source_directories",
+                        return_value=[]), patch(
+                            "install.installer.reconcile_agent_assets",
+                            return_value={
+                                "skill_files": [str(home / "SKILL.md")],
+                                "harness_plugin": {
+                                    "installed": False,
+                                    "error": "boom"
+                                },
+                                "codesearch_urls_updated": True,
+                                "plugin_installed": False,
+                            },
+                        ):
+                res = run_install_cmd(
+                    argparse.Namespace(path=str(home / "bin" / "emu-dev-cli"),
+                                       json=True))
+            self.assertEqual(res.exit_code, 1)
+            self.assertIs(mock_ilw.call_args.kwargs["refresh_plugin"], False)
+
+            # run_init fails with exit_code=1 when harness plugin install fails.
+            with patch("commands.init_cmd.resolve_target_user_identity",
+                       return_value=ident), patch(
+                           "commands.init_cmd.create_installer_user_home_fs",
+                           return_value=ufs), patch(
+                               "commands.init_cmd.load_config",
+                               return_value={
+                                   "source_directories": [{
+                                       "path": str(root)
+                                   }]
+                               },
+                           ), patch(
+                               "commands.init_cmd.install_skill",
+                               return_value=[str(home / "SKILL.md")],
+                           ), patch(
+                               "commands.init_cmd.install_harness_plugin",
+                               return_value={
+                                   "installed": False,
+                                   "error": "plugin error"
+                               },
+                           ):
+                init_res = run_init(argparse.Namespace(json=True))
+            self.assertEqual(init_res.exit_code, 1)
+
+    def test_bazel_runner_version_writer_and_symlink_config_backup(self):
+        """Verifies new `BazelRunner`, `write_installed_version`, and `save_config` contracts."""
+        from lib.bazel import BAZEL_RUNNER_SUBPROCESS_KWARGS_API, BazelRunner
+        from lib.source_config import SOURCE_CONFIG_USER_HOME_FS_API, save_config
+        from lib.version import VERSION_TEXT_WRITER_API_VERSION, write_installed_version
+
+        self.assertGreaterEqual(BAZEL_RUNNER_SUBPROCESS_KWARGS_API, 1)
+        self.assertGreaterEqual(SOURCE_CONFIG_USER_HOME_FS_API, 1)
+        self.assertGreaterEqual(VERSION_TEXT_WRITER_API_VERSION, 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            runner = BazelRunner(
+                source_dir=root,
+                bazel_binary="bazel",
+                subprocess_kwargs={"env": {
+                    "HOME": "/tmp/custom"
+                }},
+            )
+            with patch("lib.bazel.subprocess.run",
+                       return_value=MagicMock(returncode=0)) as mrun:
+                runner.run("//foo:bar")
+            self.assertEqual(mrun.call_args.kwargs["env"],
+                             {"HOME": "/tmp/custom"})
+
+            written: list[tuple[Path, str]] = []
+            write_installed_version(
+                str(root / "rel"),
+                source_dir=str(root),
+                text_writer=lambda p, t: written.append((Path(p), t)),
+            )
+            self.assertEqual(len(written), 1)
+            self.assertEqual(written[0][0].name, "version.json")
+
+            # save_config skips creating a backup when existing path is a symlink.
+            home = root / "home"
+            android = home / ".android"
+            android.mkdir(parents=True)
+            real_cfg = root / "external.json"
+            real_cfg.write_text('{"old": true}\n', encoding="utf-8")
+            cfg_link = android / "emu-dev-cli.json"
+            os.symlink(real_cfg, cfg_link)
+            saved_calls: list[tuple[Path, str]] = []
+            save_config(
+                {"source_directories": {}},
+                home_dir=home,
+                text_writer=lambda p, t: saved_calls.append((Path(p), t)),
+            )
+            self.assertEqual(len(saved_calls), 1)
+            self.assertEqual(saved_calls[0][0].name, "emu-dev-cli.json")
+            self.assertFalse((android / "emu-dev-cli.json.bak").exists())
+
+    def test_install_py_reports_plugin_refresh_failure_and_malformed_sudo_uid(
+            self):
+        """Verifies standalone `install.py` checks `refresh_report['installed']`."""
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location(
+            "_test_install_entry", str(repo_root / "install.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with patch("install.user_home_identity.os.geteuid",
+                   return_value=0), patch.dict(os.environ,
+                                               {"SUDO_UID": "not-a-number"},
+                                               clear=False):
+            rc = mod.run_install(["--install-path", "/tmp/x"])
+        self.assertNotEqual(rc, 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            built = root / "emu-dev-cli"
+            built.write_text("bin", encoding="utf-8")
+            with patch.object(
+                    mod, "find_bazel_cmd", return_value="bazel"), patch.object(
+                        mod.subprocess,
+                        "run",
+                        return_value=MagicMock(returncode=0)), patch.object(
+                            mod.installer,
+                            "resolve_built_artifact",
+                            return_value=str(built)), patch.object(
+                                mod.installer,
+                                "install_launcher_wrapper",
+                                return_value={
+                                    "installed": False,
+                                    "error": "manifest bad"
+                                },
+                            ), patch.object(
+                                mod.installer,
+                                "cleanup_legacy_workspace_files"), patch.object(
+                                    mod.installer,
+                                    "print_path_instructions"), patch.object(
+                                        mod, "ensure_codesearch_urls_config"):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc_fail = mod.run_install([
+                        "--skip-skill", "--install-path",
+                        str(root / "out" / "emu-dev-cli")
+                    ])
+            self.assertEqual(rc_fail, 1)
+            self.assertNotIn("Done. emu-dev-cli installed", buf.getvalue())
+
+            # Lazy parser registration succeeds without home validation, and run_install handles lazy EmuCliError.
+            from core.errors import EmuCliError
+            from install.installer import InstallCommand
+
+            parser = argparse.ArgumentParser()
+            with patch(
+                    "install.installer.detect_default_install_path",
+                    side_effect=AssertionError(
+                        "configure_parser must not probe home"),
+            ):
+                InstallCommand().configure_parser(parser)
+            self.assertIsNone(parser.parse_args([]).path)
+
+            err_buf = io.StringIO()
+            with patch.object(
+                    mod.installer,
+                    "detect_default_install_path",
+                    side_effect=EmuCliError(
+                        "Symlink ~/.android",
+                        remediation="Run without sudo",
+                        error_code="SYMLINK_TRAVERSAL_REFUSED",
+                    ),
+            ), contextlib.redirect_stderr(err_buf):
+                rc_lazy_err = mod.run_install(["--skip-skill"])
+            self.assertNotEqual(rc_lazy_err, 0)
+            self.assertIn("SYMLINK_TRAVERSAL_REFUSED", err_buf.getvalue())
+
+    def test_run_init_passes_sudo_home_and_writer_to_setup(self):
+        """Verifies `run_init` forwards target `home_dir` and `text_writer` under sudo."""
+        from types import SimpleNamespace
+        from commands.init_cmd import run_init
+        from install.user_home_fs import PosixDirFdUserFs, TargetUserIdentity
+        from install.user_home_posix_ops import DefaultPosixDirFdOps
+
+        class _SandboxOps(DefaultPosixDirFdOps):
+
+            def lstat(self, path: str, *, dir_fd: int | None = None):
+                st = super().lstat(path, dir_fd=dir_fd)
+                if dir_fd is None and st.st_uid == 65534:
+                    return SimpleNamespace(
+                        st_mode=st.st_mode,
+                        st_uid=0,
+                        st_gid=0,
+                        st_ino=st.st_ino,
+                        st_dev=st.st_dev,
+                        st_nlink=st.st_nlink,
+                    )
+                return st
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            alice_home = root / "alice"
+            alice_home.mkdir()
+            uid = os.geteuid()
+            gid = os.getegid()
+            sudo_ident = TargetUserIdentity(uid, gid, "alice", alice_home, True,
+                                            "linux")
+            ufs = PosixDirFdUserFs(
+                sudo_ident,
+                ops=_SandboxOps(),
+                allow_sticky_tmp_parent=True,
+            )
+
+            with patch(
+                    "commands.init_cmd.resolve_target_user_identity",
+                    return_value=sudo_ident,
+            ), patch(
+                    "commands.init_cmd.create_installer_user_home_fs",
+                    return_value=ufs,
+            ), patch(
+                    "commands.init_cmd.install_skill",
+                    return_value=[str(alice_home / "SKILL.md")],
+            ) as mock_install_skill, patch(
+                    "commands.init_cmd.install_harness_plugin",
+                    return_value={"installed": True},
+            ) as mock_install_plugin:
+                res = run_init(argparse.Namespace(json=True))
+
+            self.assertEqual(res.exit_code, 0)
+            expected_cfg = alice_home / ".android" / "emu-dev-cli.json"
+            self.assertTrue(expected_cfg.is_file())
+            self.assertEqual(res.data["config_file"], str(expected_cfg))
+            self.assertEqual(
+                mock_install_skill.call_args.kwargs,
+                {
+                    "target_identity": sudo_ident,
+                    "user_fs": ufs
+                },
+            )
+            self.assertIsNotNone(mock_install_plugin.call_args.kwargs["fs"])
 
 
 if __name__ == "__main__":
