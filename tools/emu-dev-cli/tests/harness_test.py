@@ -15,12 +15,16 @@
 
 """Unit tests for the Android Emulator Custom Agent Harness (`emu-dev-cli harness`)."""
 
+import contextlib
+import errno
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import tempfile
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Iterator, Tuple
 import unittest
 from unittest import mock
 import yaml
@@ -42,6 +46,7 @@ from commands.harness.guardrails import (
 from commands.harness.ledger import SessionLedgerStore
 from commands.harness.mcp_server import handle_mcp_jsonrpc_request
 from commands.harness.plugin_installer import (
+    PLUGIN_EXECUTABLE_MODE,
     get_harness_plugin_status,
     install_harness_plugin,
     resolve_bundled_plugin_source_dir,
@@ -49,6 +54,7 @@ from commands.harness.plugin_installer import (
 )
 from commands.harness.presets import list_harness_presets
 from core.actor_policy import ActorKind, ActorPolicy, StateGateMode
+from install.plugin_bundle_stamp import PLUGIN_OWNER_ONLY_EXECUTABLE_MODE
 
 
 class HarnessGuardrailTest(unittest.TestCase):
@@ -686,6 +692,29 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertEqual(ledger["stats"]["diagnostics_injected"], 1)
 
 
+# Sidecar entry points that `install_harness_plugin` marks executable.
+SIDECAR_SCRIPT_RELPATHS: Tuple[str, ...] = (
+    "sidecars/aemu_harness_ui/server.py",
+    "sidecars/aemu_gerrit_ui/server.py",
+)
+# The x20-backed `~/.gemini/config` of an Otto capsule only accepts these modes.
+OWNER_ONLY_MODES = frozenset({0o600, 0o700})
+
+
+@contextlib.contextmanager
+def owner_only_filesystem() -> Iterator[None]:
+    """Makes `os.chmod` fail with EINVAL for modes with group/other bits, like x20."""
+    real_chmod = os.chmod
+
+    def owner_only_chmod(path: Any, mode: int, **kwargs: Any) -> None:
+        if mode not in OWNER_ONLY_MODES:
+            raise OSError(errno.EINVAL, "Invalid argument", os.fspath(path))
+        real_chmod(path, mode, **kwargs)
+
+    with mock.patch("os.chmod", side_effect=owner_only_chmod):
+        yield
+
+
 class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
     """Tests plugin installation, status verification, and sidecar state helpers."""
 
@@ -747,6 +776,81 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         uninstall_report = uninstall_harness_plugin(target_dir=target_plugin_dir)
         self.assertTrue(uninstall_report["removed"])
         self.assertFalse(target_plugin_dir.exists())
+
+    def test_install_harness_plugin_on_owner_only_filesystem(self) -> None:
+        target_plugin_dir = self.base_path / "config_测试_🚀_é" / "plugins" / "aemu-harness"
+        with owner_only_filesystem():
+            report = install_harness_plugin(
+                target_dir=target_plugin_dir,
+                cli_command="/custom/bin/emu-dev-cli",
+            )
+        self.assertTrue(report["installed"], msg=str(report))
+        status = get_harness_plugin_status(target_dir=target_plugin_dir)
+        self.assertEqual(status["missing_files"], [])
+        if os.name == "posix":
+            for rel in SIDECAR_SCRIPT_RELPATHS:
+                mode = stat.S_IMODE((target_plugin_dir / rel).stat().st_mode)
+                self.assertEqual(mode, PLUGIN_OWNER_ONLY_EXECUTABLE_MODE, msg=rel)
+
+    def test_install_harness_plugin_ignores_source_file_modes(self) -> None:
+        source_plugin_dir = self.base_path / "bundle"
+        readme = source_plugin_dir / "README.md"
+        rule = source_plugin_dir / "rules" / "AGENTS.md"
+        logo = source_plugin_dir / "assets" / "logo.svg"
+        manifest = source_plugin_dir / "plugin.json"
+        rule.parent.mkdir(parents=True)
+        logo.parent.mkdir(parents=True)
+        readme.write_text("# README 测试_🚀_é\n", encoding="utf-8")
+        rule.write_text("# 测试_🚀_é\n", encoding="utf-8")
+        logo.write_text("<svg></svg>\n", encoding="utf-8")
+        manifest.write_text('{"name": "aemu-harness", "version": "0.1.1"}\n', encoding="utf-8")
+        copied_sources = (readme, rule, logo)
+        for source_file in (*copied_sources, manifest):
+            os.chmod(source_file, 0o644)
+        target_plugin_dir = self.base_path / "plugins" / "aemu-harness"
+
+        with owner_only_filesystem():
+            # What `harness install` hit on x20 while it still used `shutil.copy2`.
+            with self.assertRaises(OSError) as copy2_failure:
+                shutil.copy2(readme, self.base_path / "copy2_probe.md")
+            self.assertEqual(copy2_failure.exception.errno, errno.EINVAL)
+            report = install_harness_plugin(
+                target_dir=target_plugin_dir,
+                source_plugin_dir=source_plugin_dir,
+                cli_command="/custom/bin/emu-dev-cli",
+            )
+
+        self.assertTrue(report["installed"], msg=str(report))
+        for source_file in copied_sources:
+            installed_file = target_plugin_dir / source_file.relative_to(source_plugin_dir)
+            self.assertEqual(installed_file.read_bytes(), source_file.read_bytes())
+        self.assertTrue(
+            (target_plugin_dir / "sidecars" / "aemu_harness_ui" / "web_security.py").is_file()
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permission bits")
+    def test_install_harness_plugin_marks_sidecar_scripts_executable(self) -> None:
+        target_plugin_dir = self.base_path / "plugins" / "aemu-harness"
+        report = install_harness_plugin(
+            target_dir=target_plugin_dir,
+            cli_command="/custom/bin/emu-dev-cli",
+        )
+        self.assertTrue(report["installed"], msg=str(report))
+        for rel in SIDECAR_SCRIPT_RELPATHS:
+            mode = stat.S_IMODE((target_plugin_dir / rel).stat().st_mode)
+            self.assertEqual(mode, PLUGIN_EXECUTABLE_MODE, msg=rel)
+
+    def test_install_harness_plugin_tolerates_filesystem_without_chmod(self) -> None:
+        target_plugin_dir = self.base_path / "plugins" / "aemu-harness"
+        chmod_unsupported = OSError(errno.EPERM, "Operation not permitted")
+        with mock.patch("os.chmod", side_effect=chmod_unsupported):
+            report = install_harness_plugin(
+                target_dir=target_plugin_dir,
+                cli_command="/custom/bin/emu-dev-cli",
+            )
+        self.assertTrue(report["installed"], msg=str(report))
+        status = get_harness_plugin_status(target_dir=target_plugin_dir)
+        self.assertEqual(status["missing_files"], [])
 
     def test_mcp_server_jsonrpc_initialize_list_and_call(self) -> None:
         init_res = handle_mcp_jsonrpc_request(
