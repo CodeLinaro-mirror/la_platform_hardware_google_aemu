@@ -74,7 +74,9 @@ class PosixDirFdUserFs:
     Every in-home path method requires an absolute path inside `home_dir`
     (else raises `EmuCliError`: `PATH_OUTSIDE_HOME` / `HOME_PATH_TRAVERSAL`),
     refuses symlink traversal via `dir_fd` + `O_NOFOLLOW`
-    (`SYMLINK_TRAVERSAL_REFUSED`), guards root ancestors (`HOME_*`,
+    (`SYMLINK_TRAVERSAL_REFUSED`; when `allow_gemini_config_symlink=True` and
+    non-root/non-`sudo`, relaxes `O_NOFOLLOW` strictly for the verified
+    `('.gemini', 'config')` directory symlink), guards root ancestors (`HOME_*`,
     `SUBDIR_*`), and keeps `~/.gemini/config/plugins/pstack` read-only
     (`PROTECTED_PSTACK_READONLY`). Missing-parent creators: `mkdir`,
     `atomic_write_bytes`, `atomic_write_text`, `create_symlink`, `copytree`,
@@ -96,6 +98,7 @@ class PosixDirFdUserFs:
         supplementary_groups: Sequence[int] | None = None,
         max_root_symlink_hops: int = 4,
         allow_sticky_tmp_parent: bool = False,
+        allow_gemini_config_symlink: bool = False,
         active_count_fn: Callable[[], int] = threading.active_count,
         resolve_strict_fn: Callable[[Path], Path] | None = None,
     ) -> None:
@@ -127,6 +130,7 @@ class PosixDirFdUserFs:
         )
         self.max_root_symlink_hops = max_root_symlink_hops
         self.allow_sticky_tmp_parent = allow_sticky_tmp_parent
+        self.allow_gemini_config_symlink = allow_gemini_config_symlink
         self._resolve_strict_fn = resolve_strict_fn
         try:
             self._resolved_home: Path | None = identity.home_dir.resolve(
@@ -180,12 +184,18 @@ class PosixDirFdUserFs:
         mode: int = 0o755,
     ) -> int:
         root_fd = self.open_verified_home_root()
-        return open_dir_chain(root_fd,
-                              str(self.identity.home_dir),
-                              rel_parts,
-                              self._ctx,
-                              create=create,
-                              mode=mode)
+        allow_cfg_link = (self.allow_gemini_config_symlink and
+                          not self.identity.is_sudo_escalated and
+                          self.switcher.geteuid() != 0)
+        return open_dir_chain(
+            root_fd,
+            str(self.identity.home_dir),
+            rel_parts,
+            self._ctx,
+            create=create,
+            mode=mode,
+            allow_gemini_config_symlink=allow_cfg_link,
+        )
 
     @contextlib.contextmanager
     def _dir_fd(self,

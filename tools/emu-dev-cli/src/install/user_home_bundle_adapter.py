@@ -127,7 +127,7 @@ def build_plugin_bundle_fs_adapter(
     fb_rmdir = fallback_fs.rmdir if fallback_fs is not None else os.rmdir
     fb_write_text = (fallback_fs.write_text
                      if fallback_fs is not None else _default_write_text)
-    fb_copy2 = fallback_fs.copy2 if fallback_fs is not None else shutil.copy2
+    fb_copy2 = fallback_fs.copy2 if fallback_fs is not None else shutil.copyfile
     fb_resolve = (fallback_fs.resolve
                   if fallback_fs is not None else _default_resolve)
     fb_mkdir = fallback_fs.mkdir if fallback_fs is not None else _default_mkdir

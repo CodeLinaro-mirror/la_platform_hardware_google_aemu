@@ -30,10 +30,13 @@ from install.user_home_posix_ops import (
     O_RDONLY,
     PosixFsCtx,
     close_quietly,
+    fchmod_with_owner_fallback,
+    is_gemini_config_parts,
     map_eloop_error,
     normalize_dir_mode,
     normalize_file_mode,
     open_dir_nofollow_checked,
+    open_trusted_dir_symlink,
     run_with_dropped_creds,
     validate_entry_name,
 )
@@ -84,7 +87,8 @@ def remove_entry_with_healing(dir_fd: int, entry_name: str, ctx: PosixFsCtx, *,
             else:
                 ctx.ops.unlink(entry_name, dir_fd=dir_fd)
         except PermissionError:
-            ctx.ops.fchmod(dir_fd, (p_st.st_mode & 0o777) | 0o700)
+            fchmod_with_owner_fallback(ctx.ops, dir_fd,
+                                       (p_st.st_mode & 0o777) | 0o700)
             if is_dir:
                 ctx.ops.rmdir(entry_name, dir_fd=dir_fd)
             else:
@@ -127,8 +131,8 @@ def rmtree_at(parent_fd: int, name: str, ctx: PosixFsCtx) -> None:
             _run_for_user_owned(
                 c_st.st_uid,
                 ctx,
-                lambda: ctx.ops.fchmod(child_fd,
-                                       (c_st.st_mode & 0o777) | 0o700),
+                lambda: fchmod_with_owner_fallback(
+                    ctx.ops, child_fd, (c_st.st_mode & 0o777) | 0o700),
             )
         for entry in sorted(ctx.ops.listdir_fd(child_fd)):
             if entry not in (".", ".."):
@@ -284,8 +288,9 @@ def chmod_entry_at(parent_fd: int, name: str, mode: int, ctx: PosixFsCtx, *,
                 f"Refusing chmod on non-regular entry {name!r}.",
                 error_code="TARGET_NOT_REGULAR_FILE",
             )
-        _run_for_user_owned(fst.st_uid, ctx,
-                            lambda: ctx.ops.fchmod(efd, desired))
+        _run_for_user_owned(
+            fst.st_uid, ctx,
+            lambda: fchmod_with_owner_fallback(ctx.ops, efd, desired))
     finally:
         close_quietly(ctx.ops, efd)
 
@@ -367,38 +372,56 @@ def open_dir_chain(
     *,
     create: bool,
     mode: int = 0o755,
+    allow_gemini_config_symlink: bool = False,
 ) -> int:
     """Walks `rel_parts` from `root_fd` step-by-step using `O_NOFOLLOW`.
 
-    Takes ownership of `root_fd` and closes every intermediate descriptor on
-    both normal completion and exception exit.
+    When `allow_gemini_config_symlink=True` and `euid != 0`, relaxes
+    `O_NOFOLLOW` strictly for the verified `('.gemini', 'config')` directory
+    symlink. Takes ownership of `root_fd` and closes every intermediate
+    descriptor on both normal completion and exception exit.
     """
     cur_fd = root_fd
     trail = root_label
-    for seg in rel_parts:
-        validate_entry_name(seg)
+    for idx, seg in enumerate(rel_parts):
+        can_follow_cfg = (allow_gemini_config_symlink and
+                          ctx.switcher.geteuid() != 0 and
+                          is_gemini_config_parts(rel_parts[:idx + 1]))
         try:
-            if create:
-                next_fd = ensure_subdir_fd(
+            validate_entry_name(seg)
+            try:
+                if create:
+                    next_fd = ensure_subdir_fd(
+                        cur_fd,
+                        seg,
+                        mode,
+                        ctx.uid,
+                        ctx.gid,
+                        ops=ctx.ops,
+                        switcher=ctx.switcher,
+                        cred_state=ctx.cred_state,
+                        active_count_fn=ctx.active_count_fn,
+                        target_groups=ctx.supplementary_groups,
+                        context_path=trail,
+                    )
+                else:
+                    next_fd = open_existing_subdir_fd(
+                        cur_fd,
+                        seg,
+                        ctx.uid,
+                        ops=ctx.ops,
+                        context_path=trail,
+                    )
+            except EmuCliError as exc:
+                if (not can_follow_cfg or
+                        exc.error_code != "SYMLINK_TRAVERSAL_REFUSED"):
+                    raise
+                next_fd = open_trusted_dir_symlink(
                     cur_fd,
                     seg,
-                    mode,
-                    ctx.uid,
-                    ctx.gid,
-                    ops=ctx.ops,
-                    switcher=ctx.switcher,
-                    cred_state=ctx.cred_state,
-                    active_count_fn=ctx.active_count_fn,
-                    target_groups=ctx.supplementary_groups,
-                    context_path=trail,
-                )
-            else:
-                next_fd = open_existing_subdir_fd(
-                    cur_fd,
-                    seg,
-                    ctx.uid,
-                    ops=ctx.ops,
-                    context_path=trail,
+                    ctx,
+                    label=f"{trail}/{seg}",
+                    create=create,
                 )
         except BaseException:
             close_quietly(ctx.ops, cur_fd)
