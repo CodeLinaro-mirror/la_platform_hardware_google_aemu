@@ -40,6 +40,13 @@ from install.installer import (
     install_skill,
     resolve_built_artifact,
 )
+from install.resource_monitor_bundle import (
+    BUNDLED_MONITOR_REL_PATH,
+    MONITOR_SCRIPT_NAME,
+    built_runfiles_candidates,
+    copy_resource_monitor_to_release_lib,
+)
+from lib import resource_monitor as rm
 from commands.update_cmd import BAZEL_TARGET, _resolve_installer_hooks, run_update_cmd
 
 
@@ -990,6 +997,186 @@ class InstallerTest(unittest.TestCase):
                 self.assertEqual(
                     stored["destinations"][canonical_dest_dir_key(plugin_dir)], "bundle"
                 )
+
+    def test_copy_resource_monitor_to_release_lib_from_sibling_source(self):
+        """Verifies bundling copies emulator_resource_monitor.py from sibling tools/ tree."""
+        self.assertEqual(MONITOR_SCRIPT_NAME, rm.MONITOR_SCRIPT_NAME)
+        self.assertEqual(BUNDLED_MONITOR_REL_PATH, rm.BUNDLED_MONITOR_REL_PATH)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            fake_src = root / "tools" / "emu-dev-cli" / "src"
+            fake_src.mkdir(parents=True)
+            sibling_script = (
+                root / "tools" / "android_emulator_resource_monitor" / "python" / MONITOR_SCRIPT_NAME
+            )
+            sibling_script.parent.mkdir(parents=True)
+            sibling_script.write_text("# monitor 测试_🚀_é\n", encoding="utf-8")
+
+            release_lib = root / "release_lib"
+            copied = copy_resource_monitor_to_release_lib(str(fake_src), str(release_lib))
+            expected = release_lib.joinpath(*BUNDLED_MONITOR_REL_PATH)
+            self.assertEqual(copied, str(expected))
+            self.assertTrue(expected.is_file())
+            self.assertIn("测试_🚀_é", expected.read_text(encoding="utf-8"))
+
+    def test_copy_resource_monitor_to_release_lib_from_runfiles_fallback(self):
+        """Verifies bundling falls back to Bazel runfiles when no sibling source exists."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            fake_src = root / "standalone" / "src"
+            fake_src.mkdir(parents=True)
+            rf_dir = root / "emu-dev-cli.runfiles"
+            rf_script = (
+                rf_dir
+                / "aemu"
+                / "tools"
+                / "android_emulator_resource_monitor"
+                / "python"
+                / MONITOR_SCRIPT_NAME
+            )
+            rf_script.parent.mkdir(parents=True)
+            rf_script.write_text("# from runfiles\n", encoding="utf-8")
+
+            release_lib = root / "release_lib"
+            copied = copy_resource_monitor_to_release_lib(
+                str(fake_src), str(release_lib), runfiles_dirs=[str(rf_dir)]
+            )
+            expected = release_lib.joinpath(*BUNDLED_MONITOR_REL_PATH)
+            self.assertEqual(copied, str(expected))
+            self.assertEqual(expected.read_text(encoding="utf-8"), "# from runfiles\n")
+
+    def test_install_launcher_wrapper_bundles_resource_monitor(self):
+        """Verifies install_launcher_wrapper invokes resource monitor bundling."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            fake_src = root / "tools" / "emu-dev-cli" / "src"
+            fake_src.mkdir(parents=True)
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            sibling_script = (
+                root / "tools" / "android_emulator_resource_monitor" / "python" / MONITOR_SCRIPT_NAME
+            )
+            sibling_script.parent.mkdir(parents=True)
+            sibling_script.write_text("# bundled via install\n", encoding="utf-8")
+
+            fake_built_bin = root / "built_emu_dev_cli"
+            fake_built_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            if platform.system().lower() != "windows":
+                fake_built_bin.chmod(0o755)
+            fake_release_dir = root / "release"
+            dest_launcher = root / "bin" / "emu-dev-cli"
+
+            with patch(
+                "install.installer.get_release_package_directory",
+                return_value=str(fake_release_dir),
+            ), patch(
+                "install.installer.resolve_built_artifact",
+                return_value=None,
+            ):
+                install_launcher_wrapper(
+                    str(fake_built_bin),
+                    str(dest_launcher),
+                    source_dir=str(fake_src),
+                )
+
+            bundled = fake_release_dir / "lib" / "tools" / MONITOR_SCRIPT_NAME
+            self.assertTrue(bundled.is_file())
+            self.assertEqual(bundled.read_text(encoding="utf-8"), "# bundled via install\n")
+
+    def test_built_runfiles_candidates_posix_windows_and_generic(self):
+        """Verifies runfiles candidate ordering for POSIX, Windows .exe, and other binaries."""
+        self.assertEqual(
+            built_runfiles_candidates("/opt/bin/emu-dev-cli"),
+            [
+                "/opt/bin/emu-dev-cli.runfiles",
+                "/opt/bin/emu-dev-cli-backend.runfiles",
+            ],
+        )
+        self.assertEqual(
+            built_runfiles_candidates("C:/tools/emu-dev-cli.exe"),
+            [
+                "C:/tools/emu-dev-cli.exe.runfiles",
+                "C:/tools/emu-dev-cli.runfiles",
+                "C:/tools/emu-dev-cli-backend.exe.runfiles",
+                "C:/tools/emu-dev-cli-backend.runfiles",
+            ],
+        )
+        self.assertEqual(
+            built_runfiles_candidates("/tmp/custom-launcher"),
+            ["/tmp/custom-launcher.runfiles"],
+        )
+
+    def test_install_launcher_wrapper_routes_resource_monitor_through_user_fs(self):
+        """Verifies resource monitor bundling uses mkdir_fn/copy_fn via user_fs."""
+        from install.user_home_fs import PosixDirFdUserFs, TargetUserIdentity
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            home = root / "home"
+            home.mkdir()
+            fake_src = root / "tools" / "emu-dev-cli" / "src"
+            fake_src.mkdir(parents=True)
+            (fake_src / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+            sibling_script = (
+                root
+                / "tools"
+                / "android_emulator_resource_monitor"
+                / "python"
+                / MONITOR_SCRIPT_NAME
+            )
+            sibling_script.parent.mkdir(parents=True)
+            sibling_script.write_text("# routed via user_fs\n", encoding="utf-8")
+
+            fake_built_bin = root / "built_emu_dev_cli"
+            fake_built_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            if platform.system().lower() != "windows":
+                fake_built_bin.chmod(0o755)
+            managed_release = home / ".android" / "emu-dev-cli"
+            dest_launcher = home / ".android" / "bin" / "emu-dev-cli"
+
+            ident = TargetUserIdentity(
+                os.geteuid(), os.getegid(), "tester", home, False, "linux"
+            )
+            ufs = PosixDirFdUserFs(ident, allow_sticky_tmp_parent=True)
+
+            # Verify direct mkdir_fn/copy_fn delegation on copy_resource_monitor_to_release_lib.
+            mkdir_calls: list[str] = []
+            copy_calls: list[tuple[str, str]] = []
+            direct_lib = root / "direct_lib"
+            copy_resource_monitor_to_release_lib(
+                str(fake_src),
+                str(direct_lib),
+                mkdir_fn=lambda path: mkdir_calls.append(path),
+                copy_fn=lambda src, dst: copy_calls.append((src, dst)),
+            )
+            self.assertEqual(mkdir_calls, [str(direct_lib / "tools")])
+            self.assertEqual(
+                copy_calls,
+                [(str(sibling_script), str(direct_lib / "tools" / MONITOR_SCRIPT_NAME))],
+            )
+
+            # Verify install_launcher_wrapper routes tools/ dir creation through user_fs.mkdir.
+            with patch(
+                "install.installer.resolve_built_artifact",
+                return_value=None,
+            ), patch.object(
+                ufs, "mkdir", wraps=ufs.mkdir
+            ) as spy_mkdir:
+                install_launcher_wrapper(
+                    str(fake_built_bin),
+                    str(dest_launcher),
+                    source_dir=str(fake_src),
+                    target_identity=ident,
+                    user_fs=ufs,
+                    refresh_plugin=False,
+                )
+
+            bundled = managed_release / "lib" / "tools" / MONITOR_SCRIPT_NAME
+            self.assertTrue(bundled.is_file())
+            self.assertEqual(
+                bundled.read_text(encoding="utf-8"), "# routed via user_fs\n"
+            )
+            created_dirs = [str(c.args[0]) for c in spy_mkdir.call_args_list]
+            self.assertIn(str(managed_release / "lib" / "tools"), created_dirs)
 
 
 if __name__ == "__main__":

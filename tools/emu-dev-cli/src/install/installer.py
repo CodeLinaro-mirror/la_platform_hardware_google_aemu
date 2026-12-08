@@ -41,6 +41,10 @@ from lib.source_config import (
     get_all_source_directories,
     get_source_directory,
 )
+from install.resource_monitor_bundle import (
+    built_runfiles_candidates,
+    copy_resource_monitor_to_release_lib,
+)
 from lib.version import (
     UNKNOWN_COMMIT,
     VERSION_TEXT_WRITER_API_VERSION,
@@ -206,6 +210,14 @@ def install_launcher_wrapper(
     src_dir = resolve_source_directory(source_dir)
     copy_src_to_release_lib(src_dir, release_lib_dir, user_fs=ufs)
     extract_built_runfiles(built_bin, release_lib_dir, user_fs=ufs)
+
+    copy_resource_monitor_to_release_lib(
+        src_dir,
+        release_lib_dir,
+        built_runfiles_candidates(built_bin),
+        copy_fn=lambda src, dst: safe_copy_file(src, dst, ufs),
+        mkdir_fn=lambda path: ensure_managed_dir(path, ufs),
+    )
 
     # Copy advisor / crashreport companion binaries if built.
     source_workspace = source_dir or get_source_directory(
