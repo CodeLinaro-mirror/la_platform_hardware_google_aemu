@@ -40,6 +40,8 @@ from lib.git_worktree_layout import (
     parse_packed_refs_with_peeled,
     read_head_raw,
     read_packed_refs_file,
+    recover_worktree_root,
+    resolve_gitdir_backref,
     resolve_symref_chain,
     scan_loose_refs,
 )
@@ -902,6 +904,232 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 os.symlink(real_cfg_dir / "config", gd / "config")
                 self.assertEqual(lookup_gerrit_project_name(r2.path),
                                  "platform/via-sym")
+
+    def test_orphaned_linked_worktree_gitdir_and_invalid_commondir(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with TempGitRepo(root / "main_repo", ref_format="files") as repo:
+                main_sha = repo.head_sha()
+                wt = repo.add_worktree(root / "wt_orphan", branch="wt-br")
+                dot_git = wt / ".git"
+                wt_gd = Path(
+                    dot_git.read_text(encoding="utf-8").split(
+                        "gitdir:", 1)[1].strip()
+                ).resolve()
+                wt_repo = TempGitRepo(wt)
+                wt_sha = wt_repo.commit_file(
+                    "wt.txt", "worktree edit\n", "feat: WT commit")
+                # Remove checkout `.git` file to simulate orphaned worktree.
+                dot_git.unlink()
+                layout = discover_worktree_layout(wt_gd)
+                self.assertEqual(layout.gitdir, wt_gd)
+                self.assertEqual(layout.commondir, repo.resolve_git_dir())
+                self.assertTrue(layout.is_linked_worktree)
+                self.assertFalse(layout.is_bare)
+                self.assertIsNone(layout.worktree_root)
+                snap = load_git_ref_snapshot(wt_gd)
+                self.assertEqual(snap.head_oid, wt_sha)
+                self.assertNotEqual(snap.head_oid, main_sha)
+
+            # Bogus dir with HEAD + commondir pointing at a non-git dir fails.
+            fake_common = root / "not_a_commondir"
+            fake_common.mkdir()
+            fake_wt = root / "fake_wt"
+            fake_wt.mkdir()
+            (fake_wt / "HEAD").write_text("ref: refs/heads/main\n",
+                                          encoding="utf-8")
+            (fake_wt / "commondir").write_text(str(fake_common) + "\n",
+                                               encoding="utf-8")
+            with self.assertRaises(GitRefSnapshotError) as err:
+                discover_worktree_layout(fake_wt)
+            self.assertEqual(err.exception.error_code, "INVALID_GIT_LAYOUT")
+            self.assertIn("expected a distinct directory containing 'objects/'",
+                          str(err.exception))
+            self.assertIsNotNone(err.exception.remediation)
+            assert err.exception.remediation is not None
+            self.assertIn("commondir", err.exception.remediation)
+
+            # Linked worktree gitdir of a bare repo nested inside an enclosing
+            # Git repo must resolve to the bare repo's worktree gitdir, not the
+            # enclosing repo's `.git`.
+            with TempGitRepo(root / "outer_repo", ref_format="files") as outer:
+                outer_sha = outer.head_sha()
+                bare_dir = outer.path / "bare.git"
+                outer.git.run_git(
+                    ["clone", "--bare", str(outer.path), str(bare_dir)],
+                    cwd=root,
+                    check=True,
+                )
+                nested_wt = root / "nested_bare_wt"
+                outer.git.run_git(
+                    [
+                        "--git-dir",
+                        str(bare_dir),
+                        "worktree",
+                        "add",
+                        "-b",
+                        "bare-wt",
+                        str(nested_wt),
+                        "HEAD",
+                    ],
+                    cwd=root,
+                    check=True,
+                )
+                wt_sha = TempGitRepo(nested_wt).commit_file(
+                    "bare_wt.txt", "nested\n", "feat: Bare WT commit")
+                wt1_gd = Path(
+                    (nested_wt / ".git").read_text(encoding="utf-8").split(
+                        "gitdir:", 1)[1].strip()).resolve()
+                lay_nested = discover_worktree_layout(wt1_gd)
+                self.assertEqual(lay_nested.gitdir, wt1_gd)
+                self.assertEqual(lay_nested.commondir, bare_dir.resolve())
+                self.assertTrue(lay_nested.is_linked_worktree)
+                self.assertFalse(lay_nested.is_bare)
+                self.assertIsNone(lay_nested.worktree_root)
+                snap_nested = load_git_ref_snapshot(wt1_gd)
+                self.assertEqual(snap_nested.head_oid, wt_sha)
+                self.assertNotEqual(snap_nested.head_oid, outer_sha)
+
+            # Non-bare working tree (and subdirs) containing regular files
+            # named `HEAD` and `commondir` alongside `.git/` must resolve to
+            # `.git/` rather than failing as a linked worktree gitdir.
+            with TempGitRepo(root / "tracked_files_repo",
+                             ref_format="files") as tracked:
+                (tracked.path / "HEAD").write_text("not a git HEAD\n",
+                                                   encoding="utf-8")
+                (tracked.path / "commondir").write_text("not a commondir\n",
+                                                        encoding="utf-8")
+                sub = tracked.path / "nested_sub"
+                sub.mkdir()
+                (sub / "HEAD").write_text("sub head\n", encoding="utf-8")
+                (sub / "commondir").write_text("sub commondir\n",
+                                               encoding="utf-8")
+                for probe in (tracked.path, sub):
+                    lay = discover_worktree_layout(probe)
+                    self.assertEqual(lay.gitdir, tracked.resolve_git_dir())
+                    self.assertEqual(lay.worktree_root,
+                                     tracked.path.resolve(strict=False))
+                    self.assertFalse(lay.is_bare)
+                    self.assertFalse(lay.is_linked_worktree)
+
+    def test_resolve_gitdir_backref_and_recover_worktree_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with TempGitRepo(root / "main_repo", ref_format="files") as repo:
+                # Direct `.git` dir override recovers main checkout root.
+                main_gd = repo.resolve_git_dir()
+                main_lay = discover_worktree_layout(main_gd)
+                self.assertEqual(
+                    recover_worktree_root(main_lay, override_gitdir=main_gd),
+                    repo.path.resolve(strict=False),
+                )
+
+                # Intact absolute linked worktree recovers checkout root.
+                wt_abs = repo.add_worktree(root / "wt_abs", branch="br-abs")
+                wt_abs_gd = Path(
+                    (wt_abs / ".git").read_text(encoding="utf-8").split(
+                        "gitdir:", 1)[1].strip()).resolve()
+                self.assertEqual(resolve_gitdir_backref(wt_abs_gd),
+                                 wt_abs.resolve(strict=False))
+                lay_abs = discover_worktree_layout(wt_abs_gd)
+                self.assertIsNone(lay_abs.worktree_root)
+                self.assertTrue(lay_abs.is_linked_worktree)
+                self.assertEqual(
+                    recover_worktree_root(lay_abs, override_gitdir=wt_abs_gd),
+                    wt_abs.resolve(strict=False),
+                )
+
+                # Intact `--relative-paths` linked worktree (UTF-8 path).
+                wt_rel = root / "wt_rel_täst_中文_🚀"
+                rel_proc = repo.git.run_git(
+                    [
+                        "worktree",
+                        "add",
+                        "--relative-paths",
+                        "-b",
+                        "br-rel",
+                        str(wt_rel),
+                        "HEAD",
+                    ],
+                    cwd=repo.path,
+                    check=False,
+                )
+                if rel_proc.returncode == 0:
+                    raw_rel = (wt_rel / ".git").read_text(
+                        encoding="utf-8").split("gitdir:", 1)[1].strip()
+                    wt_rel_gd = (wt_rel / raw_rel).resolve()
+                else:
+                    # Fallback for older Git versions lacking --relative-paths.
+                    wt_rel = repo.add_worktree(wt_rel, branch="br-rel")
+                    wt_rel_gd = Path(
+                        (wt_rel / ".git").read_text(encoding="utf-8").split(
+                            "gitdir:", 1)[1].strip()).resolve()
+                    (wt_rel / ".git").write_text(
+                        f"gitdir: {os.path.relpath(wt_rel_gd, wt_rel)}\n",
+                        encoding="utf-8",
+                    )
+                    (wt_rel_gd / "gitdir").write_text(
+                        f"{os.path.relpath(wt_rel / '.git', wt_rel_gd)}\n",
+                        encoding="utf-8",
+                    )
+                self.assertEqual(resolve_gitdir_backref(wt_rel_gd),
+                                 wt_rel.resolve(strict=False))
+                lay_rel = discover_worktree_layout(wt_rel_gd)
+                self.assertIsNone(lay_rel.worktree_root)
+                self.assertTrue(lay_rel.is_linked_worktree)
+                self.assertEqual(
+                    recover_worktree_root(lay_rel, override_gitdir=wt_rel_gd),
+                    wt_rel.resolve(strict=False),
+                )
+
+                # Forged backref (checkout `.git` points elsewhere) fails closed.
+                (wt_abs / ".git").write_text(f"gitdir: {wt_rel_gd}\n",
+                                             encoding="utf-8")
+                self.assertIsNone(resolve_gitdir_backref(wt_abs_gd))
+                self.assertEqual(
+                    recover_worktree_root(lay_abs, override_gitdir=wt_abs_gd),
+                    wt_abs_gd,
+                )
+
+                # Orphaned backref (checkout `.git` deleted) falls back to gitdir.
+                (wt_abs / ".git").unlink()
+                self.assertIsNone(resolve_gitdir_backref(wt_abs_gd))
+                self.assertEqual(
+                    recover_worktree_root(lay_abs, override_gitdir=wt_abs_gd),
+                    wt_abs_gd,
+                )
+
+            # `.repo/projects/` shared `objects/` recovery maps back to checkout.
+            ws = _make_repo_ws(root / "ws_shared_obj")
+            proj_wt = ws / "tools" / "shared"
+            proj_git = ws / ".repo" / "projects" / "tools" / "shared.git"
+            proj_git.parent.mkdir(parents=True)
+            with TempGitRepo(proj_wt, ref_format="files") as r_sh:
+                (proj_wt / ".git").rename(proj_git)
+                dot_git_dir = proj_wt / ".git"
+                dot_git_dir.mkdir()
+                os.symlink(proj_git / "objects", dot_git_dir / "objects")
+                lay_sh = discover_worktree_layout(proj_git)
+                self.assertEqual(
+                    recover_worktree_root(lay_sh, override_gitdir=proj_git),
+                    proj_wt.resolve(strict=False),
+                )
+
+            # Bare repo named `host/.git` (`core.bare = true`) stays bare.
+            bare_dot_git = root / "bare_host" / ".git"
+            bare_dot_git.parent.mkdir(parents=True)
+            r_bare = TempGitRepo(bare_dot_git, ref_format="files")
+            r_bare.git.run_git(["init", "--bare", str(bare_dot_git)],
+                               cwd=bare_dot_git.parent,
+                               check=True)
+            lay_bare_dot = discover_worktree_layout(bare_dot_git)
+            self.assertEqual(
+                recover_worktree_root(lay_bare_dot,
+                                      override_gitdir=bare_dot_git),
+                bare_dot_git.resolve(strict=False),
+            )
 
     def test_public_facade_exports_match_module_all(self) -> None:
         for sym in grs.__all__:

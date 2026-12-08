@@ -205,6 +205,22 @@ def _probe_git_toplevel(candidate: Path) -> Optional[Path]:
     return None
 
 
+def _probe_bare_or_gitdir(candidate: Path) -> Optional[Path]:
+    """Returns `candidate` if it is a bare repository or standalone gitdir."""
+    if not candidate.is_dir() or (candidate / ".git").exists():
+        return None
+    cand_res = candidate.resolve()
+    # Explicit `--git-dir` bypasses `safe.bareRepository = explicit`.
+    args = ["--git-dir", str(cand_res), "rev-parse"]
+    check = _run_git(args + ["--is-bare-repository", "--git-dir"], cand_res)
+    lines = [ln.strip() for ln in check.stdout.splitlines() if ln.strip()]
+    if check.returncode != 0 or len(lines) < 2:
+        return None
+    raw_gd = Path(lines[1])
+    gd_res = (raw_gd if raw_gd.is_absolute() else cand_res / raw_gd).resolve()
+    return gd_res if lines[0].lower() == "true" or gd_res == cand_res else None
+
+
 def _list_repo_subprojects(repo_root: Path) -> List[Path]:
     """Lists git subproject directories beneath an Android `repo` checkout root."""
     project_list = repo_root / ".repo" / "project.list"
@@ -304,6 +320,9 @@ def resolve_git_repo_dir(
     direct_git = _probe_git_toplevel(start_dir)
     if direct_git is not None:
         return direct_git
+    bare_or_gitdir = _probe_bare_or_gitdir(start_dir)
+    if bare_or_gitdir is not None:
+        return bare_or_gitdir
 
     ws_root = find_repo_workspace_root(start_dir)
     if ws_root is not None:
@@ -355,6 +374,8 @@ def fetch_git_commit_target(
 ) -> Dict[str, Any]:
     """Extracts commit message, touched files, and unified diff from a local git commit."""
     resolved_dir = resolve_git_repo_dir(repo_dir=repo_dir, branch_hint=branch_hint)
+    is_bare = _probe_bare_or_gitdir(resolved_dir) is not None
+    git_prefix: List[str] = ["--git-dir", str(resolved_dir)] if is_bare else []
     target_ref = branch_hint if (commit_ref == "HEAD" and branch_hint) else commit_ref
     if not target_ref or target_ref.startswith("-"):
         raise ValueError(
@@ -364,18 +385,18 @@ def fetch_git_commit_target(
         )
 
     commit_sha = _run_git_or_raise(
-        ["rev-parse", "--verify", "--end-of-options", f"{target_ref}^{{commit}}"],
+        git_prefix + ["rev-parse", "--verify", "--end-of-options", f"{target_ref}^{{commit}}"],
         resolved_dir, action_desc=f"read git commit '{target_ref}'",
         hint="Verify that the commit ref exists and pass `--repo <git-repo-dir>` pointing to the target Git repository.",
         require_stdout=True,
     ).strip()
     commit_msg = _run_git_or_raise(
-        ["log", "-1", "--format=%B", commit_sha, "--"],
+        git_prefix + ["log", "-1", "--format=%B", commit_sha, "--"],
         resolved_dir, action_desc=f"read commit message for '{commit_sha}'",
         hint="Verify repository integrity and retry.",
     )
     diff_text = _run_git_or_raise(
-        ["-c", "core.quotePath=false", "show", "--format=", "--unified=3", commit_sha, "--"],
+        git_prefix + ["-c", "core.quotePath=false", "show", "--format=", "--unified=3", commit_sha, "--"],
         resolved_dir, action_desc=f"extract unified diff for git commit '{commit_sha}'",
         hint="Verify repository integrity and commit ref before re-running review-swarm.",
     )

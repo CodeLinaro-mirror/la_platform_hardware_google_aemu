@@ -56,6 +56,7 @@ from core.git_argv_config import (
     normalize_git_config_key,
     parse_git_config_env,
     resolve_pure_path,
+    validate_git_branch_name,
 )
 from core.git_argv_policy import (
     ALLOWED_RESTRICTED_BARE_PUSH_OPTIONS,
@@ -72,7 +73,10 @@ from core.git_argv_policy import (
     parse_push_refspec,
     validate_push_options_for_actor,
 )
-from core.git_argv_push import parse_push_subcmd
+from core.git_argv_push import (
+    IMPLICIT_ZERO_REFSPEC_REASON_PREFIX,
+    parse_push_subcmd,
+)
 from core.git_argv_readonly import (
     READ_ONLY_GIT_SUBCOMMANDS,
     parse_readonly_subcmd,
@@ -84,6 +88,8 @@ from core.git_argv_repo_tables import (
     READ_ONLY_REPO_SUBCOMMANDS,
     REPO_EARLY_EXIT_GLOBALS,
     REPO_VALUE_GLOBALS,
+    UPLOAD_LONG_VALUE_FLAGS,
+    UPLOAD_SHORT_VALUES,
 )
 from core.git_argv_subcmds import (
     CONFIG_QUERY_LONG_FLAGS,
@@ -433,6 +439,7 @@ __all__ = [
     "GIT_GLOBAL_VALUE_FLAGS",
     "GitEnvConfigResult",
     "HasPushOptions",
+    "IMPLICIT_ZERO_REFSPEC_REASON_PREFIX",
     "MAX_GIT_CONFIG_COUNT",
     "PROHIBITED_GIT_PLUMBING_SUBCOMMANDS",
     "ParsedGitInvocation",
@@ -451,6 +458,8 @@ __all__ = [
     "Stage2Result",
     "SupportsRemoteMutationPolicy",
     "UNSAFE_GIT_ENV_VARS",
+    "UPLOAD_LONG_VALUE_FLAGS",
+    "UPLOAD_SHORT_VALUES",
     "extract_command_basename",
     "has_control_chars",
     "is_safe_git_config_entry",
@@ -461,5 +470,6 @@ __all__ = [
     "parse_repo_argv",
     "resolve_long_flag_prefix",
     "resolve_pure_path",
+    "validate_git_branch_name",
     "validate_push_options_for_actor",
 ]

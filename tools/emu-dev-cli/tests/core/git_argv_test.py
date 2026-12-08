@@ -894,6 +894,14 @@ class GitArgvParserTest(unittest.TestCase):
             ["push", "--repo", ""],
             ["push", "--repo"],
             ["push", "--recurse-submodules=bad", "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules=on-demand", "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules=only", "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules", "on-demand", "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules", "only", "goog", "HEAD:refs/for/main"],
+            [
+                "push", "--recurse-submodules=check",
+                "--recurse-submodules=only", "goog", "HEAD:refs/for/main",
+            ],
             ["push", "--recurse-submodules"],
             ["push", "--recurse-submodules", "bad", "goog", "HEAD:refs/for/m"],
             ["push", "goog", "HEAD:refs/for/main", ":refs/heads/main"],
@@ -902,6 +910,39 @@ class GitArgvParserTest(unittest.TestCase):
             with self.subTest(bad_push=bad_args):
                 pb = parse_git_argv(bad_args)
                 self.assertTrue(pb.has_prohibited_push_mode)
+
+        # Invalid/missing `--recurse-submodules` recommends only `check, no`.
+        for bad_rm_args in (
+            ["push", "--recurse-submodules=bad", "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules"],
+        ):
+            with self.subTest(bad_rm_args=bad_rm_args):
+                p_rm = parse_git_argv(bad_rm_args)
+                self.assertTrue(p_rm.has_prohibited_push_mode)
+                joined = " ".join(p_rm.prohibited_push_reasons)
+                self.assertIn("expected one of: check, no.", joined)
+                self.assertNotIn("on-demand", joined)
+                self.assertNotIn("only", joined)
+
+        # Last-wins negation resets prohibited `--recurse-submodules` modes.
+        for ok_submod in (
+            ["push", "--recurse-submodules=on-demand", "--no-recurse-submodules",
+             "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules=only", "--recurse-submodules=no",
+             "goog", "HEAD:refs/for/main"],
+            ["push", "--recurse-submodules=check", "goog", "HEAD:refs/for/main"],
+        ):
+            with self.subTest(ok_submod=ok_submod):
+                po = parse_git_argv(ok_submod)
+                self.assertFalse(
+                    po.has_prohibited_push_mode, po.prohibited_push_reasons)
+
+        # Contract: canonical zero-refspec prefix matches emitted reason text.
+        from core.git_argv import IMPLICIT_ZERO_REFSPEC_REASON_PREFIX
+        p_zero_msg = parse_git_argv(["push", "goog"]).prohibited_push_reasons
+        self.assertEqual(len(p_zero_msg), 1)
+        self.assertTrue(
+            p_zero_msg[0].startswith(IMPLICIT_ZERO_REFSPEC_REASON_PREFIX))
 
         for hf in ("-h", "--help"):
             with self.subTest(help_flag=hf):

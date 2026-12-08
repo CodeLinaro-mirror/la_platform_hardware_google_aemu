@@ -43,6 +43,21 @@ _URL_SCHEME_RE: Final[re.Pattern[str]] = re.compile(
     r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _SCP_STYLE_RE: Final[re.Pattern[str]] = re.compile(r"^[^/\\]+@[^:/\\]+:(.+)$")
 _WIN_DRIVE_RE: Final[re.Pattern[str]] = re.compile(r"^[a-zA-Z]:[/\\]")
+_GIT_INT_BOOL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[+-]?(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)[kmg]?$")
+_FALSY_GIT_BOOL_TEXT: Final[frozenset[str]] = frozenset({
+    "",
+    "0",
+    "false",
+    "no",
+    "off",
+})
+_TRUTHY_GIT_BOOL_TEXT: Final[frozenset[str]] = frozenset({
+    "1",
+    "on",
+    "true",
+    "yes",
+})
 
 
 def _apply_empty_resets(values: Sequence[str]) -> tuple[str, ...]:
@@ -98,6 +113,7 @@ class GitConfigSnapshot:
     remote_push_default: str | None = None
     extensions_ref_storage: str | None = None
     extensions_worktree_config: bool = False
+    core_bare: bool = False
 
     def get_all(self,
                 section: str,
@@ -116,9 +132,28 @@ class GitConfigSnapshot:
         return vals[-1] if vals else default
 
 
-def _parse_bool(raw: str | None) -> bool:
-    return bool(raw is not None and
-                raw.strip().lower() in ("true", "yes", "on", "1"))
+def _parse_bool(raw: str | None, *, fail_closed: bool = False) -> bool:
+    """Parses `git_config_bool` (`true/yes/on`, signed octal/hex/suffix int).
+
+    When `fail_closed=True`, non-`None` unrecognized tokens return `True` so
+    security-sensitive loaders (e.g. `extensions.worktreeConfig`) do not skip
+    config files on ambiguous values.
+    """
+    if raw is None:
+        return False
+    cleaned = raw.strip().lower()
+    if cleaned in _FALSY_GIT_BOOL_TEXT:
+        return False
+    if cleaned in _TRUTHY_GIT_BOOL_TEXT:
+        return True
+    if _GIT_INT_BOOL_RE.match(cleaned):
+        digits = cleaned.lstrip("+-").rstrip("kmg")
+        if digits.startswith("0x"):
+            return int(digits, 16) != 0
+        if digits.startswith("0") and len(digits) > 1:
+            return int(digits, 8) != 0
+        return int(digits, 10) != 0
+    return fail_closed
 
 
 def _parse_config_into(
@@ -209,8 +244,10 @@ def _build_config_snapshot(
         remote_push_default=_last("remote", "pushdefault"),
         extensions_ref_storage=(ref_storage.strip().lower()
                                 if ref_storage else None),
-        extensions_worktree_config=_parse_bool(
-            _last("extensions", "worktreeconfig")))
+        extensions_worktree_config=_parse_bool(_last("extensions",
+                                                     "worktreeconfig"),
+                                               fail_closed=True),
+        core_bare=_parse_bool(_last("core", "bare")))
 
 
 def parse_git_config_text(text: str) -> GitConfigSnapshot:
@@ -297,7 +334,7 @@ def load_git_config(
     if worktree_config_path is not None:
         wt_enabled = (buckets.get(("extensions", "", "worktreeconfig")) or
                       [None])[-1]
-        if _parse_bool(wt_enabled):
+        if _parse_bool(wt_enabled, fail_closed=True):
             _load(Path(os.fspath(worktree_config_path)), 0)
     return _build_config_snapshot(buckets, url_instead, url_push_instead)
 

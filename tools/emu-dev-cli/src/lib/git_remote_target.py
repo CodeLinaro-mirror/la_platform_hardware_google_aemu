@@ -34,12 +34,14 @@ from lib.git_remote_resolver import (
     parse_target_branch_ref,
 )
 from lib.git_snapshot_loader import GitRefSnapshot
-from lib.git_worktree_layout import GitWorktreeLayout
+from lib.git_worktree_layout import (
+    GitWorktreeLayout,
+    probe_commondir_repo_project,
+)
 from lib.repo_manifest import load_repo_manifest_snapshot
 from lib.repo_manifest_xml import (
     RepoManifestSnapshot,
     RepoProject,
-    discover_repo_project_from_commondir,
     find_repo_workspace_root,
     resolve_manifest_project_for_path,
     select_manifest_target_branch,
@@ -68,21 +70,6 @@ class RemoteTargetResolution:
     commit_range: str
     push_options: tuple[str, ...] = ()
     is_forced_src: bool = False
-
-
-def probe_commondir_repo_project(commondir: Path,) -> tuple[Path, str] | None:
-    """Recovers `(workspace_root, rel_path)` via `commondir` or symlink."""
-    direct = discover_repo_project_from_commondir(commondir)
-    if direct is not None:
-        return direct
-    for entry_name in ("config", "refs"):
-        entry = commondir / entry_name
-        if entry.is_symlink():
-            target = entry.resolve(strict=False)
-            found = discover_repo_project_from_commondir(target.parent)
-            if found is not None:
-                return found
-    return None
 
 
 def auto_manifest_context(

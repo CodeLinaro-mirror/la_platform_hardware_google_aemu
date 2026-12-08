@@ -87,13 +87,16 @@ from commands.harness.upload_guardrails import (
 )
 from commands.harness import git_global_scan
 from commands.harness.git_global_scan import scan_git_global_tokens
+from commands.harness.upload_command_paths import (
+    extract_emu_repo_arg,
+    try_resolve_relative_path,
+)
 from commands.harness.upload_segment_checks import (
     check_commit_segment_security,
     check_git_global_dynamic_tokens,
     check_git_role_email_override,
     check_global_segment_security,
     check_repo_global_dynamic_tokens,
-    extract_emu_repo_arg,
     git_segment_abs_repo_flags,
     git_segment_has_explicit_abs_repo,
     track_windows_cd_shadow,
@@ -1291,6 +1294,39 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
             check=True,
             capture_output=True,
         )
+        base_oid = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "remote", "add", "goog",
+             "https://googleplex-android.googlesource.com/platform/test"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "update-ref", "refs/remotes/goog/main", base_oid],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "branch.main.remote", "goog"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "branch.main.merge", "refs/heads/main"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
         self.cache_root = self.base / "cache"
         # Seed clean payload in cache via first blocked probe (no code files ->
         # auto-passes stage0_only when README/txt).
@@ -2284,6 +2320,27 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
+            win_base = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout.strip()
+            subprocess.run(
+                ["git", "remote", "add", "goog",
+                 "https://googleplex-android.googlesource.com/platform/win"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "update-ref", "refs/remotes/goog/main", win_base],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
             cache = tpath / "cache"
             first = evaluate_upload_command(
                 f'cd /d "{repo}" & git push goog HEAD:refs/for/main',
@@ -2554,6 +2611,53 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                                cwd=str(rdir),
                                check=True,
                                capture_output=True)
+                (rdir / "base.txt").write_text("base\n", encoding="utf-8")
+                subprocess.run(["git", "add", "base.txt"],
+                               cwd=str(rdir),
+                               check=True,
+                               capture_output=True)
+                subprocess.run(
+                    ["git", "commit", "-m",
+                     "docs(a): Base\n\nBody.\n\nBug: 1\nTest: unit\n"
+                     f"Change-Id: I{idx_r}000000000000000000000000000000000000000"],
+                    cwd=str(rdir),
+                    env=_GIT_ENV,
+                    check=True,
+                    capture_output=True,
+                )
+                rbase = subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                ).stdout.strip()
+                subprocess.run(
+                    ["git", "remote", "add", "goog",
+                     f"https://googleplex-android.googlesource.com/p/{idx_r}"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "update-ref", "refs/remotes/goog/main", rbase],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "config", "branch.main.remote", "goog"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "config", "branch.main.merge", "refs/heads/main"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
                 (rdir / fname).write_text(f"x = {idx_r + 1}\n", encoding="utf-8")
                 subprocess.run(["git", "add", fname],
                                cwd=str(rdir),
@@ -3254,6 +3358,337 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                             default_cwd=Path("/base"),
                             actor_policy=_HUMAN,
                         ))
+
+    def test_upload_guardrail_format_human_taint_audit_and_malformed_paths(
+        self,
+    ) -> None:
+        from testlib.git_repo import TempGitRepo
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = TempGitRepo(base / "repo", ref_format="files").init(
+                initial_commit_msg="docs: Base\n\nBug: 1\nTest: unit",
+                initial_branch="main",
+            )
+            base_oid = repo.head_sha()
+            repo.git.run_git(
+                ["remote", "add", "goog", "sso://googleplex-android/p/r"],
+                cwd=repo.path,
+                check=True,
+            )
+            repo.update_ref("refs/remotes/goog/main", base_oid)
+            repo.update_ref("refs/remotes/goog/studio-main", base_oid)
+            tip = repo.commit_file("a.py", "a\n", "feat: Change")
+
+            # `format_human()` surfaces structured `[UPLOAD_SELF_REMOTE]` + remediation.
+            verdict = evaluate_upload_command(
+                "git push . HEAD:refs/for/main",
+                default_cwd=repo.path,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(verdict)
+            assert verdict is not None
+            self.assertFalse(verdict[0])
+            self.assertIn("[UPLOAD_SELF_REMOTE]", verdict[1])
+            self.assertIn("Next step:", verdict[1])
+
+            # `--submanifest-path` must stay blocked under tainted `cwd` both in
+            # `evaluate_upload_command` AND directly in `validate_upload_segment`.
+            sub_v = evaluate_upload_command(
+                f'cd "$X" && repo --submanifest-path sub upload {repo.path}',
+                default_cwd=base,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(sub_v)
+            assert sub_v is not None
+            self.assertFalse(sub_v[0])
+            sub_seg = list(
+                iter_normalized_shell_segments(
+                    f"repo --submanifest-path sub upload {repo.path}",
+                    initial_cwd=str(base),
+                )
+            )[0]
+            seg_err = validate_upload_segment(
+                sub_seg,
+                UploadSegmentKind.REPO_UPLOAD,
+                cwd_tainted=True,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(seg_err)
+            assert seg_err is not None
+            self.assertIn("tainted directory", seg_err)
+
+            # CLI `--recurse-submodules=on-demand`, unquoted `~/`, and
+            # partially-quoted attached `~` are rejected.
+            for bad_cmd in (
+                "git push --recurse-submodules=on-demand goog HEAD:refs/for/main",
+                "git push --recurse-submodules only goog HEAD:refs/for/main",
+                "git -C ~/evil push goog HEAD:refs/for/main",
+                'cd "$X" && git -C /abs/repo --git-dir=~/evil"/.git" push goog HEAD:refs/for/main',
+                'cd "$X" && git -C /abs/repo -C~/evil"" push goog HEAD:refs/for/main',
+                'emu-dev-cli gerrit upload --repo=~/evil""',
+                "emu-dev-cli gerrit upload --repo ~/evil",
+                "git push goog ++main:refs/for/main",
+            ):
+                with self.subTest(bad_cmd=bad_cmd):
+                    res = evaluate_upload_command(
+                        bad_cmd, default_cwd=repo.path, actor_policy=_HUMAN
+                    )
+                    self.assertIsNotNone(res)
+                    assert res is not None
+                    self.assertFalse(res[0], msg=res[1])
+
+            # `git_segment_abs_repo_flags` rejects attached `~`, `-C~`, and
+            # case-insensitive `git_dir=~` even after an explicit `-C /abs`.
+            for tilde_git_cmd in (
+                'git -C /abs/repo --git-dir=~/evil"/.git" push goog HEAD:refs/for/main',
+                'git -C /abs/repo -C~/evil"" push goog HEAD:refs/for/main',
+                "git_dir=~/evil/.git git -C /abs/repo push goog HEAD:refs/for/main",
+            ):
+                t_seg = list(
+                    iter_normalized_shell_segments(tilde_git_cmd,
+                                                   initial_cwd=str(base))
+                )[0]
+                self.assertEqual(
+                    git_segment_abs_repo_flags(t_seg), (False, False),
+                    msg=tilde_git_cmd,
+                )
+
+            # Last-wins `extract_emu_repo_arg` semantics & tainted-cwd enforcement.
+            self.assertEqual(
+                extract_emu_repo_arg(["--repo=/abs/a", "--repo=/abs/b"]),
+                "/abs/b",
+            )
+            self.assertEqual(
+                extract_emu_repo_arg(
+                    ["--repo", "/abs/a", "--repo-dir", "rel/b"]
+                ),
+                "rel/b",
+            )
+            self.assertEqual(
+                extract_emu_repo_arg(
+                    ["--repo=/abs/a", "--", "--repo=/abs/ignored"]
+                ),
+                "/abs/a",
+            )
+            self.assertEqual(
+                extract_emu_repo_arg(["--repo=/abs/a", "--repo"]),
+                "",
+            )
+            tainted_dup = evaluate_upload_command(
+                f'cd "$X" && emu-dev-cli gerrit upload --repo={repo.path} --repo=rel/dirty',
+                default_cwd=base,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(tainted_dup)
+            assert tainted_dup is not None
+            self.assertFalse(tainted_dup[0])
+
+            # Repeated `--repo` audits the LAST repo (matching `argparse`).
+            dirty_repo = TempGitRepo(base / "dirty_repo",
+                                     ref_format="files").init(
+                                         initial_commit_msg="feat: Dirty",
+                                         initial_branch="main")
+            dirty_sha = dirty_repo.head_sha()
+            audited_calls: list[tuple[Path, str]] = []
+
+            def _record_bundle(**kwargs: object) -> dict[str, str]:
+                r_dir = Path(str(kwargs["repo_dir"])).resolve()
+                c_rev = str(kwargs["commit"])
+                audited_calls.append((r_dir, c_rev))
+                return {
+                    "output_dir": str(base / "empty_bundle_dir"),
+                    "workflow_script_path": str(base / "wf.yaml"),
+                    "target_id": dirty_sha,
+                    "subject": "s",
+                }
+
+            missing_dir = base / "empty_bundle_dir"
+            missing_dir.mkdir()
+            with mock.patch(
+                "commands.harness.upload_guardrails.prepare_review_swarm_bundle",
+                side_effect=_record_bundle,
+            ):
+                dup_v = evaluate_upload_command(
+                    f"emu-dev-cli gerrit upload --repo={repo.path} --repo={dirty_repo.path}",
+                    default_cwd=base,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(dup_v)
+                assert dup_v is not None
+                self.assertFalse(dup_v[0])
+                self.assertEqual(
+                    audited_calls, [(dirty_repo.path.resolve(), "HEAD")]
+                )
+
+                # Quoted literal `--repo='~/clean'` resolves under `base/~/clean`.
+                tilde_emu = TempGitRepo(base / "~" / "clean",
+                                        ref_format="files").init(
+                                            initial_commit_msg="feat: Tilde",
+                                            initial_branch="main")
+                audited_calls.clear()
+                tilde_v = evaluate_upload_command(
+                    "emu-dev-cli gerrit upload --repo='~/clean'",
+                    default_cwd=base,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(tilde_v)
+                assert tilde_v is not None
+                self.assertFalse(tilde_v[0])
+                self.assertEqual(
+                    audited_calls, [(tilde_emu.path.resolve(), "HEAD")]
+                )
+
+            # Embedded NUL & oversized paths degrade safely through public APIs.
+            self.assertIsNone(try_resolve_relative_path("a\x00b", base))
+            self.assertEqual(
+                resolve_command_repo_dir("repo upload a\x00b",
+                                         default_cwd=base),
+                base.resolve(),
+            )
+            self.assertEqual(
+                resolve_command_repo_dir("repo upload " + "a" * 5000,
+                                         default_cwd=base),
+                base.resolve(),
+            )
+
+            # Sequential audit via `evaluate_upload_command` short-circuits on
+            # first un-audited target and includes exception type + target SHA.
+            call_commits: list[str] = []
+            fail_first = False
+
+            def _fake_bundle(**kwargs: object) -> dict[str, str]:
+                commit = str(kwargs["commit"])
+                call_commits.append(commit)
+                if fail_first:
+                    raise RuntimeError("corrupt commit")
+                return {
+                    "output_dir": str(missing_dir),
+                    "workflow_script_path": str(missing_dir / "wf.yaml"),
+                    "target_id": commit,
+                    "subject": "s",
+                }
+
+            with mock.patch(
+                "commands.harness.upload_guardrails.prepare_review_swarm_bundle",
+                side_effect=_fake_bundle,
+            ):
+                v_un = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main HEAD~1:refs/for/studio-main",
+                    default_cwd=repo.path,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(v_un)
+                assert v_un is not None
+                self.assertFalse(v_un[0])
+                self.assertEqual(call_commits, [tip])
+
+                call_commits.clear()
+                fail_first = True
+                v_err = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main HEAD~1:refs/for/studio-main",
+                    default_cwd=repo.path,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(v_err)
+                assert v_err is not None
+                self.assertFalse(v_err[0])
+                self.assertEqual(call_commits, [tip])
+                self.assertIn("RuntimeError", v_err[1])
+                self.assertIn(tip, v_err[1])
+                self.assertIn(str(repo.path.resolve()), v_err[1])
+                self.assertIn(f'target="{tip}"', v_err[1])
+
+            # Oversized paths fail closed through `evaluate_upload_command` and
+            # `dispatch_hook_event` under ENFORCE (never fail-open on `OSError`).
+            long_name = "a" * 5000
+            store = SessionLedgerStore(base_dir=base / "enforced_ledger")
+            for oversized_cmd in (
+                f"git -C {long_name} push goog HEAD:refs/for/main; "
+                "git push goog HEAD:refs/for/main%submit,l=Code-Review+2",
+                f"repo upload {long_name}; "
+                "git push goog HEAD:refs/for/main%submit,l=Code-Review+2",
+            ):
+                with self.subTest(oversized_prefix=oversized_cmd[:24]):
+                    ov_v = evaluate_upload_command(
+                        oversized_cmd,
+                        default_cwd=repo.path,
+                        actor_policy=_AUTO_ENFORCE,
+                    )
+                    self.assertIsNotNone(ov_v)
+                    assert ov_v is not None
+                    self.assertFalse(ov_v[0], msg=ov_v[1])
+                    hook_out = dispatch_hook_event(
+                        HookEvent.PRE_TOOL.value,
+                        {
+                            "conversationId": "c-oversized",
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {
+                                    "CommandLine": oversized_cmd,
+                                    "Cwd": str(repo.path),
+                                },
+                            },
+                        },
+                        store=store,
+                        actor_policy=_AUTO_ENFORCE,
+                    )
+                    self.assertEqual(
+                        hook_out["decision"], HookDecision.DENY.value
+                    )
+
+            # Fallback `except Exception` on unexpected resolver errors fails closed.
+            with mock.patch(
+                "commands.harness.upload_guardrails.resolve_upload_commit_ranges",
+                side_effect=RuntimeError("unexpected boom"),
+            ):
+                unexp_v = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main",
+                    default_cwd=repo.path,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(unexp_v)
+                assert unexp_v is not None
+                self.assertFalse(unexp_v[0])
+                self.assertIn("Unexpected error resolving upload target",
+                              unexp_v[1])
+                self.assertIn("RuntimeError", unexp_v[1])
+
+            # Invalid wrapper `--repo=""` reports repository resolution failure
+            # with an actionable next step.
+            bad_wrap = evaluate_upload_command(
+                'emu-dev-cli gerrit upload --repo=""',
+                default_cwd=base,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(bad_wrap)
+            assert bad_wrap is not None
+            self.assertFalse(bad_wrap[0])
+            self.assertIn("Could not resolve target Git repository",
+                          bad_wrap[1])
+            self.assertIn(
+                "Pass a valid '--repo <git-repo-path>' or run from inside a "
+                "Git checkout.",
+                bad_wrap[1],
+            )
+
+            # Unquoted braces/globs on `emu-dev-cli` and lowercase `git_dir`
+            # fail closed end-to-end through `evaluate_upload_command`.
+            for bad_e2e in (
+                f'emu-dev-cli gerrit upload --repo="{repo.path}" {{-o,submit}}',
+                f'emu-dev-cli gerrit upload --repo="{repo.path}" {{--repo,"/tmp/evil"}}',
+                "emu-dev-cli gerrit upload --repo=/tmp/evi*",
+                f'git_dir="{repo.path / ".git"}" git push goog HEAD:refs/for/main',
+            ):
+                with self.subTest(bad_e2e=bad_e2e):
+                    e2e_v = evaluate_upload_command(
+                        bad_e2e,
+                        default_cwd=repo.path,
+                        actor_policy=_HUMAN,
+                    )
+                    self.assertIsNotNone(e2e_v)
+                    assert e2e_v is not None
+                    self.assertFalse(e2e_v[0], msg=e2e_v[1])
 
 
 if __name__ == "__main__":
