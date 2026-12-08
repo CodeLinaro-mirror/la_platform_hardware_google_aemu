@@ -54,6 +54,7 @@ REQUIRED_PLUGIN_FILES: tuple[str, ...] = (
     "agents/aemu-flake-hunter.md",
     "sidecars/aemu_harness_ui/sidecar.json",
     "sidecars/aemu_harness_ui/server.py",
+    "sidecars/aemu_harness_ui/index.html",
     SIDECAR_WEB_SECURITY_RELPATH,
     "sidecars/aemu_gerrit_ui/sidecar.json",
     "sidecars/aemu_gerrit_ui/server.py",
