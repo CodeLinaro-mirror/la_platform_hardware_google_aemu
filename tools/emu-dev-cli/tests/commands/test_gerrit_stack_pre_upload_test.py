@@ -336,7 +336,15 @@ class StackPreUploadCommandTest(unittest.TestCase):
         report, _ = _run(repo, commit="HEAD")
         messages = [f.message for f in _by_check(report, "commit-message")]
         self.assertTrue(any("'CONVERSATION='" in m for m in messages))
-        self.assertTrue(any("forbidden trailer 'ORIGINAL_AUTHOR='" in m for m in messages))
+        self.assertTrue(any("'ORIGINAL_AUTHOR='" in m for m in messages))
+
+    def test_original_author_above_trailer_block_passes_strict_pre_upload(self) -> None:
+        repo = FakeRepo()
+        message = GOOD_MESSAGE.replace("Bug:", "ORIGINAL_AUTHOR=joe_username\n\nBug:")
+        repo.commit("3" * 40, message, {"tools/c.py": "z = 3\n"})
+        report, exit_code = _run(repo, commit="HEAD", strict=True)
+        self.assertEqual(exit_code, int(ExitCode.SUCCESS))
+        self.assertEqual(_by_check(report, "commit-message"), [])
 
     def test_cc_binary_manifest_flags_only_touched_raw_executables(self) -> None:
         repo = FakeRepo()
