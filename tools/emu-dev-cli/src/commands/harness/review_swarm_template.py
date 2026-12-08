@@ -212,6 +212,7 @@ wave_t0 = time.monotonic()
 status_doc = write_auditing_swarm_status(OUTPUT_DIR, manifest, specialists)
 
 phase("Stage 0: Deterministic Pre-Upload Checks")
+# Local git_commit manifests auto-open GitBlobCommitFileProvider for ratchets.
 stage0_outputs = run_deterministic_stage0(manifest)
 
 phase("Wave 1: 8-Specialist Parallel Code Review")

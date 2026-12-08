@@ -1160,6 +1160,459 @@ class ReviewGateV2IntegrationTest(unittest.TestCase):
         )
         self.assertEqual(bundle["removed_lines_by_file"], {})
         self.assertIsInstance(bundle["removed_lines_by_file"], dict)
+    def test_stage0_ratchet_test_skips_sleeps_and_commit_comparator(self) -> None:
+        diff_text = (
+            "diff --git a/tests/unit_test.py b/tests/unit_test.py\n"
+            "--- a/tests/unit_test.py\n"
+            "+++ b/tests/unit_test.py\n"
+            "@@ -1,1 +1,4 @@\n"
+            "+@unittest.skip('flaky')\n"
+            "+@unittest.skip('tracked in b/123456')\n"
+            "+time.sleep(0.25)\n"
+        )
+        out = review_gate_v2.run_deterministic_stage0(
+            {"diff_text": diff_text, "commit_message": "fix: test\n\nBug: 1\nTest: unit\n"},
+            repo_dir=self.base_path,
+        )
+        findings = out[0]["findings"]
+        by_code = {f.get("code"): f for f in findings}
+        self.assertIn("UNLINKED_TEST_SKIP", by_code)
+        self.assertEqual(by_code["UNLINKED_TEST_SKIP"]["severity"], "blocking")
+        self.assertEqual(by_code["UNLINKED_TEST_SKIP"]["line"], 1)
+        self.assertIn("TEST_SLEEP_ADVISORY", by_code)
+        self.assertEqual(by_code["TEST_SLEEP_ADVISORY"]["severity"], "warning")
+        # Only line 1 is flagged; line 2 carries b/123456.
+        self.assertEqual(
+            [f for f in findings if f.get("code") == "UNLINKED_TEST_SKIP"],
+            [by_code["UNLINKED_TEST_SKIP"]],
+        )
+
+        # Provider-backed Stage 0 blocks removing __PURE_ZERO_IO__ in a commit
+        # WITHOUT manually constructing or injecting `commit_file_provider`.
+        with TempGitRepo(self.base_path / "ratchet_stage0_repo") as repo:
+            repo.write_file(
+                "tools/emu-dev-cli/src/lib/pure.py",
+                "__PURE_ZERO_IO__ = True\nX = 1\n",
+            )
+            repo.git.add(["."], cwd=repo.path, check=True)
+            repo.git.commit(
+                "chore: seed\n\nBug: 1\nTest: unit\n", cwd=repo.path, check=True
+            )
+            repo.write_file("tools/emu-dev-cli/src/lib/pure.py", "X = 2\n")
+            repo.git.add(["."], cwd=repo.path, check=True)
+            repo.git.commit(
+                "fix: weaken\n\nBug: 1\nTest: unit\n", cwd=repo.path, check=True
+            )
+            sha = repo.head_sha()
+            diff = subprocess.run(
+                ["git", "show", "--format=", "--unified=3", sha, "--"],
+                cwd=str(repo.path), check=True, capture_output=True, text=True,
+                encoding="utf-8",
+            ).stdout
+            s0_auto = review_gate_v2.run_deterministic_stage0(
+                {
+                    "target_type": "git_commit",
+                    "repo_dir": str(repo.path),
+                    "current_revision": sha,
+                    "commit_message": "fix: weaken\n\nBug: 1\nTest: unit\n",
+                    "diff_text": diff,
+                },
+            )
+            codes = {f.get("code") for f in s0_auto[0]["findings"]}
+            self.assertIn("RATCHET_MARKER_WEAKENED", codes)
+
+            # End-to-end `prepare_review_swarm_bundle` auto-triggers Stage 0 ratchet!
+            bundle = review_swarm.prepare_review_swarm_bundle(
+                commit="HEAD",
+                repo_dir=repo.path,
+                cache_root=self.base_path / "swarm_cache",
+            )
+            self.assertGreaterEqual(bundle["stage0_blocking_count"], 1)
+
+            # Valid Git repo with missing or malformed revision fails closed
+            # with `RATCHET_PROVIDER_ERROR` even when diff touches BUILD/C++/test.
+            mixed_diff = (
+                "diff --git a/pkg/BUILD.bazel b/pkg/BUILD.bazel\n"
+                "--- /dev/null\n"
+                "+++ b/pkg/BUILD.bazel\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+# note\n"
+                "diff --git a/pkg/foo.cc b/pkg/foo.cc\n"
+                "--- /dev/null\n"
+                "+++ b/pkg/foo.cc\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+int ok = 1;\n"
+                "diff --git a/tests/unit_test.py b/tests/unit_test.py\n"
+                "--- /dev/null\n"
+                "+++ b/tests/unit_test.py\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+@unittest.skip('flaky')\n"
+            )
+            for bad_rev in ("deadbeef" * 5, "--option"):
+                with self.subTest(bad_rev=bad_rev):
+                    bad_rev_out = review_gate_v2.run_deterministic_stage0({
+                        "target_type": "git_commit",
+                        "repo_dir": str(repo.path),
+                        "current_revision": bad_rev,
+                        "commit_message": "fix: test\n\nBug: 1\nTest: unit\n",
+                        "diff_text": mixed_diff,
+                    })
+                    rev_codes = {f.get("code") for f in bad_rev_out[0]["findings"]}
+                    self.assertIn("RATCHET_PROVIDER_ERROR", rev_codes)
+                    self.assertIn("UNLINKED_TEST_SKIP", rev_codes)
+                    with self.assertLogs(review_gate_verifier.LOGGER, level="WARNING"):
+                        prov, res_sha = review_gate_verifier.build_manifest_commit_provider({
+                            "target_type": "git_commit",
+                            "repo_dir": str(repo.path),
+                            "current_revision": bad_rev,
+                        })
+                    self.assertIsNone(prov)
+                    self.assertIsNone(res_sha)
+
+        # Corrupted/non-repo `repo_dir` with `git_commit` revision fails closed.
+        missing_dir = self.base_path / "not_a_git_repo"
+        missing_dir.mkdir(exist_ok=True)
+        bad_auto = review_gate_v2.run_deterministic_stage0(
+            {
+                "target_type": "git_commit",
+                "repo_dir": str(missing_dir),
+                "current_revision": "deadbeef",
+                "commit_message": "fix: test\n\nBug: 1\nTest: unit\n",
+                "diff_text": "",
+            },
+        )
+        bad_codes = {f.get("code") for f in bad_auto[0]["findings"]}
+        self.assertIn("RATCHET_PROVIDER_ERROR", bad_codes)
+
+    def test_provider_error_blocks_live_disk_fallback(self) -> None:
+        # Provider init failure MUST NOT read unrelated live working-tree files
+        # on disk (broken BUILD.bazel, goldfish headers, or `# b/` in tests),
+        # while still executing diff-only Stage 0 checks.
+        with TempGitRepo(self.base_path / "provider_err_disk_trap_repo") as repo:
+            (repo.path / "pkg").mkdir(parents=True, exist_ok=True)
+            (repo.path / "pkg" / "BUILD.bazel").write_text("broken(\n", encoding="utf-8")
+            (repo.path / "emulator" / "libs" / "demo" / "include" / "goldfish").mkdir(
+                parents=True, exist_ok=True
+            )
+            (
+                repo.path / "emulator" / "libs" / "demo" / "include" / "goldfish" / "ok.h"
+            ).write_text("void goldfish_ok(void);\n", encoding="utf-8")
+            (repo.path / "tests").mkdir(parents=True, exist_ok=True)
+            (repo.path / "tests" / "unit_test.py").write_text(
+                "# b/999999\n@unittest.skip('flaky')\n", encoding="utf-8"
+            )
+            disk_trap_diff = (
+                "diff --git a/pkg/BUILD.bazel b/pkg/BUILD.bazel\n"
+                "--- /dev/null\n"
+                "+++ b/pkg/BUILD.bazel\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+# clean diff line\n"
+                "diff --git a/pkg/foo.cc b/pkg/foo.cc\n"
+                "--- /dev/null\n"
+                "+++ b/pkg/foo.cc\n"
+                "@@ -0,0 +1,2 @@\n"
+                '+#include "goldfish/missing.h"\n'
+                "+std::ifstream f(path);\n"
+                "diff --git a/tests/unit_test.py b/tests/unit_test.py\n"
+                "--- /dev/null\n"
+                "+++ b/tests/unit_test.py\n"
+                "@@ -0,0 +2,1 @@\n"
+                "+@unittest.skip('flaky')\n"
+            )
+            trap_out = review_gate_v2.run_deterministic_stage0({
+                "target_type": "git_commit",
+                "repo_dir": str(repo.path),
+                "current_revision": "deadbeef" * 5,
+                "commit_message": "fix: test\n\nBug: 1\nTest: unit\n",
+                "diff_text": disk_trap_diff,
+            })
+            trap_findings = trap_out[0]["findings"]
+            trap_codes = {f.get("code") for f in trap_findings}
+            self.assertIn("RATCHET_PROVIDER_ERROR", trap_codes)
+            self.assertIn("UNLINKED_TEST_SKIP", trap_codes)
+            self.assertNotIn(review_gate_v2.BAZEL_SYNTAX_ERROR_CODE, trap_codes)
+            self.assertTrue(
+                any("std::ifstream" in f.get("message", "") for f in trap_findings),
+                trap_findings,
+            )
+            self.assertFalse(
+                any("goldfish/missing.h" in f.get("message", "") for f in trap_findings),
+                trap_findings,
+            )
+
+    def test_filter_and_aggregate_preserves_all_stage0_ratchet_findings(self) -> None:
+        stage0_out = [
+            {
+                "specialist": "stage0-deterministic",
+                "checked_count": 1,
+                "duplicate_count": 0,
+                "finding_count": 4,
+                "findings": [
+                    {
+                        "file": "tools/emu-dev-cli/src/commands/escaped.py",
+                        "line": 1,
+                        "category": "architecture",
+                        "code": "RATCHET_BOUNDARY_ESCAPE",
+                        "severity": "blocking",
+                        "message": "pure git mv moved protected module outside boundary.",
+                        "suggested_fix": "keep inside boundary",
+                    },
+                    {
+                        "file": "tools/emu-dev-cli/src/lib/pure.py",
+                        "line": 1,
+                        "side": "PARENT",
+                        "category": "architecture",
+                        "code": "RATCHET_PROTECTED_MODULE_DELETED",
+                        "severity": "blocking",
+                        "message": "deleted pure module without retirement.",
+                        "suggested_fix": "retire or restore",
+                    },
+                    {
+                        "file": "tools/emu-dev-cli/src/core/architecture_policies.py",
+                        "line": 99,
+                        "category": "architecture",
+                        "code": "RATCHET_CEILING_INCREASED",
+                        "severity": "blocking",
+                        "message": "raised ceiling for file A.",
+                        "suggested_fix": "restore ceiling A",
+                    },
+                    {
+                        "file": "tools/emu-dev-cli/src/core/architecture_policies.py",
+                        "line": 120,
+                        "category": "architecture",
+                        "code": "RATCHET_CEILING_INCREASED",
+                        "severity": "blocking",
+                        "message": "raised ceiling for file B.",
+                        "suggested_fix": "restore ceiling B",
+                    },
+                ],
+            }
+        ]
+        agg = review_swarm.filter_and_aggregate_findings(
+            stage0_out,
+            changed_lines_by_file={
+                "tools/emu-dev-cli/src/core/architecture_policies.py": [10],
+            },
+            removed_lines_by_file={
+                "tools/emu-dev-cli/src/lib/pure.py": [5],
+            },
+        )
+        self.assertEqual(agg["dropped_out_of_bounds"], 0)
+        self.assertEqual(agg["dropped_duplicates"], 0)
+        self.assertEqual(agg["blocking_count"], 4)
+        by_code = [f["code"] for f in agg["findings"]]
+        self.assertEqual(by_code.count("RATCHET_CEILING_INCREASED"), 2)
+        esc = next(f for f in agg["findings"] if f["code"] == "RATCHET_BOUNDARY_ESCAPE")
+        self.assertEqual(esc["file"], "/COMMIT_MSG")
+        self.assertIn("escaped.py", esc["message"])
+        deleted = next(
+            f for f in agg["findings"] if f["code"] == "RATCHET_PROTECTED_MODULE_DELETED"
+        )
+        self.assertEqual(deleted["line"], 5)
+        self.assertEqual(deleted["side"], "PARENT")
+
+        # Post-image `RATCHET_*` whose AST line collides with a removed `pre` line
+        # MUST anchor to `post` (`REVISION`), not `side: "PARENT"`.
+        collision_agg = review_swarm.filter_and_aggregate_findings(
+            [
+                {
+                    "specialist": "stage0-deterministic",
+                    "checked_count": 1,
+                    "duplicate_count": 0,
+                    "finding_count": 1,
+                    "findings": [
+                        {
+                            "file": "tools/emu-dev-cli/src/core/architecture_policies.py",
+                            "line": 10,
+                            "category": "contracts",
+                            "code": "RATCHET_CEILING_INCREASED",
+                            "severity": "blocking",
+                            "message": "raised ceiling colliding with pre line 10.",
+                            "suggested_fix": "restore ceiling",
+                        },
+                    ],
+                }
+            ],
+            changed_lines_by_file={
+                "tools/emu-dev-cli/src/core/architecture_policies.py": [25],
+            },
+            removed_lines_by_file={
+                "tools/emu-dev-cli/src/core/architecture_policies.py": [10],
+            },
+        )
+        self.assertEqual(len(collision_agg["findings"]), 1)
+        hit = collision_agg["findings"][0]
+        self.assertEqual(hit["line"], 25)
+        self.assertNotIn("side", hit)
+
+    def test_review_swarm_prompts_inject_commit_msg_reliability_check(self) -> None:
+        prompts = review_swarm.build_specialist_prompts(
+            {
+                "target_type": "git_commit",
+                "target_id": "abc",
+                "project": "goldfish",
+                "branch": "main",
+                "commit_message": "fix: demo\n\nBug: 1\nTAG=agy\n",
+                "diff_text": "",
+                "changed_lines_by_file": {},
+            },
+            repo_dir=self.base_path,
+        )
+        by_name = {p["name"]: p["prompt"] for p in prompts}
+        self.assertIn(
+            "commit-forbidden-trailer-hint",
+            by_name["commit-and-bug-auditor"],
+        )
+
+    def test_review_swarm_prompts_inject_matched_reliability_checks_only(self) -> None:
+        prompts_mutex = review_swarm.build_specialist_prompts(
+            {
+                "target_type": "git_commit",
+                "target_id": "abc",
+                "project": "goldfish",
+                "branch": "main",
+                "commit_message": "fix: lock\n\nBug: 1\nTest: unit\n",
+                "diff_text": (
+                    "diff --git a/worker.cc b/worker.cc\n"
+                    "--- a/worker.cc\n"
+                    "+++ b/worker.cc\n"
+                    "@@ -1,1 +1,2 @@\n"
+                    "+absl::MutexLock lock(mu_);\n"
+                ),
+                "changed_lines_by_file": {"worker.cc": [1]},
+            },
+            repo_dir=self.base_path,
+        )
+        by_name = {p["name"]: p["prompt"] for p in prompts_mutex}
+        self.assertIn(
+            "## Diff-Triggered Reliability Checks",
+            by_name["concurrency-and-safety-auditor"],
+        )
+        self.assertIn(
+            "cpp-mutex-lock-order",
+            by_name["concurrency-and-safety-auditor"],
+        )
+        self.assertNotIn(
+            "## Diff-Triggered Reliability Checks",
+            by_name["constants-auditor"],
+        )
+        self.assertNotIn(
+            "## Diff-Triggered Reliability Checks",
+            by_name["unicode-and-platform-auditor"],
+        )
+
+    def test_open_manifest_commit_provider_preserves_literal_whitespace_repo_dir(self) -> None:
+        spaced_dir = self.base_path / " repo with spaces "
+        spaced_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init"], cwd=spaced_dir, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"],
+            cwd=spaced_dir, check=True, capture_output=True,
+        )
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=spaced_dir, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        provider, rev_sha, err = review_gate_verifier.open_manifest_commit_provider({
+            "target_type": "git_commit",
+            "repo_dir": str(spaced_dir),
+            "commit_sha": "HEAD",
+        })
+        self.assertIsNone(err)
+        self.assertIsNotNone(provider)
+        self.assertEqual(rev_sha, head_sha)
+
+    def test_review_swarm_prompts_reliability_checks_respect_full_diff_and_incremental_scope(self) -> None:
+        two_file_diff = (
+            "diff --git a/worker.cc b/worker.cc\n"
+            "--- a/worker.cc\n"
+            "+++ b/worker.cc\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+absl::MutexLock lock(mu_);\n"
+            "diff --git a/readme.md b/readme.md\n"
+            "--- a/readme.md\n"
+            "+++ b/readme.md\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+Updated docs.\n"
+        )
+        # Full scope reading `full_diff_text` (with empty `diff_text`) triggers the mutex check.
+        prompts_full = review_swarm.build_specialist_prompts(
+            {
+                "target_type": "git_commit",
+                "target_id": "abc",
+                "project": "goldfish",
+                "branch": "main",
+                "commit_message": "fix: lock\n\nBug: 1\nTest: unit\n",
+                "diff_text": "",
+                "full_diff_text": two_file_diff,
+                "changed_lines_by_file": {"worker.cc": [1], "readme.md": [1]},
+            },
+            repo_dir=self.base_path,
+        )
+        by_full = {p["name"]: p["prompt"] for p in prompts_full}
+        self.assertIn("cpp-mutex-lock-order", by_full["concurrency-and-safety-auditor"])
+
+        # Incremental scope touching only `readme.md` must NOT inject `worker.cc` mutex checks.
+        prompts_inc = review_swarm.build_specialist_prompts(
+            {
+                "target_type": "git_commit",
+                "target_id": "abc",
+                "project": "goldfish",
+                "branch": "main",
+                "review_scope": "incremental",
+                "commit_message": "fix: lock\n\nBug: 1\nTest: unit\n",
+                "diff_text": "",
+                "full_diff_text": two_file_diff,
+                "changed_lines_by_file": {"readme.md": [1]},
+            },
+            repo_dir=self.base_path,
+        )
+        by_inc = {p["name"]: p["prompt"] for p in prompts_inc}
+        self.assertNotIn("cpp-mutex-lock-order", by_inc["concurrency-and-safety-auditor"])
+
+    def test_run_deterministic_stage0_resolves_removed_lines_for_deleted_protected_file(self) -> None:
+        del_path = "tools/emu-dev-cli/src/lib/formal/pure_deleted.py"
+        del_diff = (
+            f"diff --git a/{del_path} b/{del_path}\n"
+            "deleted file mode 100644\n"
+            f"--- a/{del_path}\n"
+            "+++ /dev/null\n"
+            "@@ -1,2 +0,0 @@\n"
+            "-__PURE_ZERO_IO__ = True\n"
+            "-X = 1\n"
+        )
+        fake_findings = [{
+            "file": del_path,
+            "line": 1,
+            "side": "PARENT",
+            "category": "architecture",
+            "code": "RATCHET_PROTECTED_MODULE_DELETED",
+            "severity": "blocking",
+            "message": "Protected module deleted.",
+            "suggested_fix": "Restore module or retire it.",
+        }]
+        seen_removed: list[Any] = []
+
+        def _fake_ratchet(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            seen_removed.append(kwargs.get("removed_lines_by_file"))
+            return fake_findings
+
+        with mock.patch.object(
+            review_gate_v2, "run_stage0_ratchet_checks", side_effect=_fake_ratchet
+        ):
+            out = review_gate_v2.run_deterministic_stage0(
+                {
+                    "target_type": "gerrit_cl",
+                    "commit_message": "fix: demo\n\nBug: 1\nTest: unit\n",
+                    "diff_text": del_diff,
+                    "changed_lines_by_file": {},
+                },
+                repo_dir=self.base_path,
+            )
+        self.assertEqual(seen_removed, [{del_path: {1, 2}}])
+        self.assertIn(
+            "RATCHET_PROTECTED_MODULE_DELETED",
+            [f.get("code") for f in out[0]["findings"]],
+        )
 
 
 if __name__ == "__main__":

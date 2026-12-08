@@ -39,6 +39,7 @@ from commands.harness.review_gate_schema import (
     resolve_repo_rel_path,
     verify_pre_existing_evidence,
 )
+from lib.commit_dialect_inputs import optional_repo_path
 from lib.commit_file_provider import (
     CommitFileProvider,
     CommitFileProviderError,
@@ -119,6 +120,30 @@ def normalize_stage1_outputs(
     return normalized_results
 
 
+def open_manifest_commit_provider(
+    manifest: Mapping[str, Any],
+) -> tuple[CommitFileProvider | None, str | None, str | None]:
+    """Opens a `GitBlobCommitFileProvider` for local `git_commit` manifests.
+
+    Returns `(provider, sha, error_message)`. When the target is not a local
+    `git_commit` or omits `repo_dir`/`commit_sha`, returns `(None, None, None)`.
+    """
+    if manifest.get("target_type") != "git_commit":
+        return None, None, None
+    repo_path = optional_repo_path(manifest.get("repo_dir"))
+    rev_sha = str(
+        manifest.get("commit_sha") or manifest.get("current_revision") or ""
+    ).strip()
+    if not (repo_path and rev_sha):
+        return None, None, None
+    try:
+        provider = GitBlobCommitFileProvider(Path(repo_path))
+        return provider, provider.resolve_commit_oid(rev_sha), None
+    except (CommitFileProviderError, GitRefSnapshotError, OSError,
+            ValueError) as exc:
+        return None, None, str(exc)
+
+
 def build_manifest_commit_provider(
     manifest: Mapping[str, Any],
 ) -> tuple[CommitFileProvider | None, str | None]:
@@ -127,26 +152,21 @@ def build_manifest_commit_provider(
     Logs and returns `(None, None)` on error so Stage 2 fails closed against
     `downgrade_pre_existing` claims without aborting the swarm wave.
     """
-    if manifest.get("target_type") != "git_commit":
-        return None, None
-    repo_path = str(manifest.get("repo_dir") or "").strip()
-    rev_sha = str(
-        manifest.get("commit_sha") or manifest.get("current_revision") or ""
-    ).strip()
-    if not (repo_path and rev_sha):
-        return None, None
-    try:
-        return GitBlobCommitFileProvider(Path(repo_path)), rev_sha
-    except (CommitFileProviderError, GitRefSnapshotError, OSError,
-            ValueError) as exc:
+    provider, rev_sha, err = open_manifest_commit_provider(manifest)
+    if err is not None:
+        raw_repo = optional_repo_path(manifest.get("repo_dir"))
         LOGGER.warning(
             "Unable to open GitBlobCommitFileProvider for repo %r rev %r "
             "(%s); `downgrade_pre_existing` will fail closed.",
-            repo_path,
-            rev_sha,
-            exc,
+            str(raw_repo) if raw_repo is not None else "",
+            str(
+                manifest.get("commit_sha")
+                or manifest.get("current_revision")
+                or ""
+            ).strip(),
+            err,
         )
-        return None, None
+    return provider, rev_sha
 
 
 def make_pre_existing_verifier(
@@ -442,4 +462,5 @@ __all__ = [
     "collect_blocking_candidates",
     "make_pre_existing_verifier",
     "normalize_stage1_outputs",
+    "open_manifest_commit_provider",
 ]

@@ -325,6 +325,7 @@ CORE_ONLY_TEST_FILES = glob(
 
 TEST_EXTRA_DATA = {
     "tests/core/architecture_ratchet_test.py": [":ratchet_test_tree_data"],
+    "tests/formal/policy_ast_eval_test.py": ["BUILD.bazel"],
     "tests/core/web_preview_sandbox_test.py": [
         "@rules_nodejs//nodejs:current_node_toolchain",
     ],

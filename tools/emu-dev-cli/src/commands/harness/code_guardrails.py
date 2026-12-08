@@ -47,6 +47,7 @@ from commands.harness.constants import (
     STATUSOR_HUNGARIAN_PATTERN,
 )
 from lib import wiki_doc_lint
+from lib.formal.skip_sleep_guardrails import test_sleep_advisories
 
 CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"}
 BAZEL_BUILD_FILENAMES = {"BUILD", "BUILD.bazel"}
@@ -544,7 +545,7 @@ def evaluate_file_edit_payload(
 
 
 # Non-blocking checks: each returns zero or more one-line suggestions for an edit.
-ADVISORY_CHECKERS = (grpc_utils_advisories, absl_mutex_lock_advisories)
+ADVISORY_CHECKERS = (grpc_utils_advisories, absl_mutex_lock_advisories, test_sleep_advisories)
 
 
 def build_file_edit_advisory(payload: Dict[str, Any]) -> Optional[str]:

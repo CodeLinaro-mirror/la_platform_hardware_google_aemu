@@ -33,7 +33,12 @@ from commands.harness.review_aggregation import (
     filter_and_aggregate_findings,
     render_review_swarm_markdown,
 )
-from commands.harness.review_gate_diff import resolve_manifest_removed_lines
+from commands.harness.review_gate_diff import (
+    extract_manifest_diff_text,
+    filter_unified_diff_to_lines,
+    incremental_changed_lines,
+    resolve_manifest_removed_lines,
+)
 from commands.harness.review_gate_v2 import (
     CODE_REVIEW_EXTENSIONS,
     LITE_SWARM_MAX_CODE_LINES,
@@ -86,6 +91,10 @@ from lib.commit_dialect_inputs import (
     select_target_repo_path,
 )
 from lib.formal.receipt_schema import sanitize_target_id
+from lib.formal.reliability_checks import (
+    format_reliability_checks_section,
+    match_reliability_checks_by_specialist,
+)
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 MAX_SWARM_CONCURRENCY: int = 8
@@ -237,6 +246,20 @@ def build_specialist_prompts(
         target_manifest,
         repo_dir=repo_dir_arg,
     )
+    raw_reliability_diff = extract_manifest_diff_text(target_manifest)
+    allowed_map = incremental_changed_lines(target_manifest)
+    reliability_diff = (
+        filter_unified_diff_to_lines(
+            raw_reliability_diff,
+            allowed_map,
+            removed_lines_by_file=removed_map,
+        )
+        if allowed_map is not None
+        else raw_reliability_diff
+    )
+    checks_by_specialist = match_reliability_checks_by_specialist(
+        reliability_diff, commit_message=commit_msg
+    )
     prompts: List[Dict[str, Any]] = []
     for spec in REVIEW_SWARM_SPECIALISTS:
         if (
@@ -254,12 +277,16 @@ def build_specialist_prompts(
             if spec["name"] == COMMIT_AUDITOR_NAME
             else spec["focus"]
         )
+        reliability_section = format_reliability_checks_section(
+            checks_by_specialist.get(spec["name"], ())
+        )
         prompt_text = (
             f"# Role: {spec['role']} (`{spec['name']}`)\n"
             f"Target: {target_manifest.get('target_type')} `{target_manifest.get('target_id')}` "
             f"(project `{target_manifest.get('project')}`, branch `{target_manifest.get('branch')}`)\n"
             f"Referenced Bug IDs: {bug_ids}\n\n"
             f"## Specialist Assignment (`{spec['workflow_mapping']}`)\n{focus_text}\n\n"
+            f"{reliability_section}"
             f"{SHARED_SPECIALIST_RULES}\n{prior_section}"
             f"## Modified Line Allowlist (`changed_lines_by_file`)\n```json\n{changed_json}\n```\n\n"
             f"{removed_section}"
@@ -406,6 +433,12 @@ def prepare_review_swarm_bundle(
     stage_repo_dir: str | Path = (
         "." if anchored_repo is None else anchored_repo
     )
+    if anchored_repo is not None:
+        target_manifest["repo_dir"] = os.fspath(
+            expand_repo_path(anchored_repo, resolve=True)
+        )
+    else:
+        target_manifest.pop("repo_dir", None)
     tier_info = classify_review_risk_tier(
         target_manifest,
         repo_dir=stage_repo_dir,
@@ -418,12 +451,6 @@ def prepare_review_swarm_bundle(
     base_out.mkdir(parents=True, exist_ok=True)
 
     specialists = build_specialist_prompts(target_manifest, repo_dir=stage_repo_dir)
-    if anchored_repo is not None:
-        target_manifest["repo_dir"] = os.fspath(
-            expand_repo_path(anchored_repo, resolve=True)
-        )
-    else:
-        target_manifest.pop("repo_dir", None)
     paths = _write_bundle_artifacts(base_out, effective_root, target_manifest, specialists)
     if (
         tier_info["risk_tier"] in ("stage0_only", "stage0_blocked")
@@ -455,6 +482,7 @@ def prepare_review_swarm_bundle(
         "round_number": target_manifest.get("round_number", 1),
         "review_scope": target_manifest.get("review_scope", "full"),
         "risk_tier": target_manifest["risk_tier"],
+        "stage0_blocking_count": tier_info["stage0_blocking_count"],
         "code_lines_changed": target_manifest["code_lines_changed"],
         "subject": target_manifest.get("subject", ""), "bug_ids": target_manifest.get("bug_ids", []),
         "files": target_manifest.get("files", []),
