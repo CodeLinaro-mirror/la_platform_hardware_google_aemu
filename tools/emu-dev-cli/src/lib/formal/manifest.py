@@ -109,7 +109,7 @@ VERIFIER_SELF_MODIFICATION_GLOBS: Final[tuple[str, ...]] = (
     "src/lib/worktree_fs_io.py",
     "src/commands/__init__.py",
     "src/commands/source_directory.py",
-    "src/commands/workflow.py",
+    "src/commands/workflow/**",
     "src/commands/formal/**",
     "src/commands/harness/**",
     "src/commands/mcp/**",

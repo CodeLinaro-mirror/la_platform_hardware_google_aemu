@@ -19,10 +19,12 @@ import io
 import json
 import os
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
 from commands import perf
+from core.process import ProcessResult
 from lib.perf_insights import (
     append_perf_history,
     diff_thread_cpu,
@@ -46,13 +48,23 @@ from lib.perf import (
 )
 from lib.perf_telemetry import (
     ProcSnapshot,
+    compute_guest_hypervisor_deltas,
+    compute_kvm_exit_deltas,
     compute_proc_telemetry,
-    normalize_thread_name,
+    find_emulator_pid,
     parse_perf_report_stdio,
     parse_perf_stat_output,
-    parse_proc_stat_line,
-    parse_proc_status,
+    query_perfetto_top_slices,
     take_proc_snapshot,
+)
+from lib.perf_telemetry_kvm import (
+    parse_guest_proc_interrupts,
+    parse_guest_proc_vmstat,
+)
+from lib.perf_telemetry_proc import (
+    cmdline_matches_port,
+    parse_proc_stat_line_ex,
+    parse_proc_status,
 )
 
 
@@ -66,10 +78,11 @@ class PerfTelemetryAndInsightsTest(unittest.TestCase):
             "12345 (CPU 0/KVM (vcpu)) R 1 12345 12345 0 -1 4194560 "
             "100 0 0 0 450 150 0 0 20 0 12 0 987654 12345678 5000"
         )
-        comm, utime, stime = parse_proc_stat_line(stat_str)
+        comm, utime, stime, guest_time = parse_proc_stat_line_ex(stat_str)
         self.assertEqual(comm, "CPU 0/KVM (vcpu)")
         self.assertEqual(utime, 450)
         self.assertEqual(stime, 150)
+        self.assertEqual(guest_time, 0)
 
     def test_parse_proc_status_and_compute_telemetry(self):
         status_txt = (
@@ -391,14 +404,6 @@ class PerfTelemetryAndInsightsTest(unittest.TestCase):
             self.assertEqual(tmpl["cores"], 4)
 
     def test_guest_interrupts_vmstat_and_kvm_deltas(self):
-        from lib.perf_telemetry import (
-            compute_guest_hypervisor_deltas,
-            compute_kvm_exit_deltas,
-            parse_guest_proc_interrupts,
-            parse_guest_proc_vmstat,
-            parse_proc_stat_line_ex,
-        )
-
         # Field 0 of rest is state ('R'), 11 is utime (500), 12 is stime (200), 40 is guest_time (350)
         rest_fields = [str(i) for i in range(45)]
         rest_fields[0] = "R"
@@ -1418,7 +1423,13 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
         self,
     ):
         """Verifies `find_emulator_pid(serial)` never returns an unrelated highest-PID `qemu-system`."""
-        from lib.perf_telemetry import find_emulator_pid
+        from lib import perf_telemetry
+        from lib.perf_telemetry import (
+            _find_emulator_pid_via_ps,
+            _find_emulator_pid_via_psutil,
+            find_emulator_pid,
+        )
+        from lib.perf_telemetry_proc import find_emulator_pid_in_procfs
         from lib.perf.session import _cleanup_stale_netsim
         from core.process import FakeProcessRunner
 
@@ -1434,8 +1445,16 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
                 )
             # Searching for emulator-5560 must return None, NEVER 99999
             self.assertIsNone(find_emulator_pid("emulator-5560", proc_root=fake_proc))
+            self.assertIsNone(find_emulator_pid("emulator-", proc_root=fake_proc))
+            self.assertIsNone(find_emulator_pid_in_procfs("", fake_proc))
             self.assertEqual(find_emulator_pid("emulator-5554", proc_root=fake_proc), 99999)
             self.assertEqual(find_emulator_pid(None, proc_root=fake_proc), 99999)
+
+        with patch.object(perf_telemetry, "psutil", object()):
+            self.assertEqual(_find_emulator_pid_via_psutil(""), (True, None))
+        with patch.object(perf_telemetry, "SubprocessRunner") as runner_cls:
+            self.assertIsNone(_find_emulator_pid_via_ps(""))
+            runner_cls.assert_not_called()
 
         fake_runner = FakeProcessRunner()
         _cleanup_stale_netsim(force=True, process_runner=fake_runner)
@@ -1557,6 +1576,149 @@ class PerfStrategiesAndSessionsTest(unittest.TestCase):
                 "cold_boot_pms_scan",
             ],
         )
+
+    def test_query_perfetto_top_slices_ignores_temp_file_cleanup_oserror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_path = os.path.join(tmp, "trace.pftrace")
+            with open(trace_path, "wb") as fh:
+                fh.write(b"fake-trace")
+            fake_out = "name,cnt,total_ms,avg_us\nChoreographer#doFrame,10,12.5,1250.0\n"
+            fake_res = ProcessResult(args=(), returncode=0, stdout=fake_out, stderr="")
+            with patch(
+                "lib.perf_telemetry.shutil.which",
+                return_value="/usr/bin/trace_processor",
+            ), patch(
+                "lib.perf_telemetry.SubprocessRunner.run", return_value=fake_res
+            ), patch(
+                "lib.perf_telemetry.os.remove", side_effect=OSError("busy")
+            ) as mock_remove:
+                slices = query_perfetto_top_slices(trace_path)
+            mock_remove.assert_called_once()
+            q_path = mock_remove.call_args[0][0]
+            if os.path.exists(q_path):
+                os.unlink(q_path)
+            self.assertEqual(len(slices), 1)
+            self.assertEqual(slices[0]["name"], "Choreographer#doFrame")
+            self.assertEqual(slices[0]["count"], 10)
+
+    def test_stop_linux_perf_kills_child_and_reaps_pipe_on_timeout(self):
+        import subprocess
+        from unittest.mock import MagicMock
+        from lib.perf_telemetry import WorkloadProfilerSession
+
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            perf_data = tf.name
+        session = WorkloadProfilerSession(pid=1234, profiles=["perf-record"])
+        proc = MagicMock()
+        proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd=["perf"], timeout=10.0),
+            (None, ""),
+        ]
+        session._perf_proc = proc
+        session._perf_mode = "record"
+        session._perf_data_file = perf_data
+
+        session._stop_linux_perf()
+
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.communicate.call_count, 2)
+        self.assertFalse(os.path.exists(perf_data))
+
+    def test_cmdline_matches_port_respects_digit_boundaries(self):
+        self.assertTrue(cmdline_matches_port("qemu-system-x86_64 -port 5554", "5554"))
+        self.assertTrue(
+            cmdline_matches_port("qemu-system-x86_64 -ports 5554,5555", "5554")
+        )
+        self.assertTrue(cmdline_matches_port("qemu-system-x86_64 tcp:5554", "5554"))
+        self.assertTrue(
+            cmdline_matches_port("qemu-system-x86_64 host_port=5554", "5554")
+        )
+        self.assertTrue(
+            cmdline_matches_port("qemu-system-x86_64 host_port=5555", "5554")
+        )
+        self.assertFalse(
+            cmdline_matches_port(
+                "qemu-system-x86_64 -netdev user,hostfwd=tcp::5555-:5555", ""
+            )
+        )
+        self.assertFalse(cmdline_matches_port("qemu-system-x86_64 -port 55540", "5554"))
+        self.assertFalse(
+            cmdline_matches_port("qemu-system-x86_64 -ports 55540,55541", "5554")
+        )
+        self.assertFalse(cmdline_matches_port("qemu-system-x86_64 tcp:55541", "5554"))
+        self.assertFalse(
+            cmdline_matches_port("qemu-system-x86_64 host_port=55540", "5554")
+        )
+        self.assertFalse(
+            cmdline_matches_port("qemu-system-x86_64 host_port=55550", "5554")
+        )
+
+    def test_find_emulator_pid_ps_fallback_uses_port_boundaries(self):
+        ps_out = (
+            "  1001 /sdk/qemu-system-x86_64 -port 55540\n"
+            "  1002 /sdk/qemu-system-x86_64 host_port=5555\n"
+        )
+        fake_res = ProcessResult(args=(), returncode=0, stdout=ps_out, stderr="")
+        with patch("lib.perf_telemetry.psutil", None), patch(
+            "lib.perf_telemetry.SubprocessRunner.run", return_value=fake_res
+        ) as mock_run:
+            self.assertEqual(
+                find_emulator_pid("emulator-5554", proc_root="/nonexistent_proc"),
+                1002,
+            )
+            self.assertIsNone(
+                find_emulator_pid("emulator-5556", proc_root="/nonexistent_proc")
+            )
+            self.assertEqual(
+                find_emulator_pid(None, proc_root="/nonexistent_proc"),
+                1002,
+            )
+        self.assertEqual(mock_run.call_args_list[0].args[0], ["ps", "-ww", "-eo", "pid=,args="])
+
+        fail_res = ProcessResult(args=(), returncode=1, stdout="", stderr="err")
+        with patch("lib.perf_telemetry.psutil", None), patch(
+            "lib.perf_telemetry.SubprocessRunner.run", return_value=fail_res
+        ):
+            self.assertIsNone(
+                find_emulator_pid("emulator-5554", proc_root="/nonexistent_proc")
+            )
+        with patch("lib.perf_telemetry.psutil", None), patch(
+            "lib.perf_telemetry.SubprocessRunner.run", side_effect=OSError("no ps")
+        ):
+            self.assertIsNone(
+                find_emulator_pid("emulator-5554", proc_root="/nonexistent_proc")
+            )
+
+    def test_workload_profiler_session_linux_perf_discards_stdout(self):
+        import subprocess
+        from lib.perf_telemetry import WorkloadProfilerSession
+
+        session = WorkloadProfilerSession(pid=1234, profiles=["perf-stat"])
+        with patch("lib.perf_telemetry.shutil.which", return_value="/usr/bin/perf"), patch(
+            "lib.perf_telemetry.subprocess.Popen"
+        ) as mock_popen:
+            session._start_linux_perf()
+        mock_popen.assert_called_once()
+        self.assertEqual(mock_popen.call_args.kwargs["stdout"], subprocess.DEVNULL)
+
+    def test_find_emulator_pid_psutil_miss_does_not_fall_through_to_ps(self):
+        info = {"pid": 2001, "name": "qemu-system-x86_64", "cmdline": ["-port", "55540"]}
+        fake_proc = types.SimpleNamespace(info=info)
+        fake_psutil = types.SimpleNamespace(
+            Error=RuntimeError, process_iter=lambda _: [fake_proc]
+        )
+        real_isdir = os.path.isdir
+
+        def _scoped_isdir(path: str) -> bool:
+            return False if path == "/proc" else real_isdir(path)
+
+        with patch("lib.perf_telemetry.psutil", fake_psutil), patch(
+            "lib.perf_telemetry.find_emulator_pid_in_procfs", return_value=None
+        ), patch("lib.perf_telemetry.os.path.isdir", side_effect=_scoped_isdir), patch(
+            "lib.perf_telemetry.SubprocessRunner"
+        ) as mock_runner:
+            self.assertIsNone(find_emulator_pid("emulator-5554", proc_root="/proc"))
+        mock_runner.assert_not_called()
 
 
 if __name__ == "__main__":

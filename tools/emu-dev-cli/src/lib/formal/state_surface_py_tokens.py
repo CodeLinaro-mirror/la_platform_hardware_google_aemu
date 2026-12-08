@@ -84,8 +84,7 @@ def _collect_python_docstring_lines(tree: ast.Module) -> set[int]:
                 isinstance(first.value, ast.Constant) and
                 isinstance(first.value.value, str)):
             end_ln = getattr(first, "end_lineno", first.lineno) or first.lineno
-            for ln in range(first.lineno, end_ln + 1):
-                doc_lines.add(ln)
+            doc_lines.update(range(first.lineno, end_ln + 1))
     return doc_lines
 
 
@@ -128,6 +127,28 @@ def scan_quoted_step(
     return (idx, cur_line, quote, None)
 
 
+def _step_fstring_expr_delim(
+    body: str,
+    idx: int,
+    brace_d: int,
+    paren_d: int,
+    bracket_d: int,
+) -> tuple[int, int, bool]:
+    ch = body[idx]
+    if ch == "(":
+        return (paren_d + 1, bracket_d, False)
+    if ch == ")" and paren_d > 0:
+        return (paren_d - 1, bracket_d, False)
+    if ch == "[":
+        return (paren_d, bracket_d + 1, False)
+    if ch == "]" and bracket_d > 0:
+        return (paren_d, bracket_d - 1, False)
+    at_top = brace_d == 1 and paren_d == 0 and bracket_d == 0
+    is_fmt = (ch == "!" and body[idx:idx + 2] != "!=") or (
+        ch == ":" and body[idx:idx + 2] != ":=")
+    return (paren_d, bracket_d, at_top and is_fmt)
+
+
 def _scan_py_fstring_field(
     body: str,
     start: int,
@@ -137,7 +158,9 @@ def _scan_py_fstring_field(
     n = len(body)
     j = start
     cur_line = start_line
-    brace_d, paren_d, bracket_d = 1, 0, 0
+    brace_d = 1
+    paren_d = 0
+    bracket_d = 0
     quote: str | None = None
     in_fmt = False
     line_buf: dict[int, list[str]] = {}
@@ -149,13 +172,7 @@ def _scan_py_fstring_field(
             continue
         emit_line = cur_line
         nxt, cur_line, quote, chunk = scan_quoted_step(
-            body,
-            j,
-            cur_line,
-            quote,
-            quotes=('"', "'"),
-            allow_triple=True,
-        )
+            body, j, cur_line, quote, quotes=('"', "'"), allow_triple=True)
         if chunk is not None:
             if not in_fmt:
                 line_buf.setdefault(emit_line, []).append(chunk)
@@ -173,20 +190,8 @@ def _scan_py_fstring_field(
                 j += 1
                 break
         elif not in_fmt:
-            if ch == "(":
-                paren_d += 1
-            elif ch == ")" and paren_d > 0:
-                paren_d -= 1
-            elif ch == "[":
-                bracket_d += 1
-            elif ch == "]" and bracket_d > 0:
-                bracket_d -= 1
-            elif brace_d == 1 and paren_d == 0 and bracket_d == 0 and (
-                (ch == "!" and body[j:j + 2] != "!=") or
-                (ch == ":" and body[j:j + 2] != ":=")):
-                in_fmt = True
-                j += 1
-                continue
+            paren_d, bracket_d, in_fmt = _step_fstring_expr_delim(
+                body, j, brace_d, paren_d, bracket_d)
         if not in_fmt:
             line_buf.setdefault(cur_line, []).append(ch)
         j += 1
@@ -269,6 +274,38 @@ def parse_and_tokenize_python(
     return (tree, raw_lines, tokens)
 
 
+def _emit_raw_expr_lines(
+    expr_src: str,
+    expr_ln: int,
+    by_line: dict[int, list[str]],
+) -> None:
+    for off, sub_line in enumerate(expr_src.split("\n")):
+        stripped = sub_line.strip()
+        if stripped:
+            by_line.setdefault(expr_ln + off, []).append(stripped)
+
+
+def _emit_fstring_expr_tokens(
+    raw_string: str,
+    start_ln: int,
+    by_line: dict[int, list[str]],
+) -> None:
+    for expr_ln, expr_src in _extract_py_fstring_exprs(raw_string, start_ln):
+        dedented = textwrap.dedent(expr_src.lstrip(" \t"))
+        sub_tokens = tokenize_python_source(dedented)
+        if sub_tokens is not None:
+            _emit_python_tokens(sub_tokens, set(), expr_ln - 1, by_line)
+        else:
+            _emit_raw_expr_lines(expr_src, expr_ln, by_line)
+
+
+def _append_token_span(
+    by_line: dict[int, list[str]], start_ln: int, end_ln: int, val: str
+) -> None:
+    for ln in range(start_ln, end_ln + 1):
+        by_line.setdefault(ln, []).append(val)
+
+
 def _emit_python_tokens(
     tokens: Iterable[tokenize.TokenInfo],
     doc_lines: set[int],
@@ -290,23 +327,11 @@ def _emit_python_tokens(
                 continue
             by_line.setdefault(start_ln, []).append('""')
             if _is_python_fstring_token(tok.string):
-                for expr_ln, expr_src in _extract_py_fstring_exprs(
-                        tok.string, start_ln):
-                    dedented = textwrap.dedent(expr_src.lstrip(" \t"))
-                    sub_tokens = tokenize_python_source(dedented)
-                    if sub_tokens is not None:
-                        _emit_python_tokens(sub_tokens, set(), expr_ln - 1,
-                                            by_line)
-                    else:
-                        for off, sl in enumerate(expr_src.split("\n")):
-                            if sl.strip():
-                                by_line.setdefault(expr_ln + off,
-                                                   []).append(sl.strip())
+                _emit_fstring_expr_tokens(tok.string, start_ln, by_line)
             continue
         val = tok.string.strip()
         if val:
-            for ln in range(start_ln, end_ln + 1):
-                by_line.setdefault(ln, []).append(val)
+            _append_token_span(by_line, start_ln, end_ln, val)
 
 
 def project_python_lines(text: str) -> dict[int, str] | None:
