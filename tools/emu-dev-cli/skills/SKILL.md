@@ -116,51 +116,18 @@ emu-dev-cli cts run-cts-verifier --list-modules
 emu-dev-cli cts run-cts-verifier --module tts
 emu-dev-cli cts run-cts-verifier --build-id 15900270 --module vibrations
 ```
-### 7. Onboarding Initialization (`init`) & Executable Rebuild (`update`)
-- **Initialize environment and install global agent skills (`init`):** Installs global agent skills
-  into `~/.gemini/` and launches interactive workspace source path setup if
-  `~/.android/emu-dev-cli.json` is missing:
-  ```bash
-  emu-dev-cli init
-  ```
-- **Rebuild & update executable (`update`):** Compares the installed `version.json` against the
-  configured local `emu-main-next` checkout, logs whether an update is needed, and rebuilds
-  `//hardware/google/aemu/tools/emu-dev-cli:emu-dev-cli` via Bazel when out of date or `--force`
-  (`-f`) is passed (`emu-dev-cli --version` prints the installed version):
-  ```bash
-  emu-dev-cli update [--force]
-  emu-dev-cli --version
-  ```
-### 8. Codebase Wiki & Documentation Engine (`docs`)
-Provides a persistent **LLM Wiki** interface (`Query → Ingest → Lint`) across all `ARCHITECTURE.md`,
-`DESIGN.md`, and operational playbooks in the workspace:
-
-- **List all indexed architecture docs and playbooks (`docs index`):**
-  ```bash
-  emu-dev-cli docs index
-  emu-dev-cli docs index --category playbook
-  ```
-- **Search across architecture docs, playbooks, `BUILD.bazel` targets & source files (`docs search`):**
-  ```bash
-  emu-dev-cli docs search "VideoRecorder WebMEncoder"
-  emu-dev-cli docs search "push.negotiate"
-  ```
-- **Audit `ARCHITECTURE.md` and `DESIGN.md` for drift (`docs lint`):** Verifies `**Location:**`
-  headers, Bazel package labels (`@goldfish//...`, `//...`), and relative markdown links:
-  ```bash
-  emu-dev-cli docs lint
-  emu-dev-cli docs lint --fix
-  ```
-- **Resolve named documentation & operational playbooks:**
-  ```bash
-  emu-dev-cli docs playbook-index
-  emu-dev-cli docs playbook-build-and-tidy
-  emu-dev-cli docs playbook-git-and-gerrit
-  emu-dev-cli docs playbook-threading-and-invariants
-  emu-dev-cli docs playbook-crash-triage
-  emu-dev-cli docs goldfish-architecture
-  emu-dev-cli docs cts-verifier-automation
-  ```
+### 7. Onboarding (`init`) & Rebuild (`update`)
+- `emu-dev-cli init` — Installs global agent skills into `~/.gemini/` and sets up `~/.android/emu-dev-cli.json`.
+- `emu-dev-cli update [--force]` / `emu-dev-cli --version` — Compares `version.json` vs `emu-main-next` and rebuilds `//hardware/google/aemu/tools/emu-dev-cli:emu-dev-cli` via Bazel.
+### 8. Codebase Wiki & Docs (`docs`)
+Persistent LLM Wiki (`Query → Ingest → Lint`) over `ARCHITECTURE.md`, `DESIGN.md`, and playbooks:
+```bash
+emu-dev-cli docs index [--category playbook]
+emu-dev-cli docs search "VideoRecorder WebMEncoder"
+emu-dev-cli docs lint [--fix]
+emu-dev-cli docs cts-verifier-automation
+emu-dev-cli docs {playbook-index,playbook-build-and-tidy,playbook-git-and-gerrit,playbook-threading-and-invariants,playbook-crash-triage,goldfish-architecture}
+```
 ### 9. Crash Investigation, Triage & Automated Fixing (`crash`)
 End-to-end `qemu-next` crash discovery (`list-crashes`), `go/crash` bug linking (`link-bug`), CrashAdvisor minidump diagnostics, stack fingerprinting, Buganizer deduplication across open/closed tickets (`find-bug`), issue filing (`file-bug`), and autonomous AI fixing (`autofix`). See `emu-dev-cli docs playbook-crash-triage`.
 
@@ -391,10 +358,11 @@ emu-dev-cli sbom audit
 emu-dev-cli sbom diff /tmp/old.spdx.json /tmp/new.spdx.json
 ```
 
-### 12.7 Screencast Upload (`screencast`)
-Uploads `.mp4`, `.webm`, or `.mov` videos to `screencast.googleplex.com` (gLinux/gMac/gWindows via `gosso`):
+### 12.7 Screencast & SnipIt Upload (`screencast`, `snipit`)
+Uploads `.mp4`/`.webm`/`.mov` videos (`screencast`) or `.png`/`.jpg`/`.webp`/`.gif` screenshots (`snipit`) across gLinux/gMac/gWindows via `gosso`:
 ```bash
 emu-dev-cli screencast /tmp/demo.mp4 [--title "Title" --description "Notes" --dry-run]
+emu-dev-cli snipit /tmp/ui.png [--title "Title" --device-scale-factor 2 --dry-run]
 ```
 
 ### 12.8 Emulator User-Experience Stability & Soak Suite (`stability`)
@@ -405,6 +373,33 @@ emu-dev-cli stability run --target latest:emu-main-next --tier smoke
 emu-dev-cli stability compare stable latest:emu-main-next --tier smoke -o /tmp/stability_ab.json
 emu-dev-cli stability history --limit 20
 emu-dev-cli workflow qualify-stability init [--target latest:emu-main-next --tier smoke]
+```
+
+### 12.9 EmuTF Test-Loop Results (`emutf`)
+Forwards args to the `emutf_cli` prebuilt on gLinux (`boot-times`, `modules`, `regressions`, `results`, `archive`, `scheduler`, `perf`):
+```bash
+emu-dev-cli emutf boot-times --days=1 [--source=xts --loop=<loop>]
+emu-dev-cli --json emutf regressions
+emu-dev-cli emutf results --slowest --limit=5
+emu-dev-cli emutf -- --help
+```
+
+### 12.10 Distribution Zip Sizes (`distribution` / `dist-size`)
+Queries `emu-main-next`/`emu-main-dev`/`studio-main` zip sizes, lists largest packaged files, and publishes [go/aemu-distribution](http://go/aemu-distribution):
+```bash
+emu-dev-cli distribution sizes [--branch studio-main]
+emu-dev-cli distribution files --branch emu-main-next --platform linux_x64 --top 15
+emu-dev-cli distribution publish --collect --upload-gcs
+```
+
+### 12.11 Code Coverage & Code Health (`code-health`)
+Queries `emu-main-next` (Linux/macOS) & `studio-main` LCOV coverage, uncovered lines, history, and publishes [go/aemu-code-health](http://go/aemu-code-health):
+```bash
+emu-dev-cli code-health coverage [--platform macos]
+emu-dev-cli code-health uncovered goldfish/emulator/libs/file/file.cc
+emu-dev-cli code-health history goldfish --limit 25
+emu-dev-cli code-health excluded-tests
+emu-dev-cli code-health publish --upload-gcs
 ```
 
 ### 13. Common Natural Language Requests & Agent Action Mapping
@@ -434,6 +429,7 @@ emu-dev-cli workflow qualify-stability init [--target latest:emu-main-next --tie
 | _"List untriaged production qemu-next crashes from the last 7 days"_ | `emu-dev-cli crash list-crashes --unassigned-only --days 7` |
 | _"Associate Buganizer issue b/567125517 with crash signature virtio_gpu_rutabaga_load-e709a6ba in go/crash"_ | `emu-dev-cli crash link-bug "virtio_gpu_rutabaga_load-e709a6ba" b/567125517` |
 | _"Upload a screen recording to Screencast"_ | `emu-dev-cli screencast /tmp/demo.mp4 --title "Title"` |
+| _"Upload a screenshot to SnipIt"_ | `emu-dev-cli snipit /tmp/ui.png --title "Title"` |
 
 ---
 ## 🤖 Agent Autonomous Flakiness Remediation Protocol
