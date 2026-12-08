@@ -78,7 +78,6 @@ from commands.harness.review_targets import (
     parse_cl_identifier,
     parse_unified_diff_changed_lines,
     resolve_git_repo_dir,
-    sanitize_target_id,
     serialize_changed_lines,
 )
 from lib.commit_dialect_inputs import (
@@ -86,6 +85,7 @@ from lib.commit_dialect_inputs import (
     optional_repo_path,
     select_target_repo_path,
 )
+from lib.formal.receipt_schema import sanitize_target_id
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 
 MAX_SWARM_CONCURRENCY: int = 8

@@ -44,7 +44,8 @@ from commands.harness.review_swarm_status import (
     REVIEW_SWARM_SUBDIR,
     write_completed_swarm_status,
 )
-from commands.harness.review_targets import atomic_write_text, sanitize_target_id
+from commands.harness.review_targets import atomic_write_text
+from lib.formal.receipt_schema import sanitize_target_id
 from lib.formal.stage0_tree_checks_candidates import (
     IndexedBlockingCandidate,
     index_specialist_output_candidates,
