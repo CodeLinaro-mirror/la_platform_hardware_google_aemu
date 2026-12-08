@@ -3212,25 +3212,59 @@
     ><span class="pg-diff-mode-icon" aria-hidden="true">${isSbs ? "☷" : "☰"}</span> <span>${isSbs ? "Side-by-side" : "Unified"}</span></button>`;
   }
 
+  function buildSafePgHtmlPreviewSrcdoc(rawHtml) {
+    const text = String(rawHtml == null ? "" : rawHtml);
+    const previewApi =
+      (typeof window !== "undefined" && window && window.aemuPreview) ||
+      (typeof globalThis !== "undefined" && globalThis && globalThis.aemuPreview) ||
+      null;
+    if (previewApi && typeof previewApi.buildSandboxedHtmlSrcdoc === "function") {
+      try {
+        return String(previewApi.buildSandboxedHtmlSrcdoc(text));
+      } catch (_err) {
+        if (typeof console !== "undefined" && console && typeof console.warn === "function") {
+          console.warn("HTML preview sandbox failed:", _err);
+        }
+        // Fall through to fail-closed escaped error notice below.
+      }
+    }
+    const snippet = escapeHtml(text.slice(0, 4096));
+    return (
+      '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; base-uri \'none\'; form-action \'none\'; style-src \'unsafe-inline\'">' +
+      '</head><body style="margin:0;padding:12px;background:#111827;color:#fecaca;font-family:sans-serif;">' +
+      '<section class="aemu-sandbox-fallback" role="alert">' +
+      '<strong>HTML preview sandbox unavailable.</strong> ' +
+      '<span>Refusing to render unsandboxed raw HTML. Switch to Code Diff to inspect source.</span>' +
+      (snippet ? `<pre style="white-space:pre-wrap;margin-top:8px;color:#cbd5e1;">${snippet}</pre>` : "") +
+      "</section></body></html>"
+    );
+  }
+
   function renderPgHtmlStageHtml(clNum, ps, safeFile, safeFileId, side, viewport, oldSource, newSource, activeSource) {
+    // Preview iframes use `sandbox=""` (opaque unique origin) by design, so parent JS cannot read
+    // `contentDocument` to auto-size height; previews use CSS default height + the Expand toggle.
     if (side === "compare" && oldSource.hasOldLines && newSource.hasNewLines) {
+      const oldSrcdoc = buildSafePgHtmlPreviewSrcdoc(oldSource.text);
+      const newSrcdoc = buildSafePgHtmlPreviewSrcdoc(newSource.text);
       return `<div class="pg-md-compare-grid">
         <div class="pg-md-compare-col">
           <div class="pg-md-compare-col-header">Base (Old · ${oldSource.lineCount} lines)</div>
           <div class="pg-html-stage viewport-${escapeHtml(viewport)}">
-            <iframe class="pg-html-preview-iframe" id="pgHtmlIframeOld-${clNum}-${safeFileId}" sandbox="allow-same-origin" srcdoc="${escapeHtml(oldSource.text)}" title="HTML Preview (Base): ${safeFile}" onload="onPgHtmlPreviewIframeLoad(this, ${clNum}, '${safeFileId}')"></iframe>
+            <iframe class="pg-html-preview-iframe" id="pgHtmlIframeOld-${clNum}-${safeFileId}" sandbox="" srcdoc="${escapeHtml(oldSrcdoc)}" title="HTML Preview (Base): ${safeFile}"></iframe>
           </div>
         </div>
         <div class="pg-md-compare-col">
           <div class="pg-md-compare-col-header">Patchset ${ps} (New · ${newSource.lineCount} lines)</div>
           <div class="pg-html-stage viewport-${escapeHtml(viewport)}">
-            <iframe class="pg-html-preview-iframe" id="pgHtmlIframe-${clNum}-${safeFileId}" sandbox="allow-same-origin" srcdoc="${escapeHtml(newSource.text)}" title="HTML Preview (Patchset ${ps}): ${safeFile}" onload="onPgHtmlPreviewIframeLoad(this, ${clNum}, '${safeFileId}')"></iframe>
+            <iframe class="pg-html-preview-iframe" id="pgHtmlIframe-${clNum}-${safeFileId}" sandbox="" srcdoc="${escapeHtml(newSrcdoc)}" title="HTML Preview (Patchset ${ps}): ${safeFile}"></iframe>
           </div>
         </div>
       </div>`;
     }
+    const activeSrcdoc = buildSafePgHtmlPreviewSrcdoc(activeSource.text);
     return `<div class="pg-html-stage viewport-${escapeHtml(viewport)}" id="pgHtmlStage-${clNum}-${safeFileId}">
-      <iframe class="pg-html-preview-iframe" id="pgHtmlIframe-${clNum}-${safeFileId}" sandbox="allow-same-origin" srcdoc="${escapeHtml(activeSource.text)}" title="HTML Preview: ${safeFile}" onload="onPgHtmlPreviewIframeLoad(this, ${clNum}, '${safeFileId}')"></iframe>
+      <iframe class="pg-html-preview-iframe" id="pgHtmlIframe-${clNum}-${safeFileId}" sandbox="" srcdoc="${escapeHtml(activeSrcdoc)}" title="HTML Preview: ${safeFile}"></iframe>
     </div>`;
   }
 
@@ -3275,7 +3309,6 @@
         <span class="pg-md-stats-pill">${escapeHtml(statsParts.join(" · "))}</span>
         ${loadFullBtnHtml}
         <button type="button" class="pg-md-code-copy-btn" onclick="togglePgHtmlIframeExpand(event, ${clNum}, '${safeFileId}')" title="Toggle expanded iframe height">⤢ Expand</button>
-        <button type="button" class="pg-md-code-copy-btn" onclick="openPgHtmlPreviewInNewTab(event, ${clNum}, '${safeFile}', ${ps})" title="Open rendered HTML document in a new browser tab">↗ New Tab</button>
         <button type="button" class="pg-md-code-copy-btn" onclick="copyPgHtmlSource(event, ${clNum}, '${safeFile}', ${ps})" title="Copy raw HTML source to clipboard">📋 Copy HTML</button>
       </div>
     </div>`;
@@ -3386,22 +3419,6 @@
     return validPreset;
   }
 
-  function onPgHtmlPreviewIframeLoad(iframeEl, _clNum, _safeFileId) {
-    if (!iframeEl) return;
-    try {
-      const doc = iframeEl.contentDocument || (iframeEl.contentWindow && iframeEl.contentWindow.document);
-      if (doc && doc.documentElement) {
-        const h = Math.max(
-          doc.documentElement.scrollHeight || 0,
-          (doc.body && doc.body.scrollHeight) || 0
-        );
-        if (h > 300) {
-          iframeEl.style.height = `${Math.min(h + 24, 2400)}px`;
-        }
-      }
-    } catch (_e) {}
-  }
-
   function togglePgHtmlIframeExpand(event, clNum, safeFileId) {
     if (event) {
       if (typeof event.preventDefault === "function") event.preventDefault();
@@ -3409,33 +3426,22 @@
     }
     if (typeof document === "undefined") return false;
     const iframe = document.getElementById(`pgHtmlIframe-${clNum}-${safeFileId}`);
-    if (!iframe || !iframe.classList) return false;
-    const expanded = iframe.classList.toggle("is-expanded");
-    if (expanded) {
-      iframe.style.height = "1800px";
-    } else {
-      onPgHtmlPreviewIframeLoad(iframe, clNum, safeFileId);
-    }
+    const oldIframe = document.getElementById(`pgHtmlIframeOld-${clNum}-${safeFileId}`);
+    const primary = iframe && iframe.classList ? iframe : (oldIframe && oldIframe.classList ? oldIframe : null);
+    if (!primary) return false;
+    const expanded = primary.classList.toggle("is-expanded");
+    // `sandbox=""` denies `contentDocument` access (opaque origin), so collapse returns to CSS default height.
+    const nextHeight = expanded ? "1800px" : "";
+    [iframe, oldIframe].forEach(frameEl => {
+      if (!frameEl || !frameEl.classList) return;
+      if (frameEl !== primary) {
+        frameEl.classList.toggle("is-expanded", expanded);
+      }
+      if (frameEl.style) {
+        frameEl.style.height = nextHeight;
+      }
+    });
     return expanded;
-  }
-
-  function openPgHtmlPreviewInNewTab(event, clNum, filePath, ps) {
-    if (event) {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      if (typeof event.stopPropagation === "function") event.stopPropagation();
-    }
-    const num = Number(clNum || state.selectedClNumber || 0);
-    const bundle = state.diffsByCl && state.diffsByCl[num];
-    const fileObj = bundle && Array.isArray(bundle.files) ? bundle.files.find(f => f && f.file === filePath) : null;
-    const side = getPgHtmlPreviewSide(num, filePath);
-    const extracted = extractPgFileSourceFromDiff(fileObj || { file: filePath, lines: [] }, num, ps, side === "old" ? "old" : "new");
-    if (typeof Blob !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function" && typeof window !== "undefined" && typeof window.open === "function") {
-      const blob = new Blob([extracted.text], { type: "text/html;charset=utf-8" });
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, "_blank", "noopener,noreferrer");
-      return blobUrl;
-    }
-    return "";
   }
 
   function copyPgHtmlSource(event, clNum, filePath, ps) {
