@@ -38,6 +38,7 @@ from core.command import (
     LegacyCommandAdapter,
     STATUS_ERROR,
     STATUS_SUCCESS,
+    StrictArgumentParser,
     bind_command,
 )
 from core.context import (
@@ -221,6 +222,7 @@ __all__ = [
     "StateGateMode",
     "StepCompleted",
     "StepStarted",
+    "StrictArgumentParser",
     "SubprocessError",
     "SubprocessInvoked",
     "SubprocessRunner",

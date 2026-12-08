@@ -49,6 +49,7 @@ from core.shell_wrappers_specs import (
     WrapperOptionSpec,
     WrapperStep,
     WrapperUnwrapResult,
+    short_chars_from_flags,
 )
 from core.shell_wrappers_tables import (
     COMMAND_BUILTIN_SPEC,
@@ -94,6 +95,7 @@ __all__: Final[tuple[str, ...]] = (
     "extract_raw_filename",
     "extract_token_assignment",
     "normalize_executable_name",
+    "short_chars_from_flags",
     "token_path_text",
     "unwrap_command_prefix",
 )

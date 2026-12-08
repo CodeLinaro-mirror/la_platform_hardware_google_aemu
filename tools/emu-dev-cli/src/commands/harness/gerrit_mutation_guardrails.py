@@ -23,97 +23,211 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final
 
+from commands.harness.cli_guard_policy import (
+    find_unquoted_in_prefix,
+    shift_indices,
+)
 from commands.harness.curl_rest_classifier import (
-    CURL_GUARD_PREFIX,
     CurlRestRequestClassifier,
     is_curl_executable,
 )
-from commands.harness.gerrit_cli_guards import (
+from commands.harness.emu_cli_readonly_policy import unwrap_emu_cli_prefix
+from commands.harness.external_cli_guards import (
+    evaluate_chat_cli_command,
+    evaluate_critique_command,
+    evaluate_gerrilla_command,
+)
+from commands.harness.external_cli_tables import (
     CHAT_CLI_EXES,
     CRITIQUE_EXES,
     GERRILLA_EXES,
-    GERRIT_CLI_EXES,
-    evaluate_chat_cli_command,
-    evaluate_critique_command,
-    evaluate_gerrit_subcommand,
-    evaluate_gerrilla_command,
 )
-from commands.harness.upload_segment_checks import check_common_segment_security
-from commands.harness.upload_sibling_policy import (
+from commands.harness.gerrit_cli_guards import evaluate_gerrit_subcommand
+from commands.harness.gerrit_cli_tables import (
+    CURL_GUARD_PREFIX,
+    EMU_CLI_EXES,
+    GERRIT_CLI_EXES,
+)
+from commands.harness.shell_token_policy import (
+    HELP_FLAGS,
     normalize_exe_base,
-    strip_emu_cli_globals,
+    normalize_flag_args,
+    token_can_word_split,
+    token_has_word_expansion,
     token_is_dynamic,
 )
+from commands.harness.upload_segment_checks import check_common_segment_security
+from commands.harness.upload_sibling_policy import is_sudo_protected_executable
 from core.actor_policy import ActorPolicy, resolve_actor_policy
+from core.shell_lexer import ShellToken
 from core.shell_segments import (
     ScannedShellSegment,
     iter_normalized_shell_segments,
 )
+from core.shell_wrappers import PYTHON_BIN_RE, PYTHON_LAUNCHER_SPEC
 
 _REST_CLASSIFIER: Final[CurlRestRequestClassifier] = CurlRestRequestClassifier()
 
 
-def _dynamic_arg_indices(seg: ScannedShellSegment) -> frozenset[int]:
-    """Returns indices into `seg.argv[1:]` whose lexer tokens are dynamic."""
+def _curl_dynamic_arg_indices(seg: ScannedShellSegment) -> frozenset[int]:
+    """Returns `arg_tokens` indices dynamic for `curl` (keeps glob handling)."""
     return frozenset(
         idx for idx, tok in enumerate(seg.arg_tokens) if token_is_dynamic(tok))
 
 
-def _resolve_python_script(
+def _cli_dynamic_arg_indices(seg: ScannedShellSegment) -> frozenset[int]:
+    """Returns `arg_tokens` indices with expansion, glob, or brace expansion."""
+    return frozenset(
+        idx for idx, tok in enumerate(seg.arg_tokens)
+        if token_has_word_expansion(tok))
+
+
+def _unquoted_dynamic_arg_indices(seg: ScannedShellSegment) -> frozenset[int]:
+    """Returns `arg_tokens` indices vulnerable to IFS/glob/brace expansion."""
+    return frozenset(
+        idx for idx, tok in enumerate(seg.arg_tokens)
+        if token_can_word_split(tok))
+
+
+def _find_validated_python_script_idx(raw_tail: Sequence[str]) -> int | None:
+    """Returns index of the script token after `core.shell_wrappers` validation.
+
+    `core.shell_wrappers.consume_python_launcher` already flags any `-c`/`-m`/
+    `-`/unknown/dynamic option (`is_indirect_exec=True`, blocked fail-closed by
+    `check_common_segment_security`) and unwraps `repo`/`emu-dev-cli`/`__main__`
+    directly to `seg.executable`. Remaining non-indirect `PYTHON_BIN_RE`
+    invocations carry only static benign single-token flags (`-B`/`-u`/`-E`/
+    `-s`/`-I`/`-3`) or help/version query flags before the script path.
+    """
+    for idx, tok in enumerate(raw_tail):
+        if tok in PYTHON_LAUNCHER_SPEC.query_flags:
+            return None
+        if not tok.startswith("-"):
+            return idx
+    return None
+
+
+def _evaluate_emu_dev_cli_args(
+    command: str,
+    seg: ScannedShellSegment,
     tail: Sequence[str],
-) -> tuple[int, str, tuple[str, ...]] | None:
-    """Finds `(script_idx, normalized_name, script_tail)` in python `tail`."""
-    py_idx = 0
-    while py_idx < len(tail):
-        ptok = tail[py_idx]
-        if ptok == "--":
-            script_idx = py_idx + 1 if py_idx + 1 < len(tail) else None
-            break
-        if ptok in ("-W", "-X", "--check-hash-based-pycs"):
-            py_idx += 2
-            continue
-        if not ptok.startswith("-"):
-            script_idx = py_idx
-            break
-        py_idx += 1
-    else:
+    arg_tokens: Sequence[ShellToken],
+    actor_policy: ActorPolicy,
+    *,
+    allow_missing_notify_rewrite: bool,
+    cli_dyn_indices: frozenset[int],
+    unq_dyn_indices: frozenset[int],
+) -> tuple[bool, str] | None:
+    """Evaluates `emu-dev-cli` global flags and dispatches `gerrit`/`cr`."""
+    prefix = unwrap_emu_cli_prefix(tail, arg_tokens)
+    if prefix.saw_actor_policy:
+        return (
+            False,
+            f"{CURL_GUARD_PREFIX}: '--actor-policy' override in 'emu-dev-cli' "
+            "is prohibited.",
+        )
+    bad_tok = find_unquoted_in_prefix(
+        tail, prefix.consumed_globals, unq_dyn_indices)
+    if bad_tok is not None:
+        return (
+            False,
+            f"{CURL_GUARD_PREFIX}: Unquoted dynamic emu-dev-cli "
+            f"leading flag operand {bad_tok!r} is prohibited.",
+        )
+    if not prefix.rem:
         return None
-    if script_idx is None:
+    if not prefix.saw_separator and prefix.rem[0] in HELP_FLAGS:
         return None
-    s_norm = normalize_exe_base(tail[script_idx])
-    return (script_idx, s_norm, tuple(tail[script_idx + 1:]))
+    # Post-`--` args still dispatch `gerrit`/`cr` directly to
+    # `evaluate_gerrit_subcommand`, where `submit --help` stays allowed via
+    # `is_pure_help_args` (only `gerrit -- submit --help` stays blocked).
+    sub_raw = prefix.rem[0]
+    if sub_raw.startswith("-"):
+        return (
+            False,
+            f"{CURL_GUARD_PREFIX}: Unrecognized leading emu-dev-cli "
+            f"flag {sub_raw!r}.",
+        )
+    if prefix.subcmd_offset in cli_dyn_indices:
+        return (
+            False,
+            f"{CURL_GUARD_PREFIX}: Dynamic emu-dev-cli subcommand "
+            f"{sub_raw!r} is prohibited.",
+        )
+    if sub_raw.lower() in ("gerrit", "cr"):
+        offset = prefix.subcmd_offset + 1
+        return evaluate_gerrit_subcommand(
+            command,
+            seg,
+            prefix.rem[1:],
+            actor_policy,
+            allow_missing_notify_rewrite=allow_missing_notify_rewrite,
+            dynamic_indices=shift_indices(cli_dyn_indices, offset),
+            unquoted_dynamic_indices=shift_indices(unq_dyn_indices, offset),
+            is_emu_cli=True,
+            arg_tokens=arg_tokens[offset:],
+            saw_parent_separator=prefix.saw_separator,
+        )
+    return None
 
 
 def _dispatch_cli_target(
     command: str,
     seg: ScannedShellSegment,
     exe: str,
-    tail: Sequence[str],
+    raw_tail: Sequence[str],
+    cli_tail: Sequence[str],
+    arg_tokens: Sequence[ShellToken],
     actor_policy: ActorPolicy,
     *,
     allow_missing_notify_rewrite: bool,
-    dyn_indices: frozenset[int],
+    curl_dyn_indices: frozenset[int],
+    cli_dyn_indices: frozenset[int],
+    unq_dyn_indices: frozenset[int],
 ) -> tuple[bool, str] | None:
     """Dispatches a resolved CLI executable and args to its guardrail."""
+    if exe in EMU_CLI_EXES:
+        return _evaluate_emu_dev_cli_args(
+            command,
+            seg,
+            cli_tail,
+            arg_tokens,
+            actor_policy,
+            allow_missing_notify_rewrite=allow_missing_notify_rewrite,
+            cli_dyn_indices=cli_dyn_indices,
+            unq_dyn_indices=unq_dyn_indices,
+        )
     if is_curl_executable(exe):
         return _REST_CLASSIFIER.classify_invocation(
-            exe, tail, actor_policy, dynamic_indices=dyn_indices)
+            exe, raw_tail, actor_policy, dynamic_indices=curl_dyn_indices)
     if exe in GERRIT_CLI_EXES:
         return evaluate_gerrit_subcommand(
             command,
             seg,
-            tail,
+            cli_tail,
             actor_policy,
             allow_missing_notify_rewrite=allow_missing_notify_rewrite,
-            dynamic_indices=dyn_indices,
+            dynamic_indices=cli_dyn_indices,
+            unquoted_dynamic_indices=unq_dyn_indices,
+            arg_tokens=arg_tokens,
         )
     if exe in GERRILLA_EXES:
-        return evaluate_gerrilla_command(tail, actor_policy)
+        return evaluate_gerrilla_command(cli_tail, actor_policy)
     if exe in CRITIQUE_EXES:
         return evaluate_critique_command(
-            tail, actor_policy, dynamic_indices=dyn_indices)
+            cli_tail,
+            actor_policy,
+            dynamic_indices=cli_dyn_indices,
+            unquoted_dynamic_indices=unq_dyn_indices,
+        )
     if exe in CHAT_CLI_EXES:
-        return evaluate_chat_cli_command(exe, tail, actor_policy)
+        return evaluate_chat_cli_command(
+            exe,
+            cli_tail,
+            actor_policy,
+            dynamic_indices=cli_dyn_indices,
+            unquoted_dynamic_indices=unq_dyn_indices,
+        )
     return None
 
 
@@ -132,52 +246,58 @@ def _evaluate_segment_guards(
         return None
 
     exe = normalize_exe_base(seg.executable)
-    tail = seg.argv[1:]
-    dyn_indices = _dynamic_arg_indices(seg)
-
-    if exe == "emu-dev-cli":
-        rem, _ = strip_emu_cli_globals(tail)
-        if rem and rem[0].lower() in ("gerrit", "cr"):
-            offset = len(tail) - len(rem) + 1
-            sub_dyn = frozenset(
-                i - offset for i in dyn_indices if i >= offset)
-            return evaluate_gerrit_subcommand(
-                command,
-                seg,
-                rem[1:],
-                actor_policy,
-                allow_missing_notify_rewrite=allow_missing_notify_rewrite,
-                dynamic_indices=sub_dyn,
-            )
-        return None
+    raw_tail = seg.argv[1:]
+    cli_tail = normalize_flag_args(raw_tail, seg.arg_tokens)
+    curl_dyn = _curl_dynamic_arg_indices(seg)
+    cli_dyn = _cli_dynamic_arg_indices(seg)
+    unq_dyn = _unquoted_dynamic_arg_indices(seg)
 
     direct = _dispatch_cli_target(
         command,
         seg,
         exe,
-        tail,
+        raw_tail,
+        cli_tail,
+        seg.arg_tokens,
         actor_policy,
         allow_missing_notify_rewrite=allow_missing_notify_rewrite,
-        dyn_indices=dyn_indices,
+        curl_dyn_indices=curl_dyn,
+        cli_dyn_indices=cli_dyn,
+        unq_dyn_indices=unq_dyn,
     )
-    if direct is not None:
+    if direct is not None or exe in EMU_CLI_EXES:
         return direct
 
-    if exe.startswith(("python", "py")) and tail:
-        resolved = _resolve_python_script(tail)
-        if resolved is None:
+    if PYTHON_BIN_RE.match(exe) and raw_tail:
+        script_idx = _find_validated_python_script_idx(raw_tail)
+        if script_idx is None:
             return None
-        script_idx, s_norm, s_tail = resolved
-        sub_dyn = frozenset(
-            i - (script_idx + 1) for i in dyn_indices if i > script_idx)
+        if script_idx in cli_dyn:
+            return (
+                False,
+                f"{CURL_GUARD_PREFIX}: Dynamic/glob/brace Python script path "
+                f"{raw_tail[script_idx]!r} is prohibited.",
+            )
+        s_norm = normalize_exe_base(raw_tail[script_idx])
+        if seg.wrapped_by_sudo and is_sudo_protected_executable(s_norm):
+            return (
+                False,
+                f"{CURL_GUARD_PREFIX}: Wrapping {raw_tail[script_idx]!r} with "
+                "'sudo' via Python launcher is prohibited.",
+            )
+        offset = script_idx + 1
         return _dispatch_cli_target(
             command,
             seg,
             s_norm,
-            s_tail,
+            raw_tail[offset:],
+            cli_tail[offset:],
+            seg.arg_tokens[offset:],
             actor_policy,
             allow_missing_notify_rewrite=False,
-            dyn_indices=sub_dyn,
+            curl_dyn_indices=shift_indices(curl_dyn, offset),
+            cli_dyn_indices=shift_indices(cli_dyn, offset),
+            unq_dyn_indices=shift_indices(unq_dyn, offset),
         )
     return None
 
@@ -198,10 +318,11 @@ def evaluate_gerrit_mutation_command(
     """
     if not command:
         return None
-    policy = actor_policy if actor_policy is not None else resolve_actor_policy(
-    )
-    segs = (tuple(segments) if segments is not None else tuple(
-        iter_normalized_shell_segments(command, initial_cwd=initial_cwd)))
+    policy = (
+        actor_policy if actor_policy is not None else resolve_actor_policy())
+    segs = (
+        tuple(segments) if segments is not None else tuple(
+            iter_normalized_shell_segments(command, initial_cwd=initial_cwd)))
     last_allow: str | None = None
     for seg in segs:
         verdict = _evaluate_segment_guards(

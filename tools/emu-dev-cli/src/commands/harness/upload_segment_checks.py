@@ -18,6 +18,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final, Optional
 
+from commands.harness.gerrit_cli_tables import (
+    EMU_CLI_EXES,
+    GERRIT_CLI_EXES,
+)
 from commands.harness.git_global_scan import (
     scan_git_global_tokens,
     token_has_unquoted_attached_tilde,
@@ -168,7 +172,11 @@ def check_common_segment_security(
         return (False,
                 f"{prefix}: Tainted or incomplete security environment state "
                 f"in {seg.raw_text.strip()!r}.")
-    if contains_actor_policy_flag(seg.argv[1:]):
+    exe_base = normalize_exe_base(seg.executable)
+    actor_tokens = (
+        seg.arg_tokens if exe_base in (EMU_CLI_EXES | GERRIT_CLI_EXES) else None
+    )
+    if contains_actor_policy_flag(seg.argv[1:], actor_tokens):
         return (False, f"{prefix}: Passing '--actor-policy' override flag is "
                 "prohibited; actor policy is derived strictly from kernel UID "
                 "and active credentials.")

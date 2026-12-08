@@ -32,6 +32,14 @@ META_KEY_ALREADY_RENDERED = "_already_rendered"
 COMMAND_INSTANCE_ATTR = "_command_instance"
 
 
+class StrictArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser propagating `allow_abbrev=False` to all subparsers."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
 def _coerce_exit_code(code: Any) -> int:
     """Converts a SystemExit code attribute into a canonical integer exit code."""
     if code is None:
@@ -181,7 +189,7 @@ class Command(ABC, Generic[TArgs, TResult]):
                 f"Command class {type(self).__name__} must define a non-empty 'name'.",
                 remediation="Set the class attribute `name = '<subcommand>'` on the Command subclass.",
             )
-        kwargs: dict[str, Any] = {"help": self.help_text}
+        kwargs: dict[str, Any] = {"help": self.help_text, "allow_abbrev": False}
         if self.aliases:
             kwargs["aliases"] = list(self.aliases)
         if self.description:
