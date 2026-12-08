@@ -55,15 +55,26 @@ def _execute_gcs_http(
     method: str,
     data: bytes | None,
     content_type: str | None,
+    action: str,
+    uri: str,
 ) -> bytes:
     headers = {"Authorization": f"Bearer {token}"}
     if content_type:
         headers["Content-Type"] = content_type
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    with urllib.request.urlopen(
-        req, context=get_ssl_context(), timeout=60
-    ) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(
+            req, context=get_ssl_context(), timeout=60
+        ) as resp:
+            return resp.read()
+    except urllib.error.HTTPError:
+        raise
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", None) or exc
+        raise RuntimeError(
+            f"GCS {action} failed for {uri} (network error: {reason}). "
+            "Check network or proxy access to storage.googleapis.com, then retry."
+        ) from exc
 
 
 def _gcs_request(
@@ -93,6 +104,8 @@ def _gcs_request(
             method=method,
             data=data,
             content_type=content_type,
+            action=action,
+            uri=uri,
         )
     except urllib.error.HTTPError as first_exc:
         fallback = (
@@ -109,6 +122,8 @@ def _gcs_request(
                 method=method,
                 data=data,
                 content_type=content_type,
+                action=action,
+                uri=uri,
             )
         except urllib.error.HTTPError as retry_exc:
             raise _format_gcs_http_error(action, uri, retry_exc) from retry_exc

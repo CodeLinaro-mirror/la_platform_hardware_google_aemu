@@ -20,7 +20,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from core.errors import EmuCliError
+from core.errors import AuthError, EmuCliError
 from lib.dashboard_sidebar import upload_gcs_object, utc_now_z
 
 from .ab_history import collect_emu_coverage_history
@@ -61,8 +61,13 @@ def _build_emu_platform_payload(
     history_limit: int,
     upload_history_gcs: bool,
     gcs_bucket: str,
+    pending_on_artifact_error: bool = False,
 ) -> dict[str, Any]:
-    """Resolves LCOV and history for a single emu-main-next platform."""
+    """Resolves LCOV and history for a single emu-main-next platform.
+
+    With `pending_on_artifact_error`, a missing or unreadable coverage artifact
+    marks the platform pending; auth, history and upload failures still raise.
+    """
     is_macos = platform == PLATFORM_MACOS
     target = (
         DEFAULT_EMU_MACOS_TARGET if is_macos else DEFAULT_EMU_LINUX_TARGET
@@ -72,14 +77,26 @@ def _build_emu_platform_payload(
     )
     suite_pill = "238 suites" if is_macos else "244 suites"
 
-    emu_lcov, emu_meta = resolve_emu_lcov_path(
-        build_id=build_id,
-        local_lcov=local_lcov,
-        target=target,
-        token=token,
-        cache_dir=cache_dir,
-    )
-    emu_files = parse_lcov(emu_lcov, normalize_emu_path)
+    try:
+        emu_lcov, emu_meta = resolve_emu_lcov_path(
+            build_id=build_id,
+            local_lcov=local_lcov,
+            target=target,
+            token=token,
+            cache_dir=cache_dir,
+        )
+        emu_files = parse_lcov(emu_lcov, normalize_emu_path)
+    except AuthError:
+        raise
+    except (EmuCliError, RuntimeError, OSError, ValueError) as exc:
+        if not pending_on_artifact_error:
+            raise
+        label = "macOS" if is_macos else "Linux"
+        LOGGER.warning("Marking %s coverage pending: %s", label, exc)
+        return {
+            "status": "pending",
+            "message": f"{label} coverage artifact could not be loaded: {exc}",
+        }
     current_hist_entry = summarize_lcov_for_history(
         emu_files,
         build_id=str(emu_meta["build_id"]),
@@ -205,23 +222,17 @@ def build_dashboard_payload(
         gcs_bucket=gcs_bucket,
     )
 
-    try:
-        emu_macos = _build_emu_platform_payload(
-            platform=PLATFORM_MACOS,
-            build_id=macos_build_id,
-            local_lcov=macos_local_lcov,
-            token=token,
-            cache_dir=cache_dir,
-            history_limit=history_limit,
-            upload_history_gcs=upload_history_gcs,
-            gcs_bucket=gcs_bucket,
-        )
-    except (EmuCliError, RuntimeError, OSError, ValueError) as exc:
-        LOGGER.warning("Marking macOS coverage pending: %s", exc)
-        emu_macos = {
-            "status": "pending",
-            "message": f"macOS coverage artifact could not be loaded: {exc}",
-        }
+    emu_macos = _build_emu_platform_payload(
+        platform=PLATFORM_MACOS,
+        build_id=macos_build_id,
+        local_lcov=macos_local_lcov,
+        token=token,
+        cache_dir=cache_dir,
+        history_limit=history_limit,
+        upload_history_gcs=upload_history_gcs,
+        gcs_bucket=gcs_bucket,
+        pending_on_artifact_error=True,
+    )
 
     adh_meta = read_json_dict_safe(adh_dir / "adh_coverage_summary.json")
     studio_linux = _build_studio_linux_payload(adh_dir, adh_meta)
