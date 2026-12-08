@@ -27,6 +27,36 @@ pub(crate) fn parse_netsim_capture_list(output: &str) -> Result<Vec<CaptureRow>,
     Ok(rows)
 }
 
+fn is_adb_serial_suffix(s: &str) -> bool {
+    if let Some(port) = s.strip_prefix("emulator-") {
+        return !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    }
+    if s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if let Some((host, port)) = s.rsplit_once(':') {
+        return !host.is_empty()
+            && !host.chars().all(|c| c.is_ascii_digit())
+            && !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+/// Splits a trailing ` (<adb_serial>)` suffix appended by `netsim capture list`
+/// into `(device_name, Some(adb_serial))`, leaving bare or non-serial
+/// parenthesized device names unchanged.
+fn split_capture_device_label(raw: &str) -> (String, Option<String>) {
+    if let Some(without_close) = raw.strip_suffix(')') {
+        if let Some((prefix, inner)) = without_close.rsplit_once(" (") {
+            if !prefix.is_empty() && is_adb_serial_suffix(inner) {
+                return (prefix.to_string(), Some(inner.to_string()));
+            }
+        }
+    }
+    (raw.to_string(), None)
+}
+
 fn parse_pipe_capture_row(line: &str) -> Option<CaptureRow> {
     if !line.contains('|') {
         return None;
@@ -36,9 +66,11 @@ fn parse_pipe_capture_row(line: &str) -> Option<CaptureRow> {
         return None;
     };
     let id = id_str.parse::<u32>().ok()?;
+    let (device_name, adb_serial) = split_capture_device_label(dev);
     Some(CaptureRow {
         id,
-        device_name: dev.to_string(),
+        device_name,
+        adb_serial,
         chip_kind: normalize_chip_kind(raw_kind),
         raw_chip_kind: raw_kind.to_string(),
         state: state.to_lowercase(),
@@ -59,13 +91,15 @@ fn parse_whitespace_capture_row(line: &str) -> Option<CaptureRow> {
     let timestamp = parts[parts.len() - 3].to_string();
     let state = parts[parts.len() - 4].to_lowercase();
     let raw_chip_kind = parts[parts.len() - 5].to_string();
-    let device_name = parts[1..parts.len() - 5].join(" ");
-    if (state != "on" && state != "off") || device_name.is_empty() {
+    let raw_device_label = parts[1..parts.len() - 5].join(" ");
+    if (state != "on" && state != "off") || raw_device_label.is_empty() {
         return None;
     }
+    let (device_name, adb_serial) = split_capture_device_label(&raw_device_label);
     Some(CaptureRow {
         id,
         device_name,
+        adb_serial,
         chip_kind: normalize_chip_kind(&raw_chip_kind),
         raw_chip_kind,
         state,
@@ -87,10 +121,14 @@ pub(crate) fn simulate_netsim_capture_filter(
         .filter(|r| {
             let hay_id = r.id.to_string().to_uppercase();
             let hay_dev = r.device_name.to_uppercase();
+            let hay_serial = r.adb_serial.as_deref().unwrap_or("").to_uppercase();
             let hay_kind = r.raw_chip_kind.to_uppercase();
-            up_pats
-                .iter()
-                .all(|p| hay_id.contains(p) || hay_dev.contains(p) || hay_kind.contains(p))
+            up_pats.iter().all(|p| {
+                hay_id.contains(p)
+                    || hay_dev.contains(p)
+                    || hay_serial.contains(p)
+                    || hay_kind.contains(p)
+            })
         })
         .cloned()
         .collect()
@@ -105,8 +143,11 @@ pub(crate) fn select_safe_capture_patterns(
         return None;
     }
     if let Some(tr) = target_row {
-        let pats =
+        let mut pats =
             vec![tr.id.to_string(), target_device_name.to_string(), tr.raw_chip_kind.clone()];
+        if let Some(serial) = tr.adb_serial.as_deref().filter(|s| !s.is_empty()) {
+            pats.push(serial.to_string());
+        }
         let matched = simulate_netsim_capture_filter(rows, &pats);
         if !matched.is_empty()
             && matched.iter().all(|m| m.device_name == target_device_name && m.id == tr.id)
@@ -138,11 +179,14 @@ pub(crate) fn select_safe_disable_patterns(
     if rows.is_empty() || target_device_name.is_empty() {
         return None;
     }
-    let pats = vec![
+    let mut pats = vec![
         target_row.id.to_string(),
         target_device_name.to_string(),
         target_row.raw_chip_kind.clone(),
     ];
+    if let Some(serial) = target_row.adb_serial.as_deref().filter(|s| !s.is_empty()) {
+        pats.push(serial.to_string());
+    }
     let matched = simulate_netsim_capture_filter(rows, &pats);
     let hits_target =
         matched.iter().any(|m| m.device_name == target_device_name && m.id == target_row.id);
