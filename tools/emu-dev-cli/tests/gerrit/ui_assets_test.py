@@ -17,15 +17,17 @@
 from __future__ import annotations
 
 from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
 import urllib.request
+
+from testlib.node_runner import resolve_node_bin
 
 from commands.gerrit.handlers.ui_handler import (
     make_gerrit_ui_handler,
@@ -35,6 +37,7 @@ from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 from commands.gerrit.services.ui_assets import (
     ASSET_ROUTE_APP_JS,
     ASSET_ROUTE_CSS,
+    ASSET_ROUTE_PREVIEW_SANDBOX_JS,
     ASSET_ROUTE_REACT_JS,
     IMMUTABLE_ASSET_CACHE_CONTROL,
     REACT_BUNDLE_FILENAME,
@@ -48,30 +51,18 @@ from commands.gerrit.services.ui_assets import (
     list_gerrit_ui_partial_paths,
     load_gerrit_ui_app_js,
     load_gerrit_ui_css,
+    load_gerrit_ui_preview_sandbox_js,
     load_gerrit_ui_react_bundle,
 )
 from commands.gerrit.sidecar_updater import collect_installed_gerrit_blobs
+from core.web import preview_sandbox_spec
 from core.web.handler import CONTENT_TYPE_CSS, CONTENT_TYPE_JS
 from install.installer import copy_src_to_release_lib
+from install.plugin_bundle_stamp import WATCHED_CLI_SRC_RELPATHS
 
 
 def _resolve_node_bin(test_case: unittest.TestCase) -> str | None:
-    node_env = os.environ.get("NODE_BIN", "").strip()
-    test_srcdir = os.environ.get("TEST_SRCDIR", "").strip()
-    if node_env:
-        candidates = [node_env]
-        if test_srcdir:
-            rel = node_env[len("external/") :] if node_env.startswith("external/") else node_env
-            candidates.insert(0, os.path.join(test_srcdir, rel))
-            candidates.append(os.path.join(test_srcdir, "_main", node_env))
-        for cand in candidates:
-            if os.path.isfile(cand):
-                return os.path.abspath(cand)
-        test_case.fail(
-            f"Failed to resolve hermetic Node binary from NODE_BIN={node_env!r} "
-            f"(TEST_SRCDIR={test_srcdir!r})."
-        )
-    return shutil.which("node") or ("/usr/bin/node" if os.path.exists("/usr/bin/node") else None)
+    return resolve_node_bin(test_case, fail_under_bazel=True)
 
 
 def _check_css_brace_balance(css_text: str) -> tuple[int, int, str]:
@@ -165,6 +156,7 @@ class GerritUiAssetsTest(unittest.TestCase):
             raw = tpl_path.read_text(encoding="utf-8")
             linked = assemble_gerrit_ui_html(raw, tpl_path, v1, inline_assets=False)
             self.assertIn(f'<link rel="stylesheet" href="{ASSET_ROUTE_CSS}?v={v1}">', linked)
+            self.assertIn(f'<script src="{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={v1}"></script>', linked)
             self.assertIn(f'<script src="{ASSET_ROUTE_REACT_JS}?v={v1}"></script>', linked)
             self.assertIn(f'<script src="{ASSET_ROUTE_APP_JS}?v={v1}"></script>', linked)
             self.assertIn('<div id="pgDialogs">测试_🚀_é</div>', linked)
@@ -173,9 +165,11 @@ class GerritUiAssetsTest(unittest.TestCase):
             inlined = assemble_gerrit_ui_html(raw, tpl_path, v1, inline_assets=True)
             self.assertIn("<style>", inlined)
             self.assertIn("--pg-accent: #1a73e8;", inlined)
+            self.assertIn("aemuPreview", inlined)
             self.assertIn("window.__AEMU_GERRIT_REACT__", inlined)
             self.assertIn("function bootApp()", inlined)
             self.assertNotIn(ASSET_ROUTE_CSS, inlined)
+            self.assertNotIn(f'src="{ASSET_ROUTE_PREVIEW_SANDBOX_JS}', inlined)
 
             # Updating a modular CSS file must change the computed UI version hash.
             (tpl_path.parent.parent / "ui" / "gerrit" / "styles" / "01_layout.css").write_text(
@@ -222,15 +216,17 @@ class GerritUiAssetsTest(unittest.TestCase):
                     ) as resp:
                         index_html = resp.read().decode("utf-8")
                     self.assertIn(f"{ASSET_ROUTE_CSS}?v={expected_v}", index_html)
+                    self.assertIn(f"{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={expected_v}", index_html)
                     self.assertIn(f"{ASSET_ROUTE_REACT_JS}?v={expected_v}", index_html)
                     self.assertIn(f"{ASSET_ROUTE_APP_JS}?v={expected_v}", index_html)
                     self.assertIn('"viewer": "dev@google.com"', index_html)
 
                     # 2. Static asset routes are public (no token needed) and set immutable cache on version match.
-                    for route, expected_ct, expected_snippet in (
-                        (ASSET_ROUTE_CSS, CONTENT_TYPE_CSS, "--pg-accent"),
-                        (ASSET_ROUTE_REACT_JS, CONTENT_TYPE_JS, "__AEMU_GERRIT_REACT__"),
-                        (ASSET_ROUTE_APP_JS, CONTENT_TYPE_JS, "bootApp"),
+                    for route, expected_ct, expected_snippet, expect_unicode in (
+                        (ASSET_ROUTE_CSS, CONTENT_TYPE_CSS, "--pg-accent", True),
+                        (ASSET_ROUTE_PREVIEW_SANDBOX_JS, CONTENT_TYPE_JS, "buildSandboxedHtmlSrcdoc", False),
+                        (ASSET_ROUTE_REACT_JS, CONTENT_TYPE_JS, "__AEMU_GERRIT_REACT__", True),
+                        (ASSET_ROUTE_APP_JS, CONTENT_TYPE_JS, "bootApp", True),
                     ):
                         with urllib.request.urlopen(
                             f"http://127.0.0.1:{port}{route}?v={expected_v}", timeout=5
@@ -241,7 +237,8 @@ class GerritUiAssetsTest(unittest.TestCase):
                                 resp.headers.get("Cache-Control"), IMMUTABLE_ASSET_CACHE_CONTROL
                             )
                             self.assertIn(expected_snippet, body)
-                            self.assertIn("测试_🚀_é", body)
+                            if expect_unicode:
+                                self.assertIn("测试_🚀_é", body)
 
                         # Mismatched or absent `?v=` falls back to `no-store`.
                         with urllib.request.urlopen(
@@ -282,7 +279,15 @@ class GerritUiAssetsTest(unittest.TestCase):
                 self.assertIn("测试_🚀_é@google.com", standalone)
 
     def test_checked_in_react_bundle_is_multiline_and_under_readline_limit(self) -> None:
+        from ui.gerrit.build_bundle import BUNDLE_FILE_HEADER
+
         tpl_path = get_gerrit_ui_template_path("polygerrit")
+        raw_bundle = get_gerrit_ui_react_bundle_path(tpl_path).read_text(encoding="utf-8")
+        self.assertTrue(
+            raw_bundle.startswith(BUNDLE_FILE_HEADER),
+            "Checked-in gerrit_ui_react.bundle.js must preserve the 2-line BUNDLE_FILE_HEADER "
+            "generated by src/ui/gerrit/build_bundle.py.",
+        )
         bundle_js = load_gerrit_ui_react_bundle(tpl_path)
         self.assertIn("AemuGerritReact", bundle_js)
         lines = bundle_js.splitlines()
@@ -315,6 +320,7 @@ class GerritUiAssetsTest(unittest.TestCase):
         # Live HTTP shell expands HTML partials (~110 KB) but links CSS/React/JS externally.
         self.assertLess(len(linked_html.encode("utf-8")), 200_000)
         self.assertIn(f"{ASSET_ROUTE_CSS}?v=", linked_html)
+        self.assertIn(f"{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v=", linked_html)
         self.assertIn(f"{ASSET_ROUTE_REACT_JS}?v=", linked_html)
         self.assertIn(f"{ASSET_ROUTE_APP_JS}?v=", linked_html)
         self.assertNotIn("<style>", linked_html)
@@ -386,6 +392,144 @@ class GerritUiAssetsTest(unittest.TestCase):
             "tools/emu-dev-cli/src/ui/gerrit/scripts/14_shortcuts_scroll_code_viewer_and_boot.js",
             blobs,
         )
+
+    def test_preview_sandbox_spec_edits_update_version_and_served_js(self) -> None:
+        """Editing `whatwg_sandbox_spec.json` updates both version hash and served JS."""
+        base_spec = json.loads(
+            preview_sandbox_spec.get_spec_path().read_text(encoding="utf-8")
+        )
+        with tempfile.TemporaryDirectory(prefix="gerrit_spec_live_") as tmp:
+            root = Path(tmp)
+            tpl_path = self._create_mock_src_tree(root)
+            spec_path = root / "whatwg_sandbox_spec.json"
+            v1_spec = dict(base_spec)
+            v1_spec["textPreviewCss"] = "pre { color: #111111; } /* marker-v1 */"
+            spec_path.write_text(json.dumps(v1_spec), encoding="utf-8")
+            initial_stat = spec_path.stat()
+
+            mock_service = MagicMock()
+            mock_service.default_viewer = "dev@google.com"
+
+            with patch(
+                "core.web.preview_sandbox_spec.get_spec_path",
+                return_value=spec_path,
+            ), patch(
+                "commands.gerrit.handlers.ui_handler.get_gerrit_ui_template_path",
+                return_value=tpl_path,
+            ), patch(
+                "commands.gerrit.services.diff_parser.get_gerrit_ui_template_path",
+                return_value=tpl_path,
+            ):
+                v1 = compute_gerrit_ui_assets_version(tpl_path)
+                js_v1 = load_gerrit_ui_preview_sandbox_js()
+                self.assertIn("marker-v1", js_v1)
+                self.assertIn("marker-v1", preview_sandbox_spec.load_whatwg_sandbox_spec().text_preview_css)
+
+                handler_cls = make_gerrit_ui_handler(mock_service, ui_token="tok-live")
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+                port = httpd.server_address[1]
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={v1}",
+                        timeout=5,
+                    ) as resp:
+                        body_v1 = resp.read().decode("utf-8")
+                        self.assertEqual(
+                            resp.headers.get("Cache-Control"),
+                            IMMUTABLE_ASSET_CACHE_CONTROL,
+                        )
+                    self.assertIn("marker-v1", body_v1)
+
+                    # Overwrite with same byte length and preserved mtime_ns to prove
+                    # `/preview_sandbox.js` never serves a stale cached spec JSON.
+                    v2_spec = dict(base_spec)
+                    v2_spec["textPreviewCss"] = "pre { color: #222222; } /* marker-v2 */"
+                    spec_path.write_text(json.dumps(v2_spec), encoding="utf-8")
+                    os.utime(
+                        spec_path,
+                        ns=(initial_stat.st_atime_ns, initial_stat.st_mtime_ns),
+                    )
+                    v2 = compute_gerrit_ui_assets_version(tpl_path)
+                    self.assertNotEqual(v1, v2)
+
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={v2}",
+                        timeout=5,
+                    ) as resp:
+                        body_v2 = resp.read().decode("utf-8")
+                        self.assertEqual(
+                            resp.headers.get("Cache-Control"),
+                            IMMUTABLE_ASSET_CACHE_CONTROL,
+                        )
+                    self.assertIn("marker-v2", body_v2)
+                    self.assertNotIn("marker-v1", body_v2)
+
+                    # Stale `?v=<v1>` now falls back to `no-store`.
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}{ASSET_ROUTE_PREVIEW_SANDBOX_JS}?v={v1}",
+                        timeout=5,
+                    ) as resp:
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+                    # Distinct mtime/size also refreshes `load_whatwg_sandbox_spec()`.
+                    v3_spec = dict(base_spec)
+                    v3_spec["textPreviewCss"] = (
+                        "pre { color: #333333; } /* marker-v3-extended */"
+                    )
+                    spec_path.write_text(json.dumps(v3_spec), encoding="utf-8")
+                    self.assertIn(
+                        "marker-v3-extended",
+                        preview_sandbox_spec.load_whatwg_sandbox_spec().text_preview_css,
+                    )
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
+    def test_plugin_bundle_stamp_watches_all_core_web_files(self) -> None:
+        """Guards `WATCHED_CLI_SRC_RELPATHS` against omitting `src/core/web/` files."""
+        core_web_dir = preview_sandbox_spec.get_spec_path().parent
+        expected = {
+            f"core/web/{p.name}"
+            for p in core_web_dir.iterdir()
+            if p.is_file()
+            and p.name != "__init__.py"
+            and p.suffix in {".py", ".js", ".json"}
+        }
+        self.assertIn("core/web/asset_inliner.py", WATCHED_CLI_SRC_RELPATHS)
+        missing = sorted(expected - set(WATCHED_CLI_SRC_RELPATHS))
+        self.assertEqual(missing, [], f"Unwatched src/core/web/ files: {missing}")
+
+    def test_resolve_node_bin_error_messages_branch_on_bazel_sandbox(self) -> None:
+        """Missing `node` uses Bazel message under TEST_SRCDIR and host advice outside."""
+        real_exists = os.path.exists
+        def _no_usr_node(path: str) -> bool:
+            return False if path == "/usr/bin/node" else real_exists(path)
+
+        with patch.dict(os.environ, {"NODE_BIN": "", "TEST_SRCDIR": ""}, clear=False), \
+             patch("shutil.which", return_value=None), \
+             patch("os.path.exists", side_effect=_no_usr_node):
+            self.assertIsNone(resolve_node_bin(fail_under_bazel=True))
+            with self.assertRaises(RuntimeError) as host_ctx:
+                resolve_node_bin(fail_when_missing=True)
+            host_msg = str(host_ctx.exception)
+            self.assertIn("PATH", host_msg)
+            self.assertIn("NODE_BIN", host_msg)
+            self.assertNotIn("Bazel test sandbox", host_msg)
+            self.assertNotIn("@rules_nodejs", host_msg)
+
+        with patch.dict(
+            os.environ,
+            {"NODE_BIN": "", "TEST_SRCDIR": "/fake/runfiles"},
+            clear=False,
+        ), patch("shutil.which", return_value=None), \
+           patch("os.path.exists", side_effect=_no_usr_node):
+            with self.assertRaises(AssertionError) as bazel_ctx:
+                _resolve_node_bin(self)
+            bazel_msg = str(bazel_ctx.exception)
+            self.assertIn("Bazel test sandbox", bazel_msg)
+            self.assertIn("@rules_nodejs//nodejs:current_node_toolchain", bazel_msg)
 
 
 if __name__ == "__main__":
