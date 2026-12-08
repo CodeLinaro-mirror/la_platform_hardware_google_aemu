@@ -65,15 +65,28 @@ WATCHED_CLI_SRC_RELPATHS: tuple[str, ...] = (
     "templates/gerrit_ui_react.bundle.js",
     "commands/gerrit/ui_server.py",
     "commands/gerrit/handlers/ui_handler.py",
+    "commands/gerrit/handlers/ui_request_helpers.py",
     "commands/gerrit/services/ui_assets.py",
     "commands/gerrit/presubmit_targets.py",
     "commands/gerrit/ai_analysis.py",
+    "commands/gerrit/ai_analysis_schema.py",
     "commands/gerrit/sidecar_updater.py",
+    "commands/harness/formal_receipt_status.py",
+    "commands/harness/review_swarm_status.py",
     "core/web/security.py",
     "core/web/router.py",
     "core/web/assets.py",
     "core/web/handler.py",
     "core/web/agent_proxy.py",
+    "core/web/asset_inliner.py",
+    "core/web/preview_sandbox.py",
+    "core/web/preview_sandbox_client.js",
+    "core/web/preview_sandbox_css.py",
+    "core/web/preview_sandbox_markdown.py",
+    "core/web/preview_sandbox_scanners.py",
+    "core/web/preview_sandbox_spec.py",
+    "core/web/preview_sandbox_tokenizer.py",
+    "core/web/whatwg_sandbox_spec.json",
     "core/web/server.py",
     "lib/web_security.py",
 )
@@ -100,6 +113,9 @@ STAMP_DIGEST_HEX_LEN: int = 16
 REFRESH_DUE: RefreshState = "due"
 REFRESH_NOT_DUE: RefreshState = "not_due"
 REFRESH_UNKNOWN: RefreshState = "unknown"
+# Fallback where group/other mode bits are rejected, e.g. the x20-backed
+# `~/.gemini/config` of Otto capsules, which only accepts 0600 and 0700.
+PLUGIN_OWNER_ONLY_EXECUTABLE_MODE: int = 0o700
 
 
 @dataclass(frozen=True)
@@ -111,6 +127,7 @@ class PluginBundleSpec:
     sidecar_web_security_relpath: str
     reusable_libs_catalog: Sequence[Any]
     executable_mode: int = 0o755
+    owner_only_executable_mode: int = PLUGIN_OWNER_ONLY_EXECUTABLE_MODE
 
 
 class BundleProblem(NamedTuple):
@@ -177,6 +194,14 @@ def is_valid_skill_dir_name(name: object) -> bool:
     """Returns True iff `name` is a single lowercase snake_case ASCII name."""
     return isinstance(name,
                       str) and SKILL_DIR_NAME_RE.fullmatch(name) is not None
+
+
+def normalize_skill_dir_slug(name: object) -> str | None:
+    """Normalizes kebab/snake skill slugs via `is_valid_skill_dir_name`."""
+    if not isinstance(name, str):
+        return None
+    candidate = name.replace("-", "_")
+    return candidate if is_valid_skill_dir_name(candidate) else None
 
 
 def extract_base_version(raw_version: object) -> str | None:

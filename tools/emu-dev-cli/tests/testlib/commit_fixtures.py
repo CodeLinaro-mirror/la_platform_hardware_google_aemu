@@ -28,7 +28,6 @@ _TRAILER_SAMPLE_VALUES: dict[str, str] = {
     "AGY": "1",
     "CONV": "abc",
     "CONVERSATION": "conv-123",
-    "ORIGINAL_AUTHOR": "bot",
     "TAG": "agy",
 }
 UNIVERSAL_FORBIDDEN_TRAILERS: tuple[str, ...] = tuple(

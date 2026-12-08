@@ -1361,6 +1361,36 @@ fn test_build_host_section_uses_max_of_summary_fields_and_series_peaks() {
     assert!(host_txt.contains("  Peak RAM Usage:    55.0%"), "{host_txt}");
 }
 
+/// Returns a far-future `(start, end)` pair: beyond Chrono's `NaiveDate::MAX` on
+/// platforms whose `SystemTime` reaches there (64-bit Unix), or near the platform
+/// ceiling on narrower clocks (Windows `FILETIME`, max year ~30828, or 32-bit `time_t`).
+fn extreme_system_time_pair() -> (SystemTime, SystemTime) {
+    const CHRONO_OOB_SECS: u64 = 1_000_000_000_000_000;
+    const WINDOWS_FAR_FUTURE_SECS: u64 = 900_000_000_000; // ~year 30489 (< FILETIME max)
+    const UNIX32_FAR_FUTURE_SECS: u64 = (i32::MAX as u64) - 10; // < 32-bit time_t max
+    if let Some(start) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(CHRONO_OOB_SECS)) {
+        let end = start.checked_add(Duration::from_secs(10)).unwrap_or(start);
+        return (start, end);
+    }
+    if cfg!(all(unix, target_pointer_width = "64")) {
+        panic!("64-bit Unix SystemTime must represent chrono-out-of-range timestamps");
+    }
+    if let Some(start) =
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(WINDOWS_FAR_FUTURE_SECS))
+    {
+        let end = start.checked_add(Duration::from_secs(10)).unwrap_or(start);
+        return (start, end);
+    }
+    if cfg!(windows) {
+        panic!("Windows SystemTime must represent year ~30489 FILETIME timestamps");
+    }
+    let start = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(UNIX32_FAR_FUTURE_SECS))
+        .expect("far-future timestamp within 32-bit SystemTime range");
+    let end = start.checked_add(Duration::from_secs(10)).unwrap_or(start);
+    (start, end)
+}
+
 #[test]
 fn test_export_csv_handles_chrono_out_of_range_timestamps() {
     let dir = tempfile::tempdir().unwrap();
@@ -1381,8 +1411,13 @@ fn test_export_csv_handles_chrono_out_of_range_timestamps() {
         assert_eq!(row.split(',').next().unwrap(), expected_fallback);
     }
 
-    // Even an out-of-range start_time falls back cleanly to UNIX_EPOCH without panicking.
-    summary.start_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000_000_000);
+    // Even an extreme start_time falls back cleanly (to UNIX_EPOCH when out of Chrono's range)
+    // without panicking.
+    let (extreme_start, _) = extreme_system_time_pair();
+    if cfg!(all(unix, target_pointer_width = "64")) {
+        assert!(system_time_to_local_datetime(extreme_start).is_none());
+    }
+    summary.start_time = extreme_start;
     let extreme_start_csv = dir.path().join("extreme_start.csv");
     assert!(export_csv(&summary, extreme_start_csv.to_str().unwrap()).is_ok());
 }
@@ -1460,8 +1495,8 @@ fn test_compute_series_stats_skips_infinities_and_header_handles_extreme_times()
     assert_eq!(stats.peak, 40.0);
 
     let mut summary = SessionSummary::new();
-    summary.start_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000_000_000);
-    let end_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000_000_010);
+    let (extreme_start, end_time) = extreme_system_time_pair();
+    summary.start_time = extreme_start;
     let header = build_header_section(&summary, end_time, "Mock Specs", 4, None);
     assert!(header.iter().any(|l| l.starts_with("Start Time:  ")));
     assert!(header.iter().any(|l| l.starts_with("End Time:    ")));

@@ -16,6 +16,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import React from 'react';
 import {
+  AI_QUICK_PROMPT_CHIP_DEFS,
+  AiQuickPromptChipsBar,
+  FormalGateBadge,
   GerritUIStore,
   RebaseNoticeBanner,
   createEmptyRebaseStatus,
@@ -31,6 +34,8 @@ import {
   renderCommitAiAnalysisPanelHtml,
   renderCommitSubmitButtonHtml,
   renderCommitSwarmPanelHtml,
+  renderFormalGateBadgeHtml,
+  renderFormalGateStatusBannerHtml,
   renderExpandSidebarButtonHtml,
   renderGroupCheckboxHtml,
   renderPgChangeHeaderTitleBarHtml,
@@ -891,15 +896,48 @@ describe('AiSwarmAndSubmitReqs Components', () => {
       analyzedByLdap: 'joshuaduong',
       shared: true,
       bottomLineHtml: 'Bottom line summary',
+      inYourOwnWordsHtml: 'Plain English summary',
       underlyingProblemHtml: 'Underlying problem text',
       chosenSolutionHtml: 'Chosen solution text',
+      blastRadiusHtml: 'Touches queue_service only',
+      stateMachineDeltaHtml: 'Adds formal_receipt state',
+      formalGateDegraded: true,
+      formalGateMode: 'inconclusive_boundary',
+      formalGateReason: `Solver timeout <script>alert(1)</script> ${UNICODE_SAMPLE}`,
+      wouldBlockUnderEnforce: true,
       tradeoffsHtmlList: ['Tradeoff 1'],
       alternativesCount: 1,
       alternativesCardsHtml: altCardHtml,
     });
     assert.ok(panelHtml.includes('🧠 Problem &amp; Alternatives · ag/101'));
     assert.ok(panelHtml.includes('👥 Shared · @joshuaduong'));
+    assert.ok(panelHtml.includes('In Your Own Words'));
+    assert.ok(panelHtml.includes('Plain English summary'));
+    assert.ok(panelHtml.includes('Blast Radius'));
+    assert.ok(panelHtml.includes('Touches queue_service only'));
+    assert.ok(panelHtml.includes('State Machine Delta'));
+    assert.ok(panelHtml.includes('Adds formal_receipt state'));
+    assert.ok(panelHtml.includes('[Formal State Gate: DEGRADED]'));
+    assert.ok(panelHtml.includes('would block under ENFORCE'));
+    assert.ok(!panelHtml.includes('<script>alert(1)</script>'));
+    assert.ok(panelHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+    assert.ok(panelHtml.includes("openAiQuickPromptChip(101, 'how')"));
+    assert.ok(panelHtml.includes("openAiQuickPromptChip(101, 'why')"));
+    assert.ok(panelHtml.includes("openAiQuickPromptChip(101, 'blast-radius')"));
+    assert.ok(panelHtml.includes("openAiQuickPromptChip(101, 'statechart')"));
+    assert.ok(panelHtml.includes('Show Statechart / Invariants'));
     assert.ok(panelHtml.includes('Alternative Solutions (1)'));
+
+    const legacyPanelHtml = renderCommitAiAnalysisPanelHtml({
+      num: 102,
+      isCollapsed: false,
+      underlyingProblemHtml: 'Old cached problem',
+      chosenSolutionHtml: 'Old cached solution',
+    });
+    assert.ok(!legacyPanelHtml.includes('In Your Own Words'));
+    assert.ok(!legacyPanelHtml.includes('Blast Radius'));
+    assert.ok(!legacyPanelHtml.includes('State Machine Delta'));
+    assert.ok(!legacyPanelHtml.includes('DEGRADED'));
   });
 
   it('renders ClSwarmBadge, SpecialistChips, SwarmFindingsList, and CommitSwarmPanel', () => {
@@ -942,6 +980,174 @@ describe('AiSwarmAndSubmitReqs Components', () => {
     });
     assert.ok(completedPanel.includes('1 Verified Finding'));
     assert.ok(completedPanel.includes('4.20x parallel speedup'));
+
+    const degradedReceipt = {
+      state: 'formal_receipt',
+      verified_mode: 'inconclusive_boundary',
+      would_block_under_enforce: true,
+      formal_gate_degraded: true,
+      formal_gate_reason: `TLC hit timeout <img onerror=x> ${UNICODE_SAMPLE}`,
+    };
+    const degradedBadge = renderClSwarmBadgeHtml(degradedReceipt);
+    assert.ok(degradedBadge.includes('slot-swarm-degraded'));
+    assert.ok(degradedBadge.includes('[Formal State Gate: DEGRADED]'));
+    assert.equal(degradedBadge.includes('<img onerror=x>'), false);
+
+    const headerBadge = renderFormalGateBadgeHtml(degradedReceipt);
+    assert.ok(headerBadge.includes('[Formal State Gate: DEGRADED]'));
+
+    const degradedPanel = renderCommitSwarmPanelHtml(202, degradedReceipt);
+    assert.ok(degradedPanel.includes('formal-gate-banner is-degraded'));
+    assert.ok(degradedPanel.includes('would block under ENFORCE'));
+    assert.ok(degradedPanel.includes('&lt;img onerror=x&gt;'));
+    assert.ok(degradedPanel.includes("openAiQuickPromptChip(202, 'statechart')"));
+
+    const failedBadge = renderClSwarmBadgeHtml({
+      state: 'completed',
+      total_findings: 0,
+      verified_mode: 'failed_counterexample',
+    });
+    assert.ok(failedBadge.includes('slot-swarm-failed'));
+    assert.ok(failedBadge.includes('[Formal State Gate: FAILED]'));
+
+    const verifiedBadge = renderClSwarmBadgeHtml({
+      state: 'formal_receipt',
+      verified_mode: 'state_transition_proof',
+    });
+    assert.ok(verifiedBadge.includes('✓ Formal: state_transition_proof'));
+
+    // Fail-closed mode classification: only allowlisted modes without would_block show green verified.
+    for (const unverifiedMode of ['advisory_unverified', '', 'future_unknown_mode']) {
+      const badge = renderClSwarmBadgeHtml({
+        state: 'formal_receipt',
+        verified_mode: unverifiedMode,
+      });
+      assert.ok(
+        badge.includes('[Formal State Gate: DEGRADED]'),
+        `Expected DEGRADED badge for mode=${JSON.stringify(unverifiedMode)}, got ${badge}`
+      );
+      assert.equal(badge.includes('data-formal-gate="verified"'), false);
+      const panel = renderCommitSwarmPanelHtml(202, {
+        state: 'formal_receipt',
+        verified_mode: unverifiedMode,
+      });
+      assert.ok(panel.includes('formal-gate-banner is-degraded'));
+      assert.equal(panel.includes('Verified ·'), false);
+    }
+
+    const blockedPassingBadge = renderClSwarmBadgeHtml({
+      state: 'formal_receipt',
+      verified_mode: 'equivalence_proof',
+      would_block_under_enforce: true,
+    });
+    assert.ok(blockedPassingBadge.includes('[Formal State Gate: DEGRADED]'));
+    assert.equal(blockedPassingBadge.includes('data-formal-gate="verified"'), false);
+
+    const rejectedBadge = renderClSwarmBadgeHtml({
+      state: 'formal_receipt',
+      verified_mode: 'rejected',
+    });
+    assert.ok(rejectedBadge.includes('slot-swarm-failed'));
+    assert.ok(rejectedBadge.includes('[Formal State Gate: FAILED]'));
+
+    // Failed supersedes degraded in both badge and banner.
+    const failedAndDegraded = {
+      state: 'formal_receipt',
+      verified_mode: 'failed_counterexample',
+      formal_gate_degraded: true,
+      formal_gate_reason: 'Invariant violated',
+    };
+    const precBadge = renderFormalGateBadgeHtml(failedAndDegraded);
+    assert.ok(precBadge.includes('data-formal-gate="failed"'));
+    assert.ok(precBadge.includes('✕ [Formal State Gate: FAILED]'));
+    const precPanel = renderCommitSwarmPanelHtml(203, failedAndDegraded);
+    assert.ok(precPanel.includes('formal-gate-banner is-failed'));
+    assert.ok(precPanel.includes('formal-failed'));
+
+    // Completed clean swarm headline must not render green when formal gate is degraded or failed.
+    const cleanWithDegradedPanel = renderCommitSwarmPanelHtml(204, {
+      state: 'completed',
+      total_findings: 0,
+      verified_mode: 'inconclusive_boundary',
+    });
+    assert.equal(cleanWithDegradedPanel.includes('#96d9ab'), false);
+    assert.ok(cleanWithDegradedPanel.includes('#fde68a'));
+
+    const cleanWithFailedPanel = renderCommitSwarmPanelHtml(205, {
+      state: 'completed',
+      total_findings: 0,
+      verified_mode: 'failed_counterexample',
+    });
+    assert.equal(cleanWithFailedPanel.includes('#96d9ab'), false);
+    assert.ok(cleanWithFailedPanel.includes('#fecaca'));
+
+    // CommitAiAnalysisPanel uses shared FormalGateBadge & FormalGateStatusBanner for FAILED states.
+    const failedAiPanel = renderCommitAiAnalysisPanelHtml({
+      num: 103,
+      isCollapsed: false,
+      underlyingProblemHtml: 'Problem',
+      chosenSolutionHtml: 'Solution',
+      swarmStatus: {
+        state: 'completed',
+        verified_mode: 'failed_counterexample',
+        formal_gate_reason: 'Counterexample trace',
+      },
+    });
+    assert.ok(failedAiPanel.includes('data-formal-gate="failed"'));
+    assert.ok(failedAiPanel.includes('data-formal-gate-cl="103"'));
+    assert.ok(failedAiPanel.includes('data-formal-gate-banner-cl="103"'));
+    assert.ok(failedAiPanel.includes('✕ [Formal State Gate: FAILED]'));
+    assert.ok(failedAiPanel.includes('formal-gate-reason'));
+    assert.ok(failedAiPanel.includes('Counterexample trace'));
+
+    // Standalone FormalGateStatusBanner serializer matches AI panel slot transitions.
+    assert.equal(renderFormalGateStatusBannerHtml(null), '');
+    assert.equal(
+      renderFormalGateStatusBannerHtml({
+        state: 'formal_receipt',
+        verified_mode: 'state_transition_proof',
+      }),
+      ''
+    );
+    const degradedBannerHtml = renderFormalGateStatusBannerHtml(degradedReceipt);
+    assert.ok(degradedBannerHtml.includes('formal-gate-banner is-degraded'));
+    assert.ok(degradedBannerHtml.includes('would block under ENFORCE'));
+    const failedBannerHtml = renderFormalGateStatusBannerHtml({
+      state: 'completed',
+      verified_mode: 'failed_counterexample',
+      formal_gate_reason: 'Counterexample trace',
+    });
+    assert.ok(failedBannerHtml.includes('formal-gate-banner is-failed'));
+    assert.ok(failedBannerHtml.includes('Counterexample trace'));
+
+    // Verified / empty CommitAiAnalysisPanel still renders empty live-sync wrapper slots.
+    const verifiedAiPanel = renderCommitAiAnalysisPanelHtml({
+      num: 104,
+      isCollapsed: false,
+      underlyingProblemHtml: 'Problem',
+      chosenSolutionHtml: 'Solution',
+      swarmStatus: {
+        state: 'formal_receipt',
+        verified_mode: 'state_transition_proof',
+      },
+    });
+    assert.ok(
+      verifiedAiPanel.includes(
+        '<span class="pg-formal-gate-slot" data-formal-gate-cl="104"></span>'
+      )
+    );
+    assert.ok(
+      verifiedAiPanel.includes(
+        '<div class="pg-formal-gate-banner-slot" data-formal-gate-banner-cl="104"></div>'
+      )
+    );
+    assert.equal(typeof AiQuickPromptChipsBar, 'function');
+    assert.equal(typeof FormalGateBadge, 'function');
+    assert.deepEqual(
+      AI_QUICK_PROMPT_CHIP_DEFS.map((c) => c.key),
+      ['how', 'why', 'blast-radius', 'statechart']
+    );
+    assert.ok(AI_QUICK_PROMPT_CHIP_DEFS[0].buildPrompt(42).startsWith('/how '));
   });
 
   it('renders SubmitRequirements and SrAuditCard components', () => {

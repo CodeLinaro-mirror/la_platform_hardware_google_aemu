@@ -1320,6 +1320,9 @@
         : "";
 
       const aiAnalysisPanelHtml = renderCommitAiAnalysisPanelHtml(c);
+      const quickChipThreadsHtml = typeof renderQuickPromptChipThreadsHtml === "function"
+        ? renderQuickPromptChipThreadsHtml(c.number)
+        : "";
       const cUnreviewedCount = fileList.length - reviewedCount;
       const unresTotal = Math.max(Number(c.unresolved_comment_count || 0), activeUnresolvedThreads.length);
       const isHidingResolved = (state.showResolvedComments === false);
@@ -1529,6 +1532,7 @@
         csSub.presubmitDrawerHtml === presubmitDrawerHtml &&
         csSub.swarmPanelHtml === swarmPanelHtml &&
         csSub.aiAnalysisPanelHtml === aiAnalysisPanelHtml &&
+        csSub.quickChipThreadsHtml === quickChipThreadsHtml &&
         csSub.threadsHtml === threadsHtml &&
         csSub.checksTabBtnHtml === checksTabBtnHtml &&
         csSub.unresolvedTabHtml === unresolvedTabHtml &&
@@ -1600,6 +1604,7 @@
           <div class="pg-aux-panels">
             <div id="swarmPanel-${c.number}">${swarmPanelHtml}</div>
             ${aiAnalysisPanelHtml}
+            <div id="aiQuickChipThreads-${c.number}" class="ai-quick-chip-threads">${quickChipThreadsHtml}</div>
             ${threadsHtml}
           </div>
           <div id="pgTabsBar-${c.number}" class="pg-tabs-bar">
@@ -1692,6 +1697,7 @@
       csSub.presubmitDrawerHtml = presubmitDrawerHtml;
       csSub.swarmPanelHtml = swarmPanelHtml;
       csSub.aiAnalysisPanelHtml = aiAnalysisPanelHtml;
+      csSub.quickChipThreadsHtml = quickChipThreadsHtml;
       csSub.threadsHtml = threadsHtml;
       csSub.checksTabBtnHtml = checksTabBtnHtml;
       csSub.unresolvedTabHtml = unresolvedTabHtml;
@@ -1850,6 +1856,29 @@
     const cardHtml = renderInlineCommentCardHtml(num, item);
 
     if (item.alt_id) {
+      const altIdStr = String(item.alt_id);
+      if (altIdStr.startsWith("chip-")) {
+        const chipThreadsEl = document.getElementById(`aiQuickChipThreads-${num}`);
+        if (chipThreadsEl && typeof chipThreadsEl.insertAdjacentHTML === "function") {
+          chipThreadsEl.insertAdjacentHTML("beforeend", cardHtml);
+          return;
+        }
+        const chipAnchorEl =
+          document.getElementById(`aiAnalysisPanel-${num}`) ||
+          document.getElementById(`swarmPanel-${num}`);
+        if (chipAnchorEl && typeof chipAnchorEl.insertAdjacentHTML === "function") {
+          let insertAfterChipEl = chipAnchorEl;
+          while (
+            insertAfterChipEl.nextElementSibling &&
+            insertAfterChipEl.nextElementSibling.classList &&
+            insertAfterChipEl.nextElementSibling.classList.contains("diff-inline-comment")
+          ) {
+            insertAfterChipEl = insertAfterChipEl.nextElementSibling;
+          }
+          insertAfterChipEl.insertAdjacentHTML("afterend", cardHtml);
+        }
+        return;
+      }
       const altCardEl = document.getElementById(`aiAltCard-${num}-${item.alt_id}`);
       if (altCardEl) {
         let insertAfterAltEl = altCardEl;
@@ -2064,18 +2093,35 @@
     if (!item) return;
 
     const draftText = consumeDraft ? (item.message || "") : "";
-    if (consumeDraft && item.kind === "draft") {
-      state.inlineCommentsByCl[num] = (state.inlineCommentsByCl[num] || []).filter(
-        x => String(x.id) !== String(itemId)
-      );
-      const draftEl = document.getElementById(`inlineItem-${itemId}`);
-      if (draftEl && typeof draftEl.remove === "function") draftEl.remove();
-    }
+    const removeConsumedDraft = () => {
+      if (consumeDraft && item.kind === "draft") {
+        state.inlineCommentsByCl[num] = (state.inlineCommentsByCl[num] || []).filter(
+          x => String(x.id) !== String(itemId)
+        );
+        const draftEl = document.getElementById(`inlineItem-${itemId}`);
+        if (draftEl && typeof draftEl.remove === "function") draftEl.remove();
+      }
+    };
 
     if (item.alt_id) {
-      openAiAlternativeInComposer(num, item.alt_id, mode, draftText || null);
+      const altIdStr = String(item.alt_id);
+      if (altIdStr.startsWith("chip-")) {
+        const chipKey = altIdStr.slice("chip-".length);
+        const opened =
+          typeof openAiQuickPromptChip === "function" &&
+          openAiQuickPromptChip(num, chipKey, {
+            mode,
+            overrideDraft: draftText || null,
+          });
+        if (opened) removeConsumedDraft();
+        return;
+      }
+      const openedAlt = openAiAlternativeInComposer(num, item.alt_id, mode, draftText || null);
+      if (openedAlt !== false) removeConsumedDraft();
       return;
     }
+
+    removeConsumedDraft();
 
     const tables = Array.from(document.querySelectorAll(".code-table"));
     const tableEl = tables.find(
@@ -2214,6 +2260,7 @@
   function buildCodeSelectionComposerInnerHtml(sel) {
     if (!sel) return "";
     const isAltCard = Boolean(sel.altId);
+    const isQuickChip = isAltCard && String(sel.altId).startsWith("chip-");
     const isCommitMsg = !isAltCard && sel.filePath === "/COMMIT_MSG";
     const activeMode = (sel.mode === "ask") ? "ask" : "comment";
     const rangeLabel = isAltCard
@@ -2225,9 +2272,11 @@
     const sideBadge = sel.side === "PARENT" ? " · Base/Parent" : "";
     const sharedDraft = escapeHtml(sel.draft ?? (activeMode === "ask" ? sel.askDraft : sel.commentDraft) ?? "");
     const unresolvedChecked = sel.unresolved !== false ? "checked" : "";
-    const targetLabel = isAltCard
-      ? `Alternative (${sel.altTitle || sel.altId})`
-      : (isCommitMsg ? "Commit Message (/COMMIT_MSG)" : sel.filePath);
+    const targetLabel = isQuickChip
+      ? `Quick Prompt (${sel.altTitle || sel.altId})`
+      : isAltCard
+        ? `Alternative (${sel.altTitle || sel.altId})`
+        : (isCommitMsg ? "Commit Message (/COMMIT_MSG)" : sel.filePath);
 
     const askQuickChipsHtml = isAltCard
       ? `<div class="composer-quick-chips">
@@ -2264,9 +2313,10 @@
 
     const quickChipsHtml = activeMode === "ask" ? askQuickChipsHtml : commentQuickChipsHtml;
 
+    const headerBadgePrefix = isQuickChip ? "Quick Prompt ·" : "Alternative Solution ·";
     const headerLocHtml = isAltCard
       ? `<div class="composer-loc-badge">
-          <span>Alternative Solution · <strong>ag/${sel.clNum}</strong></span>
+          <span>${headerBadgePrefix} <strong>ag/${sel.clNum}</strong></span>
           <span>·</span>
           <code>${escapeHtml(sel.altTitle || sel.altId)}</code>
         </div>`

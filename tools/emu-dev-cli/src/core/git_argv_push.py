@@ -49,7 +49,6 @@ _PUSH_BOOL_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--no-push-option",
     "--no-quiet",
     "--no-receive-pack",
-    "--no-recurse-submodules",
     "--no-set-upstream",
     "--no-signed",
     "--no-tags",
@@ -79,7 +78,16 @@ _PUSH_RECURSE_VALUES: Final[frozenset[str]] = frozenset({
     "on-demand",
     "only",
 })
-_PUSH_RECURSE_ALLOWED_MSG: Final[str] = ", ".join(sorted(_PUSH_RECURSE_VALUES))
+_PROHIBITED_PUSH_RECURSE_VALUES: Final[frozenset[str]] = frozenset({
+    "on-demand",
+    "only",
+})
+_PUSH_RECURSE_ALLOWED_MSG: Final[str] = ", ".join(
+    sorted(_PUSH_RECURSE_VALUES - _PROHIBITED_PUSH_RECURSE_VALUES))
+
+# Single-sourced diagnostic prefix emitted for implicit 0-refspec `git push`.
+IMPLICIT_ZERO_REFSPEC_REASON_PREFIX: Final[str] = (
+    "Implicit 0-refspec 'git push' targeting ")
 
 _PUSH_OPTARG_FLAGS: Final[frozenset[str]] = frozenset({
     "--force-with-lease",
@@ -93,13 +101,26 @@ _UNSAFE_PUSH_EXEC_MSG_TEMPLATE: Final[str] = (
     "'--exec' invoke arbitrary remote helper commands and are blocked.")
 
 
+def _validate_push_recurse_submodules(
+    val: str,
+    res: Stage2Result,
+) -> str | None:
+    """Validates one `--recurse-submodules` value; records errors on `res`."""
+    if val not in _PUSH_RECURSE_VALUES:
+        res.prohibited_reasons.append(
+            f"Invalid '--recurse-submodules' value {val!r} in 'git push'; "
+            f"expected one of: {_PUSH_RECURSE_ALLOWED_MSG}.")
+        return None
+    return val
+
+
 def _handle_long_push_flag(
     tok: str,
     args: Sequence[str],
     idx: int,
     res: Stage2Result,
-) -> int:
-    """Processes one `--...` option for `git push` and returns index advance."""
+) -> tuple[int, str | None]:
+    """Processes one `--...` option for `git push`; returns `(step, mode)`."""
     if tok == "--help":
         res.is_help_or_query = True
     elif tok == "--dry-run":
@@ -112,6 +133,8 @@ def _handle_long_push_flag(
         res.no_verify = False
     elif tok == "--no-repo":
         res.repo_override = None
+    elif tok == "--no-recurse-submodules":
+        return 1, "no"
     elif tok in _PUSH_PROHIBITED_LONG_FLAGS:
         res.prohibited_reasons.append(
             f"Prohibited 'git push' mode flag {tok!r}; push explicit "
@@ -128,7 +151,7 @@ def _handle_long_push_flag(
                 "Missing value for '--push-option' in 'git push'.")
         else:
             res.push_options.append(args[idx + 1])
-            return 2
+            return 2, None
     elif tok.startswith("--repo="):
         val = tok.split("=", 1)[1]
         if not val:
@@ -145,40 +168,30 @@ def _handle_long_push_flag(
             res.prohibited_reasons.append(
                 "Empty '--repo' override in 'git push'; specify a remote "
                 "name.")
-            return 2
+            return 2, None
         else:
             res.repo_override = args[idx + 1]
-            return 2
+            return 2, None
     elif tok.startswith(("--receive-pack=", "--exec=")):
         res.unsafe_reasons.append(
             _UNSAFE_PUSH_EXEC_MSG_TEMPLATE.format(tok=tok))
     elif tok in ("--receive-pack", "--exec"):
         res.unsafe_reasons.append(
             _UNSAFE_PUSH_EXEC_MSG_TEMPLATE.format(tok=tok))
-        return 2 if idx + 1 < len(args) else 1
+        return (2 if idx + 1 < len(args) else 1), None
     elif tok.startswith("--recurse-submodules="):
-        val = tok.split("=", 1)[1]
-        if val not in _PUSH_RECURSE_VALUES:
-            res.prohibited_reasons.append(
-                f"Invalid '--recurse-submodules' value {val!r} in 'git push'; "
-                f"expected one of: {_PUSH_RECURSE_ALLOWED_MSG}.")
+        return 1, _validate_push_recurse_submodules(tok.split("=", 1)[1], res)
     elif tok == "--recurse-submodules":
         if idx + 1 >= len(args):
             res.prohibited_reasons.append(
                 "Missing value for '--recurse-submodules' in 'git push'; "
                 f"expected one of: {_PUSH_RECURSE_ALLOWED_MSG}.")
         else:
-            val = args[idx + 1]
-            if val not in _PUSH_RECURSE_VALUES:
-                res.prohibited_reasons.append(
-                    f"Invalid '--recurse-submodules' value {val!r} in "
-                    f"'git push'; expected one of: {_PUSH_RECURSE_ALLOWED_MSG}."
-                )
-            return 2
+            return 2, _validate_push_recurse_submodules(args[idx + 1], res)
     else:
         res.prohibited_reasons.append(
             f"Unrecognized 'git push' option {tok!r}; failing closed.")
-    return 1
+    return 1, None
 
 
 def parse_push_subcmd(args: Sequence[str]) -> Stage2Result:
@@ -186,6 +199,7 @@ def parse_push_subcmd(args: Sequence[str]) -> Stage2Result:
     res = Stage2Result(mutates_head_or_refs=True)
     idx = 0
     after_dd = False
+    recurse_mode: str | None = None
     while idx < len(args):
         tok = args[idx]
         if after_dd or not tok.startswith("-") or tok == "-":
@@ -195,7 +209,10 @@ def parse_push_subcmd(args: Sequence[str]) -> Stage2Result:
             after_dd = True
             idx += 1
         elif tok.startswith("--"):
-            idx += _handle_long_push_flag(tok, args, idx, res)
+            step, new_mode = _handle_long_push_flag(tok, args, idx, res)
+            if new_mode is not None:
+                recurse_mode = new_mode
+            idx += step
         else:
             chars = tok[1:]
             step = 1
@@ -222,6 +239,10 @@ def parse_push_subcmd(args: Sequence[str]) -> Stage2Result:
                     break
             idx += step
 
+    if recurse_mode in _PROHIBITED_PUSH_RECURSE_VALUES:
+        res.prohibited_reasons.append(
+            f"Prohibited 'git push' flag '--recurse-submodules={recurse_mode}'"
+            "; may push unreviewed submodule commits. Pass 'check' or 'no'.")
     if res.is_help_or_query and not res.unsafe_reasons:
         res.mutates_head_or_refs = False
     if len(res.positional) >= 2:
@@ -233,6 +254,6 @@ def parse_push_subcmd(args: Sequence[str]) -> Stage2Result:
         target = (res.positional[0] if res.positional else
                   (res.repo_override or "<default>"))
         res.prohibited_reasons.append(
-            f"Implicit 0-refspec 'git push' targeting {target!r} fails "
+            f"{IMPLICIT_ZERO_REFSPEC_REASON_PREFIX}{target!r} fails "
             "closed; pass explicit '<src>:refs/for/<branch>' refspecs.")
     return res

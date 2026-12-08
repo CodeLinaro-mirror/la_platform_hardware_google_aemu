@@ -73,12 +73,14 @@ from commands import (
     emutf,
     fetch_build,
     flakiness,
+    formal,
     gerrit,
     harness,
     init_cmd,
     launch,
     mcp,
     mesh,
+    monitor,
     otto,
     perf,
     sbom,
@@ -91,7 +93,7 @@ from commands import (
     update_prebuilt,
     workflow,
 )
-from core.command import COMMAND_INSTANCE_ATTR, bind_command
+from core.command import COMMAND_INSTANCE_ATTR, StrictArgumentParser, bind_command
 from core.context import detect_host_platform
 from core.dispatcher import CliDispatcher
 from install import installer
@@ -166,13 +168,15 @@ def register_global_flags(parser: argparse.ArgumentParser) -> None:
 
 def main():
     ensure_utf8_stdio()
-    parser = argparse.ArgumentParser(
-        prog="emu-dev-cli", description="Android Emulator Developer Assistant CLI"
+    parser = StrictArgumentParser(
+        prog="emu-dev-cli",
+        description="Android Emulator Developer Assistant CLI",
     )
     register_global_flags(parser)
 
-    subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
-
+    subparsers = parser.add_subparsers(
+        dest="subcommand", help="Available subcommands"
+    )
     default_host = detect_default_host()
 
     # Register subcommands
@@ -186,6 +190,7 @@ def main():
     emutf.register_parser(subparsers)
     fetch_build.register_parser(subparsers, default_host)
     flakiness.register_parser(subparsers)
+    formal.register_parser(subparsers)
     gerrit.register_parser(subparsers)
     harness.register_parser(subparsers)
     init_cmd.register_parser(subparsers)
@@ -193,6 +198,7 @@ def main():
     launch.register_parser(subparsers)
     bind_command(subparsers, mcp.McpCommand())
     mesh.register_parser(subparsers)
+    monitor.register_parser(subparsers)
     otto.register_parser(subparsers)
     perf.register_parser(subparsers)
     sbom.register_parser(subparsers)

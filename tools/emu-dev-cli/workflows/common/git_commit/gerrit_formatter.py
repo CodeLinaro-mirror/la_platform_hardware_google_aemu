@@ -33,6 +33,7 @@ from lib.commit_dialects import (
     DEFAULT_COMMIT_DIALECT,
     DIALECT_SPECS,
     DialectSpec,
+    ORIGINAL_AUTHOR_LINE_PATTERN,
 )
 
 
@@ -78,6 +79,8 @@ def port_footers_from_body(message: CommitMessage) -> CommitMessage:
     footers_to_port_over: List[str] = []
     for i in range(len(message.body) - 1, -1, -1):
         line = message.body[i]
+        if ORIGINAL_AUTHOR_LINE_PATTERN.match(line):
+            break
         match = FOOTER_REGEX.match(line)
         # If it's a footer line or an empty blank line, then we remove it from the body
         if match or line.strip() == "":

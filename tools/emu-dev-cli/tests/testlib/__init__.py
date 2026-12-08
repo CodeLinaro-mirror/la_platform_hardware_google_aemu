@@ -20,6 +20,7 @@ from typing import Any
 
 from testlib.gerrit_fakes import make_fake_change
 from testlib.git_repo import TempGitRepo
+from testlib.node_runner import resolve_node_bin
 
 _LAZY_WORKFLOW_EXPORTS: frozenset[str] = frozenset({
     "DISALLOWED_GIT_COMMANDS_IN_PROMPTS",
@@ -39,6 +40,7 @@ __all__ = [
     "WORKFLOWS_DIR",
     "WorkflowTestCase",
     "make_fake_change",
+    "resolve_node_bin",
 ]
 
 

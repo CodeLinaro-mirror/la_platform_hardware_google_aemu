@@ -2324,6 +2324,7 @@
     const tradeoffs = Array.isArray(analysis.key_tradeoffs) ? analysis.key_tradeoffs : [];
     const alts = Array.isArray(analysis.alternatives) ? analysis.alternatives : [];
     const analyzedByLdap = entry.analyzed_by ? String(entry.analyzed_by).split("@")[0] : "";
+    const sw = state.swarmByCl && state.swarmByCl[num] ? state.swarmByCl[num] : null;
 
     return window.AemuGerritReact.renderCommitAiAnalysisPanelHtml({
       num,
@@ -2334,12 +2335,172 @@
       analyzedByLdap,
       shared: Boolean(entry.shared),
       bottomLineHtml: analysis.bottom_line ? renderInlineMarkdownHtml(analysis.bottom_line) : "",
+      inYourOwnWordsHtml: analysis.in_your_own_words
+        ? renderInlineMarkdownHtml(analysis.in_your_own_words)
+        : "",
       underlyingProblemHtml: renderInlineMarkdownHtml(analysis.underlying_problem || ""),
       chosenSolutionHtml: renderInlineMarkdownHtml(analysis.chosen_solution || ""),
+      blastRadiusHtml: analysis.blast_radius
+        ? renderInlineMarkdownHtml(analysis.blast_radius)
+        : "",
+      stateMachineDeltaHtml: analysis.state_machine_delta
+        ? renderInlineMarkdownHtml(analysis.state_machine_delta)
+        : "",
+      swarmStatus: sw,
       tradeoffsHtmlList: tradeoffs.map(t => renderInlineMarkdownHtml(t)),
       alternativesCount: alts.length,
       alternativesCardsHtml: alts.map(alt => renderAiAlternativeCardHtml(num, alt)).join(""),
     });
+  }
+
+  function isQuickPromptChipAltId(altId) {
+    return typeof altId === "string" && altId.startsWith("chip-");
+  }
+
+  function getQuickPromptChipDefs() {
+    const reactDefs =
+      typeof window !== "undefined" &&
+      window.AemuGerritReact &&
+      Array.isArray(window.AemuGerritReact.AI_QUICK_PROMPT_CHIP_DEFS)
+        ? window.AemuGerritReact.AI_QUICK_PROMPT_CHIP_DEFS
+        : null;
+    return reactDefs || [];
+  }
+
+  function findQuickPromptChipDef(chipKey) {
+    const key = String(chipKey || "").trim();
+    if (!key) return null;
+    return getQuickPromptChipDefs().find(d => d && d.key === key) || null;
+  }
+
+  function findQuickPromptChipDefByLabel(labelText) {
+    const cleaned = String(labelText || "").trim();
+    if (!cleaned) return null;
+    return (
+      getQuickPromptChipDefs().find(d => d && (d.label === cleaned || d.key === cleaned)) || null
+    );
+  }
+
+  function buildCommitMsgCodeSelection(opts) {
+    const mode = opts.mode === "ask" ? "ask" : "comment";
+    const draftText = String(opts.draft || "");
+    return {
+      clNum: Number(opts.clNum),
+      filePath: "/COMMIT_MSG",
+      side: "REVISION",
+      startLine: 1,
+      endLine: 1,
+      lineCount: 1,
+      anchorIdx: null,
+      startIdx: null,
+      endIdx: null,
+      altId: String(opts.altId || ""),
+      altTitle: String(opts.altTitle || ""),
+      codeSnippet: String(opts.codeSnippet || ""),
+      mode,
+      draft: draftText,
+      commentDraft: draftText,
+      askDraft: draftText,
+      unresolved: opts.unresolved !== undefined ? Boolean(opts.unresolved) : true,
+      sentPrompt: "",
+      savedInlineId: null,
+    };
+  }
+
+  function getInlineItemsForQuickPromptChips(clNum) {
+    const num = Number(clNum);
+    if (!num) return [];
+    const bundle = state.diffsByCl[num];
+    if (bundle && Array.isArray(bundle.code_questions)) {
+      mergeTranscriptCodeQuestions(bundle.code_questions, { silentDom: true, suppressNotifications: true });
+    }
+    const localList = state.inlineCommentsByCl[num] || [];
+    localList.forEach(c => {
+      if (!c.id) {
+        c.id = `inline-${state.nextInlineItemId++}`;
+      }
+    });
+    return localList.filter(c => isQuickPromptChipAltId(c && c.alt_id));
+  }
+
+  function renderQuickPromptChipThreadsHtml(clNum) {
+    const num = Number(clNum);
+    if (!num) return "";
+    return getInlineItemsForQuickPromptChips(num)
+      .map(it => renderInlineCommentCardHtml(num, it))
+      .join("");
+  }
+
+  function openAiQuickPromptChip(clNum, chipKey, opts = {}) {
+    const num = Number(clNum || state.selectedClNumber || 0);
+    const spec = findQuickPromptChipDef(chipKey);
+    if (!num || !spec) return false;
+    let anchorEl = null;
+    if (typeof document !== "undefined") {
+      anchorEl =
+        document.getElementById(`aiAnalysisPanel-${num}`) ||
+        document.getElementById(`swarmPanel-${num}`);
+      if (!anchorEl || typeof anchorEl.insertAdjacentElement !== "function") {
+        return false;
+      }
+    }
+    const targetAltId = `chip-${spec.key}`;
+    const changeObj = Array.isArray(state.changes)
+      ? state.changes.find(item => item && Number(item.number) === num)
+      : null;
+    const overrideDraft =
+      opts && typeof opts.overrideDraft === "string" && opts.overrideDraft.length > 0
+        ? opts.overrideDraft
+        : null;
+    const resolvedMode = opts && opts.mode === "comment" ? "comment" : "ask";
+    const snippetParts = [
+      `[Quick Prompt ${spec.label} · ag/${num}]`,
+      changeObj && changeObj.subject ? `Subject: ${String(changeObj.subject)}` : "",
+      changeObj && changeObj.current_revision
+        ? `Revision: ${String(changeObj.current_revision)}`
+        : "",
+    ].filter(Boolean);
+    const prevSel = state.codeSelection;
+    const isSameChip = Boolean(
+      prevSel &&
+        Number(prevSel.clNum) === num &&
+        String(prevSel.altId || "") === targetAltId
+    );
+    if (
+      prevSel &&
+      (!isSameChip || overrideDraft !== null) &&
+      typeof saveSelectionDraftAsCollapsedItem === "function"
+    ) {
+      saveSelectionDraftAsCollapsedItem(prevSel);
+    }
+    if (!isSameChip && typeof collapseAllInlinePopups === "function") {
+      collapseAllInlinePopups();
+    }
+    const effectiveMode =
+      isSameChip && overrideDraft === null && prevSel.mode
+        ? prevSel.mode
+        : resolvedMode;
+    const promptText =
+      overrideDraft !== null
+        ? overrideDraft
+        : isSameChip &&
+            typeof prevSel.draft === "string" &&
+            prevSel.draft.length > 0
+          ? prevSel.draft
+          : spec.buildPrompt(num);
+    state.codeSelection = buildCommitMsgCodeSelection({
+      clNum: num,
+      altId: targetAltId,
+      altTitle: spec.label,
+      codeSnippet: snippetParts.join("\n"),
+      mode: effectiveMode,
+      draft: promptText,
+      unresolved: isSameChip && prevSel.unresolved !== undefined ? prevSel.unresolved : true,
+    });
+    if (anchorEl && typeof mountCodeSelectionComposer === "function") {
+      mountCodeSelectionComposer(anchorEl, true);
+    }
+    return true;
   }
 
   function getInlineItemsForAiAlternative(clNum, altId) {
@@ -2366,7 +2527,7 @@
       ? entry.analysis.alternatives
       : [];
     const alt = alts.find(a => String(a.id) === String(altId));
-    if (!alt) return;
+    if (!alt) return false;
 
     if (state.hiddenAiAnalysisCls.has(num) || state.collapsedAiAnalysisCls.has(num)) {
       state.hiddenAiAnalysisCls.delete(num);
@@ -2376,7 +2537,7 @@
     }
 
     const altCardEl = document.getElementById(`aiAltCard-${num}-${alt.id}`);
-    if (!altCardEl) return;
+    if (!altCardEl) return false;
 
     document.querySelectorAll(".code-line.code-line-selected").forEach(
       el => el.classList.remove("code-line-selected")
@@ -2405,27 +2566,15 @@
       alt.tradeoff ? `Tradeoff: ${alt.tradeoff}` : "",
     ].filter(Boolean);
 
-    state.codeSelection = {
+    state.codeSelection = buildCommitMsgCodeSelection({
       clNum: num,
-      filePath: "/COMMIT_MSG",
-      side: "REVISION",
-      startLine: 1,
-      endLine: 1,
-      lineCount: 1,
-      anchorIdx: null,
-      startIdx: null,
-      endIdx: null,
       altId: String(alt.id),
       altTitle,
       codeSnippet: snippetParts.join("\n"),
       mode: resolvedMode,
       draft: resolvedDraft,
-      commentDraft: resolvedDraft,
-      askDraft: resolvedDraft,
       unresolved: isSameAlt && prevSel.unresolved !== undefined ? prevSel.unresolved : true,
-      sentPrompt: "",
-      savedInlineId: null,
-    };
+    });
 
     let insertAfterEl = altCardEl;
     while (
@@ -2436,6 +2585,7 @@
       insertAfterEl = insertAfterEl.nextElementSibling;
     }
     mountCodeSelectionComposer(insertAfterEl, true);
+    return true;
   }
 
   function normalizeQuestionTurns(item) {
@@ -2680,7 +2830,18 @@
 
     if (!existing) {
       const latest = incomingTurns[incomingTurns.length - 1];
-      const altMatch = String(q.code_snippet || "").match(/^\[(?:AI Analysis|Problem & Alternatives) Alternative (alt-\d+):\s*([^\]]*)\]/);
+      const snippetStr = String(q.code_snippet || "");
+      const altMatch = snippetStr.match(/^\[(?:AI Analysis|Problem & Alternatives) Alternative (alt-\d+):\s*([^\]]*)\]/);
+      const chipMatch = !altMatch
+        ? snippetStr.match(/^\[Quick Prompt\s+(.+?)\s+·\s+ag\/\d+\]/)
+        : null;
+      const chipSpec = chipMatch ? findQuickPromptChipDefByLabel(chipMatch[1]) : null;
+      const recoveredAltId = altMatch
+        ? altMatch[1]
+        : (chipSpec ? `chip-${chipSpec.key}` : "");
+      const recoveredAltTitle = altMatch
+        ? altMatch[2].trim()
+        : (chipSpec ? chipSpec.label : "");
       const newItem = {
         id: q.thread_id || q.id || `inline-${state.nextInlineItemId++}`,
         thread_id: q.thread_id || q.id || "",
@@ -2695,9 +2856,9 @@
         start_line: qStart,
         end_line: qEnd,
         side: q.side || "REVISION",
-        alt_id: altMatch ? altMatch[1] : "",
-        alt_title: altMatch ? altMatch[2].trim() : "",
-        function_name: q.function_name || (altMatch ? altMatch[2].trim() : ""),
+        alt_id: recoveredAltId,
+        alt_title: recoveredAltTitle,
+        function_name: q.function_name || recoveredAltTitle,
         initial_question: qInitial,
         message: latest.question,
         reply: latest.reply,
@@ -3341,9 +3502,11 @@
       ? ` · <code>${escapeHtml(c.function_name)}</code>`
       : "";
     const groupBadgeHtml = renderQuestionGroupBadgeHtml(c, turns);
-    const anchorTargetLabel = c.alt_id
-      ? `AI Alternative · ${rangeStr}`
-      : `${c.file_path || ""}:${rangeStr}`;
+    const anchorTargetLabel = isQuickPromptChipAltId(c.alt_id)
+      ? `Quick Prompt · ${rangeStr}`
+      : c.alt_id
+        ? `AI Alternative · ${rangeStr}`
+        : `${c.file_path || ""}:${rangeStr}`;
     const commentActionLabel = c.alt_id ? "✍️ Ask Author" : "💬 Comment on Block";
     const turnsHtml = turns.map((turn, idx) =>
       renderQuestionTurnItemHtml(num, c, itemId, rangeStr, turn, idx, idx === turns.length - 1, isPending)

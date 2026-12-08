@@ -201,16 +201,16 @@ class TestGerritFormatter(unittest.TestCase):
         self.assertTrue(formatted.endswith("\n"))
 
     def test_detect_formatting_errors_subject(self):
-        # Subject too long (> 50 chars)
-        long_subject = "feat: " + "a" * 45
+        # Subject too long (> 72 chars)
+        long_subject = "feat: " + "a" * 67
         errors = detect_formatting_errors_in_string(long_subject + "\n\nBody.\n\nBug: 1\nTest: N/A\n")
         self.assertTrue(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in errors))
 
-        # Subject exactly 50 chars is allowed
-        exact_50_subject = "feat: " + "a" * 44
-        self.assertEqual(len(exact_50_subject), 50)
-        errors_50 = detect_formatting_errors_in_string(exact_50_subject + "\n\nBody.\n\nBug: 1\nTest: N/A\n")
-        self.assertFalse(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in errors_50))
+        # Subject exactly 72 chars is allowed
+        exact_72_subject = "feat: " + "a" * 66
+        self.assertEqual(len(exact_72_subject), 72)
+        errors_72 = detect_formatting_errors_in_string(exact_72_subject + "\n\nBody.\n\nBug: 1\nTest: N/A\n")
+        self.assertFalse(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in errors_72))
 
         # Leading spaces in subject
         errors = detect_formatting_errors_in_string(" feat: Title\n\nBody.\n\nBug: 1\nTest: N/A\n")
@@ -312,10 +312,10 @@ class TestGerritFormatter(unittest.TestCase):
         )
         self.assertEqual(validate_commit_message(valid_scoped), [])
 
-        # Message with subject > 50 chars rejected by validate_commit_message
-        invalid_subject = "feat: " + ("x" * 46) + "\n\nBody.\n\nBug: 1\nTest: N/A\n"
+        # Message with subject > 72 chars rejected by validate_commit_message
+        invalid_subject = "feat: " + ("x" * 67) + "\n\nBody.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(invalid_subject)
-        self.assertTrue(any("Subject exceeds 50 characters" in e for e in errors))
+        self.assertTrue(any("Subject exceeds 72 characters" in e for e in errors))
 
         # Message with invalid or missing semantic <type> rejected
         invalid_type = "foo: Implement feature\n\nBody.\n\nBug: 1\nTest: N/A\n"
@@ -355,12 +355,30 @@ class TestGerritFormatter(unittest.TestCase):
         formatted = format_commit_message_string(raw_60, rel_path="tools/base")
         self.assertTrue(formatted.startswith(subject_60))
 
-        aemu_errs = detect_formatting_errors_in_string(raw_60, dialect="aemu_semantic")
-        self.assertTrue(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in aemu_errs))
+        aemu_60 = f"feat: {'a' * 54}\n\nBody.\n\nBug: 1\nTest: unit\n"
+        self.assertEqual(
+            detect_formatting_errors_in_string(aemu_60, dialect="aemu_semantic"), []
+        )
 
         raw_73 = f"[Pairing] {'a' * 63}\n\nBody.\n\nBug: 1\nTest: unit\n"
         studio_errs = detect_formatting_errors_in_string(raw_73, dialect="studio_bracket")
         self.assertTrue(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in studio_errs))
+        aemu_errs = detect_formatting_errors_in_string(
+            f"feat: {'a' * 67}\n\nBody.\n\nBug: 1\nTest: unit\n", dialect="aemu_semantic"
+        )
+        self.assertTrue(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in aemu_errs))
+
+    def test_format_preserves_original_author_above_trailer_block(self):
+        raw = (
+            "feat(docs): Keep attribution above trailers\n\n"
+            "Explains what changed and why.\n\n"
+            "ORIGINAL_AUTHOR=joe_username\n\n"
+            "Bug: 123456\n"
+            "Test: unit\n"
+        )
+        formatted = format_commit_message_string(raw)
+        self.assertIn("ORIGINAL_AUTHOR=joe_username\n\nBug: 123456", formatted)
+        self.assertEqual(validate_commit_message(formatted), [])
 
     def test_dialect_subject_limit_resolves_from_repo_root(self):
         subject_60 = "[Pairing] A" + "a" * 49

@@ -44,10 +44,10 @@ from commands.harness.review_gate_schema import (
 from commands.harness.review_targets import (
     atomic_write_text,
     parse_unified_diff_hunk_entries,
-    sanitize_target_id,
     serialize_changed_lines,
 )
 from lib.formal.anchors import FileDiffLineSpans
+from lib.formal.receipt_schema import sanitize_target_id
 from lib.gerrit_api import COMMIT_CHANGE_ID_RE
 
 HISTORY_SUBDIR: str = "history"

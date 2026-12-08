@@ -70,6 +70,11 @@ def _default_write_text(path: Path, text: str) -> None:
     Path(path).write_text(text, encoding="utf-8", newline="\n")
 
 
+def _default_copy_file(src: Path, dst: Path) -> object:
+    """Copies file bytes without `copystat`, which x20 rejects with EINVAL."""
+    return shutil.copyfile(src, dst)
+
+
 def _default_resolve(path: Path) -> Path:
     """Resolves `path` without requiring the target to exist."""
     return Path(path).resolve(strict=False)
@@ -78,6 +83,11 @@ def _default_resolve(path: Path) -> Path:
 def _default_mkdir(path: Path) -> None:
     """Creates `path` and any missing parent directories."""
     Path(path).mkdir(parents=True, exist_ok=True)
+
+
+def _default_chmod(path: Path, mode: int) -> None:
+    """Applies `mode` via `os.chmod` at call time rather than import time."""
+    os.chmod(path, mode)
 
 
 def _is_aliased_or_nested(path_a: Path, path_b: Path) -> bool:
@@ -98,10 +108,10 @@ class PluginBundleFs:
     rmtree: Callable[[Path], None] = shutil.rmtree
     rmdir: Callable[[Path], None] = os.rmdir
     write_text: Callable[[Path, str], None] = _default_write_text
-    copy2: Callable[[Path, Path], object] = shutil.copy2
+    copy2: Callable[[Path, Path], object] = _default_copy_file
     resolve: Callable[[Path], Path] = _default_resolve
     mkdir: Callable[[Path], None] = _default_mkdir
-    chmod: Callable[[Path, int], None] = os.chmod
+    chmod: Callable[[Path, int], None] = _default_chmod
 
 
 DEFAULT_FS: PluginBundleFs = PluginBundleFs()
@@ -184,30 +194,21 @@ def probe_sibling_pstack(
         return SiblingProbeResult(kind="probe_error", problems=(entry.problem,))
     if entry.kind in ("symlink", "reparse_point"):
         try:
-            return SiblingProbeResult(
-                kind=entry.kind,
-                target=fs.readlink(sibling),
-            )
+            return SiblingProbeResult(kind=entry.kind,
+                                      target=fs.readlink(sibling))
         except Exception as exc:
-            problem = BundleProblem(
-                "probe_readlink_failed",
-                str(sibling),
-                str(exc),
-            )
-            return SiblingProbeResult(
-                kind=entry.kind,
-                target=None,
-                problems=(problem,),
-            )
+            prob = BundleProblem("probe_readlink_failed", str(sibling),
+                                 str(exc))
+            return SiblingProbeResult(kind=entry.kind,
+                                      target=None,
+                                      problems=(prob,))
     if entry.kind == "dir":
         pj_entry = classify_entry(sibling / PLUGIN_JSON_NAME, fs)
         if pj_entry.kind == "missing":
             return SiblingProbeResult(kind="dir_without_plugin_json")
         if pj_entry.problem is not None:
-            return SiblingProbeResult(
-                kind="probe_error",
-                problems=(pj_entry.problem,),
-            )
+            return SiblingProbeResult(kind="probe_error",
+                                      problems=(pj_entry.problem,))
         return SiblingProbeResult(kind="plugin_dir")
     if entry.kind == "file":
         return SiblingProbeResult(kind="file")
@@ -223,27 +224,18 @@ def read_text_no_follow(
     if entry.kind == "missing":
         return TextReadResult(None, None, None)
     if entry.kind != "file":
-        problem = entry.problem or BundleProblem(
-            "not_regular_file",
-            str(path),
-            f"Found {entry.kind}",
-        )
+        problem = entry.problem or BundleProblem("not_regular_file", str(path),
+                                                 f"Found {entry.kind}")
         return TextReadResult(None, None, problem)
     try:
         raw = fs.read_bytes(path)
         return TextReadResult(raw.decode("utf-8"), raw, None)
     except UnicodeDecodeError as exc:
         return TextReadResult(
-            None,
-            None,
-            BundleProblem("invalid_utf8", str(path), str(exc)),
-        )
+            None, None, BundleProblem("invalid_utf8", str(path), str(exc)))
     except Exception as exc:
-        return TextReadResult(
-            None,
-            None,
-            BundleProblem("read_failed", str(path), str(exc)),
-        )
+        return TextReadResult(None, None,
+                              BundleProblem("read_failed", str(path), str(exc)))
 
 
 def read_json_object_no_follow(

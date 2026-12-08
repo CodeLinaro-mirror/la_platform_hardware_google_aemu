@@ -46,14 +46,15 @@ from commands.harness.curl_route_matcher import (
     validate_gerrit_readonly_path,
     verify_review_notify_owner_payload,
 )
-from commands.harness.upload_sibling_policy import normalize_exe_base
+from commands.harness.gerrit_cli_tables import (
+    CURL_EXES,
+    CURL_GUARD_PREFIX,
+    GOB_CURL_EXES,
+)
+from commands.harness.shell_token_policy import normalize_exe_base
 from core.actor_policy import ActorPolicy, StateGateMode
 
 __PURE_ZERO_IO__: Final[bool] = True
-
-CURL_GUARD_PREFIX: Final[str] = "Blocked by AEMU Harness Gerrit Guardrail"
-_GOB_CURL_EXES: Final[frozenset[str]] = frozenset({"gob-curl", "gob_curl"})
-_CURL_EXES: Final[frozenset[str]] = frozenset({"curl"}) | _GOB_CURL_EXES
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,12 +72,12 @@ class RestClassificationDecision:
 
 def is_curl_executable(exe_name: str | None) -> bool:
     """Returns True if `exe_name` is `curl` or `gob-curl`."""
-    return normalize_exe_base(exe_name) in _CURL_EXES
+    return normalize_exe_base(exe_name) in CURL_EXES
 
 
 def is_gob_curl_executable(exe_name: str | None) -> bool:
     """Returns True if `exe_name` is `gob-curl` / `gob_curl`."""
-    return normalize_exe_base(exe_name) in _GOB_CURL_EXES
+    return normalize_exe_base(exe_name) in GOB_CURL_EXES
 
 
 def _require_notify_owner(
@@ -458,7 +459,6 @@ class CurlRestRequestClassifier:
 
 
 __all__ = [
-    "CURL_GUARD_PREFIX",
     "CurlRestRequestClassifier",
     "RestClassificationDecision",
     "classify_rest_invocation",
