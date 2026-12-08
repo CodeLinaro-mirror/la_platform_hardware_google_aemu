@@ -17,8 +17,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 import hashlib
+import os
+import tempfile
 from typing import Any
+import unittest
+from unittest import mock
 
+from core.actor_policy import ActorKind, ActorPolicy
 from lib.commit_provider_types import (
     BlobTooLargeError,
     CommitFileProvider,
@@ -56,6 +61,13 @@ from lib.formal.receipt_store import (
     ImmutableOriginBaseline,
     VerifiedMode,
 )
+from lib.formal.red_green_types import (
+    FailureKind,
+    RedGreenPhase,
+    RedGreenStatus,
+    RunnerKind,
+)
+from lib.formal.red_green_verdict import RedGreenVerdict
 
 
 def make_oid(tag: str, *, object_format: str = "sha1") -> str:
@@ -415,6 +427,57 @@ def make_formal_proof_receipt(
     )
 
 
+def make_red_green_verdict(
+    commit_sha: str,
+    *,
+    phase: RedGreenPhase = RedGreenPhase.GREEN,
+    status: RedGreenStatus = RedGreenStatus.GREEN_CONFIRMED,
+    passed: bool = True,
+) -> RedGreenVerdict:
+    """Constructs a commit-bound `RedGreenVerdict` for formal gate tests."""
+    is_red = status is RedGreenStatus.RED_CONFIRMED
+    return RedGreenVerdict(
+        phase=phase,
+        status=status,
+        passed=passed,
+        runner_kind=RunnerKind.BAZEL,
+        original_argv=("bazel", "test", "//x:t"),
+        effective_argv=("bazel", "test", "--nocache_test_results", "//x:t"),
+        returncode=1 if is_red else 0,
+        failure_kind=(FailureKind.ASSERTION_FAILURE
+                      if is_red else FailureKind.PASSED),
+        commit_sha=commit_sha,
+    )
+
+
+def isolate_state_proof_check(
+    test_case: unittest.TestCase,
+    *,
+    state_gate_mode: str = "ADVISORY",
+) -> mock.MagicMock:
+    """Keeps default `StateProofReceiptCheck` runs hermetic for `test_case`.
+
+    Points the default receipt cache at a temp dir and pins the resolved host
+    actor to a synthetic human policy, so real-repo pre-upload runs neither
+    probe the host identity nor write under `~/.cache`. Returns the patched
+    `resolve_actor_policy` mock.
+    """
+    cache_dir = tempfile.TemporaryDirectory()
+    test_case.addCleanup(cache_dir.cleanup)
+    env_patch = mock.patch.dict(os.environ,
+                                {"EMU_DEV_CLI_HARNESS_DIR": cache_dir.name})
+    env_patch.start()
+    test_case.addCleanup(env_patch.stop)
+    actor_patch = mock.patch(
+        "commands.gerrit.stack.state_proof_adapter.resolve_actor_policy",
+        return_value=ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN,
+                                             state_gate_mode=state_gate_mode),
+    )
+    resolver = actor_patch.start()
+    test_case.addCleanup(actor_patch.stop)
+    return resolver
+
+
 class InMemoryCommitFileProvider(CommitFileProvider):
     """Hermetic in-memory `CommitFileProvider` double for `lib.formal` tests."""
 
@@ -713,6 +776,7 @@ class InMemoryCommitFileProvider(CommitFileProvider):
 
 __all__ = [
     "InMemoryCommitFileProvider",
+    "isolate_state_proof_check",
     "make_authoring_provenance",
     "make_authoring_receipt",
     "make_b2_decision",
@@ -721,6 +785,7 @@ __all__ = [
     "make_formal_proof_receipt",
     "make_oid",
     "make_origin_baseline",
+    "make_red_green_verdict",
     "make_sha256",
     "make_stateful_hunk",
     "make_symbol_anchor",

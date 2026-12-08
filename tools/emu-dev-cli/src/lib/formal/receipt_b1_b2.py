@@ -40,7 +40,7 @@ from lib.formal.coverage_map_types import (
     ReceiptCoverageMap,
 )
 from lib.formal.disposition_remapper import remap_disposition_anchors
-from lib.formal.receipt_b2_exemptions import exemption_blobs_match
+from lib.formal.receipt_b2_exemptions import exempted_hunks_carry_over
 from lib.formal.receipt_codec import compute_receipt_sha256
 from lib.formal.receipt_primitives import (
     DELETED_BLOB_SENTINEL,
@@ -253,7 +253,8 @@ def remap_receipt_coverage_map_for_b2(
     Handles both same-parent amends (remapping post-image blobs only) and
     upstream rebases (`candidate_parent_sha != origin_parent_sha`, additionally
     remapping pre-image `old_step` / deletion anchors). Returns `(None, outcomes)`
-    fail-closed if any anchor fails remapping.
+    fail-closed if any anchor fails remapping or an exempted hunk does not carry
+    over; a file rejected for its exemptions has no entry in `outcomes`.
     """
     if not isinstance(origin_receipt, FormalProofReceipt):
         raise ValueError(
@@ -292,10 +293,8 @@ def remap_receipt_coverage_map_for_b2(
     for path, disp in origin_receipt.coverage_map.dispositions.items():
         cand_hunks = tuple(hunks_map.get(path, disp.stateful_hunks))
         has_ex = bool(disp.exemptions)
-        if has_ex and cand_hunks != disp.stateful_hunks:
-            outcomes_by_file[path] = ()
-            all_ok = False
-            continue
+        post_pairs = post_pairs_map.get(path)
+        pre_pairs = pre_pairs_map.get(path) if rebased else None
         need_post = bool(disp.post_anchors or has_ex)
         need_pre = bool(rebased and (disp.pre_anchors or has_ex))
         op_blob, cp_blob, opr_blob, cpr_blob = _read_b2_remap_blobs(
@@ -310,10 +309,10 @@ def remap_receipt_coverage_map_for_b2(
             need_pre=need_pre,
             max_blob_bytes=max_blob_bytes,
         )
-        if has_ex and not exemption_blobs_match(
-                disp, op_blob, cp_blob, rebased=rebased,
-                orig_pre=opr_blob, cand_pre=cpr_blob):
-            outcomes_by_file[path] = ()
+        if has_ex and not exempted_hunks_carry_over(
+                disp, cand_hunks, op_blob, cp_blob, rebased=rebased,
+                orig_pre=opr_blob, cand_pre=cpr_blob,
+                post_line_pairs=post_pairs, pre_line_pairs=pre_pairs):
             all_ok = False
             continue
         orig_post: str | None | Literal[UnsetType.TOKEN] = (

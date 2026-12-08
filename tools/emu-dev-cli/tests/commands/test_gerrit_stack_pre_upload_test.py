@@ -71,6 +71,7 @@ from lib.commit_file_provider import (
     TreeDiffEntry,
 )
 from lib.formal.manifest import VERIFICATION_MANIFEST_PATH
+from testlib.formal_fakes import isolate_state_proof_check
 from testlib.git_repo import TempGitRepo
 from core.context import ExecutionContext
 from core.dispatcher import CliDispatcher, OutputRenderer
@@ -828,6 +829,10 @@ class PreUploadCliTest(unittest.TestCase):
 class TargetCollectorAndPreUploadIntegrationTest(unittest.TestCase):
     """Tests `TargetCollector` edge cases and `FakeRepo` formal pre-upload checks."""
 
+    def setUp(self) -> None:
+        # Real-repo runs of the default checks include `StateProofReceiptCheck`.
+        isolate_state_proof_check(self)
+
     def test_changed_file_and_target_backwards_compatible_defaults(self) -> None:
         self.assertIn(CHECK_FORMAL_SPEC_HYGIENE, CHECK_NAMES)
         self.assertIn("ErrorMessageCheck", pre_upload_checks.__all__)
@@ -913,14 +918,16 @@ class TargetCollectorAndPreUploadIntegrationTest(unittest.TestCase):
         with TempGitRepo() as repo:
             repo.write_file("src/empty.py", "")
             repo.write_file("src/empty.cc", "")
-            repo.write_file("BUILD.bazel", "")
+            # A root `BUILD.bazel` sits inside the verifier self-modification
+            # boundary, which requires a formal proof receipt.
+            repo.write_file("pkg/BUILD.bazel", "")
             repo.write_file("notes.txt", "")
-            repo.git.add(["src", "BUILD.bazel", "notes.txt"], cwd=repo.path, check=True)
+            repo.git.add(["src", "pkg", "notes.txt"], cwd=repo.path, check=True)
             repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
             add_res = StackPreUploadCommand().execute(PreUploadArgs(repo=str(repo.path), commit="HEAD"), ctx)
             self.assertEqual(int(add_res), 0, add_res.data.targets[0].findings)
             self.assertEqual(add_res.data.targets[0].findings, ())
-            self.assertEqual(len(default_pre_upload_checks()), 5)
+            self.assertEqual(len(default_pre_upload_checks()), 6)
 
     def test_truncated_and_deleted_non_formal_files_pass_all_default_checks(self) -> None:
         ctx = ExecutionContext.for_testing(

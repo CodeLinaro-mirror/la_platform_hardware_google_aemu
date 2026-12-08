@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
 from lib.commit_provider_types import (
@@ -48,6 +49,32 @@ def _extract_numbered_lines(
     return tuple(lines[ln - 1] for ln in line_nums)
 
 
+def _aligned_lines_match(
+    orig_blob: str | None,
+    cand_blob: str | None,
+    line_nums: tuple[int, ...],
+    line_pairs: Sequence[tuple[int, int]] | None,
+) -> bool:
+    """Checks 1-based `line_nums` against `cand_blob` (optionally shifted)."""
+    orig_l = _extract_numbered_lines(orig_blob, line_nums)
+    if orig_l is None:
+        return False
+    if line_pairs is None:
+        cand_l = _extract_numbered_lines(cand_blob, line_nums)
+        return cand_l is not None and orig_l == cand_l
+    pair_map: dict[int, set[int]] = {}
+    for o_ln, c_ln in line_pairs:
+        pair_map.setdefault(o_ln, set()).add(c_ln)
+    mapped: list[int] = []
+    for o_ln in line_nums:
+        targets = pair_map.get(o_ln)
+        if not targets or len(targets) != 1:
+            return False
+        mapped.append(next(iter(targets)))
+    cand_l = _extract_numbered_lines(cand_blob, tuple(mapped))
+    return cand_l is not None and orig_l == cand_l
+
+
 def _exemption_hunk_blobs_match(
     hunk: StatefulHunkSpan,
     orig_post: str | None,
@@ -56,18 +83,18 @@ def _exemption_hunk_blobs_match(
     rebased: bool,
     orig_pre: str | None,
     cand_pre: str | None,
+    post_line_pairs: Sequence[tuple[int, int]] | None,
+    pre_line_pairs: Sequence[tuple[int, int]] | None,
 ) -> bool:
     if hunk.post_added_lines:
-        orig_l = _extract_numbered_lines(orig_post, hunk.post_added_lines)
-        cand_l = _extract_numbered_lines(cand_post, hunk.post_added_lines)
-        if orig_l is None or orig_l != cand_l:
+        if not _aligned_lines_match(orig_post, cand_post,
+                                    hunk.post_added_lines, post_line_pairs):
             return False
     elif not hunk.pre_removed_lines and orig_post != cand_post:
         return False
     if rebased and hunk.pre_removed_lines:
-        orig_p = _extract_numbered_lines(orig_pre, hunk.pre_removed_lines)
-        cand_p = _extract_numbered_lines(cand_pre, hunk.pre_removed_lines)
-        if orig_p is None or orig_p != cand_p:
+        if not _aligned_lines_match(orig_pre, cand_pre,
+                                    hunk.pre_removed_lines, pre_line_pairs):
             return False
     return True
 
@@ -80,6 +107,8 @@ def exemption_blobs_match(
     rebased: bool,
     orig_pre: str | None = None,
     cand_pre: str | None = None,
+    post_line_pairs: Sequence[tuple[int, int]] | None = None,
+    pre_line_pairs: Sequence[tuple[int, int]] | None = None,
 ) -> bool:
     """Returns True iff every exempted hunk's blob lines match origin->cand."""
     by_idx = {h.hunk_index: h for h in disp.stateful_hunks}
@@ -87,9 +116,56 @@ def exemption_blobs_match(
         hunk = by_idx.get(ex.hunk_index)
         if hunk is None or not _exemption_hunk_blobs_match(
                 hunk, orig_post, cand_post, rebased=rebased,
-                orig_pre=orig_pre, cand_pre=cand_pre):
+                orig_pre=orig_pre, cand_pre=cand_pre,
+                post_line_pairs=post_line_pairs,
+                pre_line_pairs=pre_line_pairs):
             return False
     return True
+
+
+def _hunk_line_spans(
+    hunks: Sequence[StatefulHunkSpan],
+) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
+    return [(h.pre_removed_lines, h.post_added_lines) for h in hunks]
+
+
+def exempted_hunks_carry_over(
+    disp: FileCoverageDisposition,
+    cand_hunks: Sequence[StatefulHunkSpan],
+    orig_post: str | None,
+    cand_post: str | None,
+    *,
+    rebased: bool,
+    orig_pre: str | None = None,
+    cand_pre: str | None = None,
+    post_line_pairs: Sequence[tuple[int, int]] | None = None,
+    pre_line_pairs: Sequence[tuple[int, int]] | None = None,
+) -> bool:
+    """Returns True iff `disp`'s exempted hunks carry over onto `cand_hunks`.
+
+    An unchanged blob keeps its line numbers, so only a changed blob needs
+    aligned line pairs to locate shifted hunks. When neither image changed the
+    diff is identical, so `cand_hunks` may differ from the origin hunks only in
+    non-positional metadata such as `ring`.
+    """
+    hunks_differ = tuple(cand_hunks) != disp.stateful_hunks
+    post_unchanged = orig_post == cand_post
+    pre_unchanged = not rebased or orig_pre == cand_pre
+    if hunks_differ and post_unchanged and pre_unchanged:
+        if _hunk_line_spans(cand_hunks) != _hunk_line_spans(
+                disp.stateful_hunks):
+            return False
+    elif hunks_differ:
+        lacks_post_pairs = not post_unchanged and post_line_pairs is None
+        lacks_pre_pairs = (not pre_unchanged and pre_line_pairs is None and
+                           any(h.pre_removed_lines
+                               for h in disp.stateful_hunks))
+        if lacks_post_pairs or lacks_pre_pairs:
+            return False
+    return exemption_blobs_match(
+        disp, orig_post, cand_post, rebased=rebased,
+        orig_pre=orig_pre, cand_pre=cand_pre,
+        post_line_pairs=post_line_pairs, pre_line_pairs=pre_line_pairs)
 
 
 def _check_single_file_exemptions(
@@ -199,5 +275,6 @@ def check_origin_per_file_dispositions(
 
 __all__ = [
     "check_origin_per_file_dispositions",
+    "exempted_hunks_carry_over",
     "exemption_blobs_match",
 ]
