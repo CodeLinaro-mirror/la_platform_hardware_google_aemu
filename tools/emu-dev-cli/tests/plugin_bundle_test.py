@@ -719,7 +719,6 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            # No-manifest trees remain byte-identical across bundle/omit modes.
             no_man_src = build_plugin_source_tree(base / "no_manifest_src")
             dest_nb = base / "nb" / "plugins" / "aemu-harness"
             dest_no = base / "no" / "plugins" / "aemu-harness"
@@ -742,7 +741,6 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             snap_no.pop("plugin.json")
             self.assertEqual(diff_snapshots(snap_nb, snap_no), [])
 
-            # Real P2 vendored tree differs strictly by the colliding skills.
             dest_b = base / "b" / "plugins" / "aemu-harness"
             dest_o = base / "o" / "plugins" / "aemu-harness"
             rep_b = install_harness_plugin(

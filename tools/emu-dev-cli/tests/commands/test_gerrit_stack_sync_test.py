@@ -177,7 +177,6 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertEqual(stack.upstream_commits[0].sha, "up_sha_2")
         self.assertEqual(stack.upstream_commits[1].sha, "up_sha_1")
 
-        # Verify collision detection pinpointed UNICODE_PATH modified in up_sha_1 and ag/801.
         self.assertEqual(len(stack.collisions), 1)
         collision = stack.collisions[0]
         self.assertEqual(collision.path, UNICODE_PATH)
@@ -196,11 +195,9 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertEqual(second.old_parent, "sha_801_ps1")
         self.assertEqual(second.new_parent, first.new_revision)
 
-        # Verify local branch was updated to the new tip commit.
         self.assertEqual(git.refs["feat-stack"], second.new_revision)
         self.assertEqual(git.config_values.get("push.negotiate"), "false")
 
-        # Verify Gerrit push options include notify=OWNER, topic, and Presubmit-Ready+1.
         self.assertEqual(len(git.pushed_refs), 1)
         remote, refspec, push_opts = git.pushed_refs[0]
         self.assertEqual(remote, "aosp")
@@ -256,7 +253,6 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertEqual(git.pushed_refs, [])
         self.assertIn("Dry-run: 2 CL(s) cleanly rebase", clean_res.summary)
 
-        # Now inject a merge-tree conflict on the base CL 801 and verify child 802 is marked blocked.
         git.merge_tree_conflicts.add(("up_sha_2", "sha_801_ps1"))
         conflict_res = _command(client).execute(
             StackSyncArgs(cl="802", repo="/fake/repo", dry_run=True),
@@ -308,7 +304,6 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertEqual(git.refs["feat-stack"], "sha_802_ps1")
         self.assertEqual(git.pushed_refs, [])
 
-        # Also test detached HEAD restoration on rebase conflict.
         git.current_branch_name = ""
         detached_res = _command(client).execute(
             StackSyncArgs(cl="802", repo="/fake/repo"),
@@ -364,7 +359,6 @@ class StackSyncCommandTest(unittest.TestCase):
         client = FakeStackGerritClient([c841], {})
         ctx = ExecutionContext.for_testing("/tmp/emu-sync-fetch", services={"git_service": git})
 
-        # With --no-fetch, missing local revision raises ExecutionError.
         with self.assertRaises(ExecutionError) as err:
             _command(client).execute(
                 StackSyncArgs(cl="841", repo="/fake/repo", no_fetch=True),
@@ -372,7 +366,6 @@ class StackSyncCommandTest(unittest.TestCase):
             )
         self.assertIn("is not present in '/fake/repo' and --no-fetch was set", err.exception.message)
 
-        # When fetch succeeds and commit lacks a Change-Id footer, _preserve_change_id amends it.
         git.seed_commit(
             "sha_841_ps1",
             "feat: Commit without footer\n",
@@ -401,7 +394,6 @@ class StackSyncCommandTest(unittest.TestCase):
         client = FakeStackGerritClient([c842], {})
         ctx = ExecutionContext.for_testing("/tmp/emu-sync-fail", services={"git_service": git})
 
-        # Simulate git fetch failure for refs/changes/42/842/1
         git.process_runner.register_prefix(
             ["git", "fetch", "aosp", "refs/changes/42/842/1"],
             ProcessResult(
@@ -414,7 +406,6 @@ class StackSyncCommandTest(unittest.TestCase):
             _command(client).execute(StackSyncArgs(cl="842", repo="/fake/repo"), ctx)
         self.assertIn("Failed to fetch ag/842 PS1", fetch_err.exception.message)
 
-        # Clear prefix override, seed commit, and simulate push failure.
         git.process_runner._prefix_rules.clear()
         git.seed_commit(
             "sha_842_ps1",
@@ -433,7 +424,6 @@ class StackSyncCommandTest(unittest.TestCase):
         git.refs["custom-remote/studio-main"] = "up_sha_2"
         ctx = ExecutionContext.for_testing("/tmp/emu-sync-modes", services={"git_service": git})
 
-        # 1. --topic mode
         topic_res = _command(client).execute(
             StackSyncArgs(topic=TOPIC, repo="/fake/repo", dry_run=True),
             ctx,
@@ -441,7 +431,6 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertTrue(topic_res.ok)
         self.assertEqual(topic_res.data.query["mode"], "topic")
 
-        # 2. --branch mode
         branch_res = _command(client).execute(
             StackSyncArgs(branch="feat-stack", repo="/fake/repo", dry_run=True),
             ctx,
@@ -449,7 +438,6 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertTrue(branch_res.ok)
         self.assertEqual(branch_res.data.query["mode"], "branch")
 
-        # 3. Positional branch name fallback when cl is not a numeric CL or Change-Id
         pos_branch_res = _command(client).execute(
             StackSyncArgs(cl="feat-stack", repo="/fake/repo", dry_run=True, remote="custom-remote"),
             ctx,
@@ -457,7 +445,6 @@ class StackSyncCommandTest(unittest.TestCase):
         self.assertTrue(pos_branch_res.ok)
         self.assertEqual(pos_branch_res.data.query["mode"], "branch")
 
-        # 4. Validation errors: conflicting selectors, not a git repo, dirty working tree, missing topic, bad ref
         with self.assertRaises(UsageError) as err:
             _command(client).execute(
                 StackSyncArgs(cl="801", topic=TOPIC, repo="/fake/repo"), ctx
@@ -492,7 +479,6 @@ class StackSyncCommandTest(unittest.TestCase):
             _command(client).execute(StackSyncArgs(cl="801", repo="/nowhere"), not_repo_ctx)
         self.assertIn("is not inside a Git work tree", err.exception.message)
 
-        # Transport error wrapped in ExecutionError
         client.fail_with = RuntimeError("network timeout")
         with self.assertRaises(ExecutionError) as exec_err:
             _command(client).execute(

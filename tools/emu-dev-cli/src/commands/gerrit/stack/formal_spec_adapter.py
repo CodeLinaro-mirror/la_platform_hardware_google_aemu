@@ -66,8 +66,6 @@ def _build_diff_entries(
 ) -> tuple[TreeDiffEntry, ...]:
     entries: list[TreeDiffEntry] = []
     seen: set[str] = set()
-    # Coalesce split D+A stanzas (emitted by `git diff` on typechanges such as
-    # symlink <-> regular file) into one `"T"` entry matching `git diff-tree`.
     added_paths = {s.new_path for s in spans if s.is_addition and s.new_path}
     deleted_by_path = {
         s.old_path: s for s in spans if s.is_deletion and s.old_path
@@ -126,9 +124,6 @@ class _WorkingTreeDiffProvider:
         del tree_a, tree_b, detect_renames, detect_copies
         entries = _build_diff_entries(self._spans, self._files,
                                       self._entry_for_file)
-        # `git diff` omits mode headers on modified or 100%-renamed symlinks;
-        # probe disk when `new_mode` is empty so mode `120000` is still
-        # surfaced to spec hygiene.
         return tuple(
             TreeDiffEntry(
                 e.status,

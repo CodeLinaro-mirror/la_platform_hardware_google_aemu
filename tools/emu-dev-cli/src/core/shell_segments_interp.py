@@ -33,10 +33,8 @@ from core.shell_wrappers import PYTHON_BIN_RE
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# File-input redirection operators targeting stdin (`fd in (None, "0")`).
 FILE_STDIN_OPS: Final[frozenset[str]] = frozenset({"<", "<>", "<&"})
 
-# Interpreters flagged when reading code from stdin with no script file arg.
 _NON_POSIX_STDIN_INTERPRETERS: Final[frozenset[str]] = frozenset({
     "expect",
     "lua",
@@ -51,7 +49,6 @@ _NON_POSIX_STDIN_INTERPRETERS: Final[frozenset[str]] = frozenset({
     "tclsh",
 })
 
-# Stdin path aliases accepted as non-file positional operands.
 STDIN_PATH_ALIASES: Final[frozenset[str]] = frozenset({
     "-",
     "/dev/fd/0",
@@ -167,8 +164,6 @@ _INTERP_RULES: Final[Mapping[str, _InterpOptionRule]] = MappingProxyType({
 
 def is_stdin_fd(fd: str | None, fd_is_var: bool) -> bool:
     """Returns True when a redirection targets fd 0 (default stdin)."""
-    # Avoid `int(fd)` so unbounded zero strings cannot trigger CPython's
-    # `int_max_str_digits` (4300-digit) ValueError conversion limit.
     return (not fd_is_var) and (fd is None or (bool(fd) and fd.isascii() and
                                                set(fd) <= {"0"}))
 
@@ -271,7 +266,6 @@ def _scan_interp_options(
             idx += 1
             continue
 
-        # Short option / cluster (`-nr`, `-I/home/dev`, `-I /tmp`, `-d x=1`).
         chars = lit[1:]
         step = 1
         for c_idx, ch in enumerate(chars):

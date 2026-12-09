@@ -155,8 +155,6 @@ def _parse_single_push_refspec(
                                    canonical_target_branch=canon_branch,
                                    push_options=opts,
                                    expansion_source=expansion_source)
-    # Per `git push <remote> HEAD`, colonless HEAD always targets the same
-    # branch name (`refs/heads/<head_branch>`), independent of `push.default`.
     if body == "HEAD":
         if not head_branch:
             raise GitRefSnapshotError(
@@ -216,8 +214,6 @@ def expand_push_refspecs(
             _parse_single_push_refspec(
                 s, head_branch=head_branch, expansion_source="explicit")
             for s in raw_refspecs)
-    # Apply `remote.<name>.push` only when the caller named a remote directly,
-    # never when pushing to a literal URL matched via URL canonicalization.
     if remote.is_named_remote and remote.push_refspecs:
         return remote, tuple(
             _parse_single_push_refspec(s,

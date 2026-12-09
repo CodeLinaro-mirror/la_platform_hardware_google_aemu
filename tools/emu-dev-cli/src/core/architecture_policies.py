@@ -62,7 +62,6 @@ from core.architecture_validators import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Aggregate upper caps across the four discrete debt-ratchet maps.
 AUTHORIZED_ADAPTER_CEILING_CAPS: Final[Mapping[str, int]] = MappingProxyType({
     "ALL_EXIT_CEILINGS": 24,
     "LIBRARY_EXIT_CEILINGS": 0,
@@ -70,14 +69,12 @@ AUTHORIZED_ADAPTER_CEILING_CAPS: Final[Mapping[str, int]] = MappingProxyType({
     "SYS_PATH_MUTATION_CEILINGS": 9,
 })
 
-# Closed allowlist of modules permitted to perform dynamic bootstrap loading.
 AUTHORIZED_DYNAMIC_BOOTSTRAP_PATHS: Final[frozenset[str]] = frozenset({
     "harness/plugin/sidecars/aemu_gerrit_ui/server.py",
     "harness/plugin/sidecars/aemu_harness_ui/server.py",
     "src/install/installer.py",
 })
 
-# Pre-existing Layer-4 command loaders using importlib/__import__.
 LEGACY_COMMAND_DYNAMIC_IMPORT_PATHS: Final[frozenset[str]] = frozenset({
     "src/commands/crash/advisor.py",
     "src/commands/fetch_build.py",
@@ -85,7 +82,6 @@ LEGACY_COMMAND_DYNAMIC_IMPORT_PATHS: Final[frozenset[str]] = frozenset({
     "src/commands/update_prebuilt.py",
 })
 
-# Retired legacy facades/modules that must never be reintroduced.
 RETIRED_PATHS: Final[frozenset[str]] = frozenset({
     "src/commands/harness/goldfish_libs.py",
     "src/commands/harness/shell_segments.py",
@@ -102,7 +98,6 @@ RETIRED_PATHS: Final[frozenset[str]] = frozenset({
     "workflows/amend_commit/get_base_commit.py",
 })
 
-# Exact closed set of non-test importers of `commands.source_directory`.
 LEGACY_SOURCE_DIRECTORY_IMPORTERS: Final[frozenset[str]] = frozenset({
     "src/__main__.py",
     "src/commands/crash/autofix.py",
@@ -120,7 +115,6 @@ LEGACY_SOURCE_DIRECTORY_IMPORTERS: Final[frozenset[str]] = frozenset({
     "workflows/ui/server.py",
 })
 
-# Exact per-file raw `subprocess.*` call ceilings (`actual == ceiling`).
 RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "harness/plugin/sidecars/aemu_harness_ui/server.py": 2,
     "install.py": 2,
@@ -148,7 +142,6 @@ RAW_SUBPROCESS_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "workflows/ui/server.py": 2,
 })
 
-# Exact per-file `sys.path` mutation ceilings (`actual == ceiling`).
 SYS_PATH_MUTATION_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "harness/plugin/sidecars/aemu_gerrit_ui/server.py": 2,
     "install.py": 1,
@@ -158,10 +151,8 @@ SYS_PATH_MUTATION_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/update_cmd.py": 1,
 })
 
-# Library modules under `LIBRARY_DIR_PREFIXES` must never call process exit.
 LIBRARY_EXIT_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({})
 
-# Exact per-file exit call ceilings (`sys.exit`/`exit`/`quit`/`os._exit`).
 ALL_EXIT_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "install.py": 2,
     "perf_probe/build_apk.py": 1,
@@ -182,9 +173,6 @@ ALL_EXIT_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({
     "workflows/triage_crashes/verify_triage_batch.py": 1,
 })
 
-# Closed legacy debt-complement set excluded from `layer2_lib`.
-# Every existing/new clean `src/lib/*.py` outside this set and `src/lib/formal/`
-# is automatically governed by `layer2_lib` with zero policy-file edits.
 LEGACY_UNRATCHETED_LIB_MODULES: Final[frozenset[str]] = frozenset({
     "src/lib/agent_dispatcher.py",
     "src/lib/ai_patch_generator.py",
@@ -249,9 +237,6 @@ LEGACY_UNRATCHETED_LIB_MODULES: Final[frozenset[str]] = frozenset({
     "src/lib/workspace.py",
 })
 
-# Monotonic non-expanding upper bounds (`actual_loc <= max_loc`) seeded from
-# pre-existing > 480-LOC non-test `.py` files (including parallel Lane A caps).
-# Unlisted non-test `.py` files must stay <= `DEFAULT_MAX_FILE_LOC` (480).
 OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "harness/plugin/sidecars/aemu_harness_ui/server.py": 919,
     "src/clients/agent_runtime_service.py": 712,
@@ -289,8 +274,6 @@ OVERSIZED_LEGACY_FILE_MAX_LOC: Final[Mapping[str, int]] = MappingProxyType({
     "src/commands/update_prebuilt.py": 564,
     "src/core/context.py": 836,
     "src/core/git.py": 912,
-    "src/core/process.py": 489,
-    "src/install/pstack_bundle_sync.py": 482,
     "src/lib/ath_api.py": 1227,
     "src/lib/build_profile_analyzer.py": 1280,
     "src/lib/corp_sso.py": 748,

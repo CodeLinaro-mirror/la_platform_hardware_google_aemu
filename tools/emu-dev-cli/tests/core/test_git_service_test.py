@@ -140,14 +140,12 @@ class GitServiceTest(unittest.TestCase):
         self.assertEqual(git.log_oneline("base1..up1"), ["up1 feat: Upstream"])
         self.assertEqual(git.diff_names("base1", "up1"), ["src/up_测试.py"])
 
-        # Clean merge_tree_check and rebase_onto
         merge_ok = git.merge_tree_check("up1", "loc1", merge_base="base1")
         self.assertEqual(merge_ok.returncode, 0)
         rebase_ok = git.rebase_onto("up1", "base1", "loc1")
         self.assertEqual(rebase_ok.returncode, 0)
         self.assertEqual(git.commit_parents("HEAD"), [up.sha])
 
-        # Rebasing a commit by SHA moves HEAD only; it must not turn the SHA into a branch.
         git.rebase_onto("up1", "base1", "loc1")
         self.assertEqual(git.rev_parse("loc1"), "loc1")
         branch_tip = git.seed_commit("feat_tip", "feat: Branch tip\n", parents=(base.sha,))
@@ -156,7 +154,6 @@ class GitServiceTest(unittest.TestCase):
         self.assertNotEqual(git.rev_parse("feat-branch"), branch_tip.sha)
         self.assertEqual(git.current_branch(), "feat-branch")
 
-        # Conflicting merge_tree_check and rebase_onto + abort_rebase
         git.merge_tree_conflicts.add(("up1", "loc1"))
         merge_conflict = git.merge_tree_check("up1", "loc1", merge_base="base1")
         self.assertEqual(merge_conflict.returncode, 1)
@@ -166,7 +163,6 @@ class GitServiceTest(unittest.TestCase):
         git.abort_rebase()
         self.assertTrue(git.is_clean())
 
-        # checkout_branch and push_gerrit
         git.checkout_branch("synced-branch", local.sha, force=True)
         self.assertEqual(git.current_branch(), "synced-branch")
         push_res = git.push_gerrit(
@@ -221,7 +217,6 @@ class GitServiceTest(unittest.TestCase):
         with self.assertRaises(ExecutionError):
             git.run_git(["status"], env={"GIT_CONFIG_KEY_0": "push.pushoption"})
 
-        # No subprocesses may have executed for any rejected call.
         self.assertEqual(runner.calls, [])
 
     def test_prod_git_service_blocks_role_email_spoof_for_restricted_actor(
@@ -238,12 +233,10 @@ class GitServiceTest(unittest.TestCase):
         self.assertEqual(cm.exception.error_code, ERROR_CODE_POLICY_DENIED)
         self.assertEqual(runner.calls, [])
 
-        # Human email is allowed for restricted actor.
         runner.queue_response(returncode=0, stdout="")
         res = git.run_git(["-c", "user.email=alice@google.com", "status"])
         self.assertEqual(res.returncode, 0)
 
-        # Role email is allowed for autonomous agent.
         auto_runner = FakeProcessRunner()
         auto_runner.queue_response(returncode=0, stdout="")
         auto_git = ProdGitService(
@@ -263,7 +256,6 @@ class GitServiceTest(unittest.TestCase):
         runner = FakeProcessRunner()
         git_human = ProdGitService(runner, default_cwd="/tmp/repo", actor_policy=human)
 
-        # Prohibited push modes & refspecs blocked regardless of actor.
         for bad_push in (
             ["push", "goog"],
             ["push", "--all", "goog", "HEAD:refs/for/studio-main"],
@@ -278,7 +270,6 @@ class GitServiceTest(unittest.TestCase):
                 git_human.run_git(bad_push)
         self.assertEqual(runner.calls, [])
 
-        # Allowed options under restricted (human) policy.
         for ok_push in (
             [
                 "push", "goog", "HEAD:refs/for/studio-main",
@@ -296,7 +287,6 @@ class GitServiceTest(unittest.TestCase):
             runner.queue_response(returncode=0, stdout="ok")
             self.assertEqual(git_human.run_git(ok_push).returncode, 0)
 
-        # Disallowed options across -o, -c push.pushoption, GIT_CONFIG_*, and %suffix.
         pre_count = len(runner.calls)
         for bad_opt in (
             ["push", "goog", "HEAD:refs/for/studio-main", "-o", "m=reply"],
@@ -327,7 +317,6 @@ class GitServiceTest(unittest.TestCase):
             )
         self.assertEqual(len(runner.calls), pre_count)
 
-        # Autonomous agent permits review replies/notify=ALL, still blocks submit.
         auto_runner = FakeProcessRunner()
         git_auto = ProdGitService(auto_runner, actor_policy=auto)
         auto_runner.queue_response(returncode=0, stdout="ok")
@@ -349,7 +338,6 @@ class GitServiceTest(unittest.TestCase):
 
         def _hook(inv, pol, *, cwd=None) -> None:
             del cwd
-            # Allowed to run read-only git inspection during hook.
             git_svc.run_git(["rev-parse", "HEAD"])
             events.append((inv.repo_identity_path, pol.actor_kind.value))
 
@@ -362,23 +350,20 @@ class GitServiceTest(unittest.TestCase):
         )
         self.assertIs(git_svc.pre_push_hook, _hook)
 
-        # push_gerrit -> run_git must fire pre_push_hook EXACTLY ONCE.
-        runner.queue_response(returncode=0, stdout="abc123\n")  # rev-parse
-        runner.queue_response(returncode=0, stdout="pushed\n")  # push
+        runner.queue_response(returncode=0, stdout="abc123\n")
+        runner.queue_response(returncode=0, stdout="pushed\n")
         res = git_svc.push_gerrit(
             "goog", "HEAD", "studio-main", topic="stack", presubmit_ready=True
         )
         self.assertEqual(res.returncode, 0)
         self.assertEqual(events, [("/tmp/worktree", "human_interactive")])
 
-        # -n / --dry-run pushes are exempt from pre_push_hook.
         runner.queue_response(returncode=0, stdout="dry-run\n")
         git_svc.run_git(["push", "-n", "goog", "HEAD:refs/for/studio-main"])
         runner.queue_response(returncode=0, stdout="dry-run\n")
         git_svc.run_git(["push", "--dry-run", "goog", "HEAD:refs/for/studio-main"])
         self.assertEqual(len(events), 1)
 
-        # Re-entrant git push inside pre_push_hook fails closed.
         re_runner = FakeProcessRunner()
 
         def _reentrant(inv, pol, *, cwd=None) -> None:
@@ -392,7 +377,6 @@ class GitServiceTest(unittest.TestCase):
             re_git.run_git(["push", "goog", "HEAD:refs/for/studio-main"])
         self.assertEqual(re_runner.calls, [])
 
-        # Hook aborting blocks subprocess execution.
         abort_runner = FakeProcessRunner()
 
         def _abort(inv, pol, *, cwd=None) -> None:
@@ -406,7 +390,6 @@ class GitServiceTest(unittest.TestCase):
             abort_git.run_git(["push", "goog", "HEAD:refs/for/studio-main"])
         self.assertEqual(abort_runner.calls, [])
 
-        # Direct call to `enforce_git_invocation_policy` without `hook_state`.
         from core.git_policy_guard import enforce_git_invocation_policy
 
         direct_hits: list[str] = []
@@ -432,7 +415,6 @@ class GitServiceTest(unittest.TestCase):
         human = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
         git_svc = ProdGitService(runner, actor_policy=human)
 
-        # Unrelated case-folded keys (`http_proxy`/`HTTP_PROXY`) MUST NOT fail.
         runner.queue_response(returncode=0, stdout="ok\n")
         res = git_svc.run_git(
             ["status"],
@@ -443,14 +425,12 @@ class GitServiceTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0)
 
-        # Case-folded `GIT_*` duplicate keys MUST still fail closed.
         with self.assertRaises(ExecutionError):
             git_svc.run_git(
                 ["status"],
                 env={"git_dir": "/tmp/a", "GIT_DIR": "/tmp/b"},
             )
 
-        # Ambient `os.environ` unsafe `GIT_*` override is caught when env=None.
         with patch.dict(
             os.environ, {"GIT_SSH_COMMAND": "sh -c pwned"}, clear=False
         ):
@@ -463,7 +443,6 @@ class GitServiceTest(unittest.TestCase):
             with self.assertRaises(ExecutionError):
                 git_svc.run_git(["status"])
 
-        # Ambient non-executing `GIT_EDITOR=false` + `GIT_PAGER=cat` pass cleanly.
         runner.queue_response(returncode=0, stdout="clean\n")
         with patch.dict(
             os.environ,
@@ -472,7 +451,6 @@ class GitServiceTest(unittest.TestCase):
         ):
             self.assertEqual(git_svc.run_git(["status"]).returncode, 0)
 
-        # Explicit `env={"GIT_EDITOR": "false"}` stays strictly blocked.
         with self.assertRaises(ExecutionError):
             git_svc.run_git(["status"], env={"GIT_EDITOR": "false"})
 
@@ -523,7 +501,6 @@ class GitServiceTest(unittest.TestCase):
                 with self.assertRaises(AuthError, msg=f"ambient:{env_key}"):
                     git_human.run_git(["status"])
 
-        # Legitimate human email, config unset, and autonomous agent pass cleanly.
         runner.queue_response(returncode=0, stdout="ok\n")
         git_human.run_git(
             ["-c", "user.email=alice+groupagent-test@google.com", "status"],
@@ -587,7 +564,6 @@ class GitServiceTest(unittest.TestCase):
             with self.subTest(bad_args=bad_args):
                 with self.assertRaises((AuthError, ExecutionError)):
                     git_svc.run_git(bad_args, env={})
-        # Read-only/unset config subcommands & human commit `-m --author` pass.
         for ok_args in (
             ["config", "get", "user.email"],
             ["config", "unset", "author.email"],
@@ -599,7 +575,6 @@ class GitServiceTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0)
 
     def test_git_service_abstract_requires_run_repo_upload(self) -> None:
-        # Subclasses implementing only run_git cannot instantiate without run_repo_upload.
         class _IncompleteGit(GitService):
 
             def run_git(
@@ -663,14 +638,12 @@ class GitServiceTest(unittest.TestCase):
             ("repo", "upload", ".", "--cbr", "-y", "--topic=测试_🚀_é"),
         )
 
-        # Queued check=True raises SubprocessError on non-zero or timed_out result.
         fake.queue_repo_upload_response(
             returncode=1, stderr="queued error", timed_out=True
         )
         with self.assertRaises(SubprocessError):
             fake.run_repo_upload(repo_path, ["upload", "."], check=True)
 
-        # Default returncode/stderr uses result.check_returncode() (redacting tokens).
         fake.repo_upload_returncode = 2
         fake.repo_upload_stderr = "no branches"
         fake_token = "ya29" + ".secretvalue"
@@ -876,7 +849,6 @@ class GitServiceTest(unittest.TestCase):
                     cm.exception.error_code, ERROR_CODE_GIT_POLICY_DENIED
                 )
 
-        # Ambient os.environ redirection via GIT_DIR / GIT_WORK_TREE fails closed.
         with patch.dict(
             os.environ, {"GIT_DIR": "/other/repo/.git"}, clear=False
         ):
@@ -908,8 +880,6 @@ class GitServiceTest(unittest.TestCase):
         repo_dir = Path("/tmp/repo_测试_🚀_é")
         git_human = ProdGitService(runner, actor_policy=human)
 
-        # Simultaneous CLI + GIT_CONFIG_* push.pushoption (with blank value skipped)
-        # deduplicates repeated 'ready' while preserving distinct tokens.
         with self.assertRaises(AuthError) as cm:
             git_human.run_repo_upload(
                 repo_dir,
@@ -952,7 +922,6 @@ class GitServiceTest(unittest.TestCase):
             self.assertEqual(cm.exception.error_code, ERROR_CODE_POLICY_DENIED)
         self.assertEqual(runner.calls, [])
 
-        # Edge cases for shared identity email key and role-prefix matchers.
         self.assertFalse(is_role_agent_email_value(None))
         self.assertFalse(is_role_agent_email_value(""))
         self.assertFalse(is_role_agent_email_value("   "))
@@ -972,8 +941,6 @@ class GitServiceTest(unittest.TestCase):
         auto = ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
         repo_dir = Path("/tmp/repo_测试_🚀_é")
 
-        # Bound HUMAN(False, ADVISORY) + override GROUP_AGENT(True, ENFORCE):
-        # never elevates can_mutate_remote, and MUST upgrade gate to ENFORCE.
         human_seen: list[tuple[bool, StateGateMode]] = []
         git_human_hooked = ProdGitService(
             runner,
@@ -992,7 +959,6 @@ class GitServiceTest(unittest.TestCase):
         )
         self.assertEqual(human_seen, [(False, StateGateMode.ENFORCE)])
 
-        # Bound GROUP_AGENT narrowed by HUMAN preserves ENFORCE and denies --label.
         seen_modes: list[tuple[bool, StateGateMode]] = []
         git_auto_hooked = ProdGitService(
             runner,
@@ -1014,7 +980,6 @@ class GitServiceTest(unittest.TestCase):
         )
         self.assertEqual(seen_modes, [(False, StateGateMode.ENFORCE)])
 
-        # Bare bool rejected fail-closed instead of bypassing type validation.
         with self.assertRaises(TypeError):
             git_human_hooked.run_repo_upload(
                 repo_dir,
@@ -1023,7 +988,6 @@ class GitServiceTest(unittest.TestCase):
                 env={},
             )
 
-        # Unbound ProdGitService accepts per-call actor_policy and falls back lazily.
         unbound = ProdGitService(
             runner,
             push_option_policy=PushOptionPolicy(block_submit_for_autonomous=False),
@@ -1052,15 +1016,14 @@ class GitServiceTest(unittest.TestCase):
         def _hook(inv, pol, *, cwd=None) -> None:
             self.assertIsInstance(inv, ParsedRepoInvocation)
             self.assertEqual(cwd, repo_dir)
-            # Read-only git command inside hook is allowed.
             git_svc.run_git(["rev-parse", "HEAD"], cwd=repo_dir, env={})
             seen.append((inv.subcommand, pol.actor_kind.value, inv.projects))
 
         git_svc = ProdGitService(
             runner, actor_policy=human, pre_push_hook=_hook
         )
-        runner.queue_response(returncode=0, stdout="deadbeef\n")  # rev-parse
-        runner.queue_response(returncode=0, stdout="uploaded\n")  # repo upload
+        runner.queue_response(returncode=0, stdout="deadbeef\n")
+        runner.queue_response(returncode=0, stdout="uploaded\n")
         res = git_svc.run_repo_upload(
             repo_dir,
             ["upload", ".", "--cbr", "-y", "--no-verify"],
@@ -1069,7 +1032,6 @@ class GitServiceTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertEqual(seen, [("upload", "human_interactive", (".",))])
 
-        # Dry-run and --help skip pre_push_hook.
         for skip_args in (
             ["upload", "-n", "."],
             ["upload", "--dry-run", "."],
@@ -1079,8 +1041,6 @@ class GitServiceTest(unittest.TestCase):
             git_svc.run_repo_upload(repo_dir, skip_args, env={})
         self.assertEqual(len(seen), 1)
 
-        # After a hook raises once, hook_state.in_push_hook resets in `finally` so
-        # a subsequent clean upload on the SAME ProdGitService succeeds.
         flaky_calls = 0
 
         def _fail_once_hook(inv, pol, *, cwd=None) -> None:
@@ -1102,7 +1062,6 @@ class GitServiceTest(unittest.TestCase):
         )
         self.assertEqual(recovered.stdout, "recovered\n")
 
-        # Re-entrant repo upload and cross-re-entrant git push are both blocked.
         re_runner = FakeProcessRunner()
         re_git = ProdGitService(
             re_runner,
@@ -1127,7 +1086,6 @@ class GitServiceTest(unittest.TestCase):
             cross_git.run_repo_upload(repo_dir, ["upload", "."], env={})
         self.assertEqual(cross_runner.calls, [])
 
-        # Direct call to enforce_repo_upload_policy without hook_state.
         direct_hits: list[str] = []
         parsed = enforce_repo_upload_policy(
             ["upload", ".", "--cbr", "-y", "--ignore-hooks"],
@@ -1141,7 +1099,6 @@ class GitServiceTest(unittest.TestCase):
         self.assertTrue(parsed.bypass_hooks)
         self.assertEqual(direct_hits, [f"upload:True:{repo_dir}"])
 
-        # Cross-re-entrancy: pre_push_hook triggered by git push calling run_repo_upload.
         push_re_runner = FakeProcessRunner()
         push_re_git = ProdGitService(
             push_re_runner,
@@ -1156,7 +1113,6 @@ class GitServiceTest(unittest.TestCase):
             )
         self.assertEqual(push_re_runner.calls, [])
 
-        # Direct call guard rejecting bare str `args` and ambient os.environ checks.
         with self.assertRaises(TypeError):
             enforce_repo_upload_policy("upload .", cwd=repo_dir, env={})  # type: ignore[arg-type]
 

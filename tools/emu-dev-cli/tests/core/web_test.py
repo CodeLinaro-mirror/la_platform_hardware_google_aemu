@@ -158,7 +158,6 @@ class AssetsAndUnicodePreviewTest(unittest.TestCase):
             )
             self.assertNotIn("</script><!--", rendered)
             self.assertIn("测试_🚀_é", rendered)
-            # Round-trip the embedded JSON literal verbatim with `json.loads`.
             boot_start = rendered.index("const D = ") + len("const D = ")
             boot_end = rendered.index(";</script>", boot_start)
             self.assertEqual(
@@ -178,7 +177,6 @@ class AssetsAndUnicodePreviewTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 read_bounded_utf8_preview(root / "does_not_exist.txt", [root])
 
-            # Truncate mid-emoji (10 ASCII bytes + 2 bytes of a 4-byte 🚀 UTF-8 sequence).
             preview = read_bounded_utf8_preview(inside, [root], max_bytes=12)
             self.assertIsNotNone(preview)
             assert preview is not None
@@ -187,7 +185,6 @@ class AssetsAndUnicodePreviewTest(unittest.TestCase):
             self.assertEqual(preview["size"], len(payload.encode("utf-8")))
             self.assertNotIn("\ufffd", preview["content"])
 
-            # Reading the exact full byte count marks `truncated=False`.
             math_file = root / "math.txt"
             math_text = "∀x → y ∧ z ≤ ↦"
             math_bytes = math_text.encode("utf-8")
@@ -235,8 +232,6 @@ class AssetsAndUnicodePreviewTest(unittest.TestCase):
             )
             self.assertIn("WHATWG_SANDBOX_SPEC", custom)
 
-            # Lazy guard: placeholder absent -> `render_preview_sandbox_js` is
-            # never invoked.
             with patch("core.web.assets.render_preview_sandbox_js") as mock_js:
                 untouched = render_html_shell(
                     tpl,
@@ -556,7 +551,6 @@ class JsonRequestHandlerAndServerLifecycleTest(unittest.TestCase):
                 dispatcher._reload_if_changed()
                 self.assertEqual(built_count, 1)
 
-                # Bump mtime and verify reload triggers handler_builder again.
                 os.utime(mod_file, (mod_file.stat().st_atime + 5, mod_file.stat().st_mtime + 5))
                 with patch("importlib.reload") as mock_reload:
                     dispatcher._reload_if_changed()

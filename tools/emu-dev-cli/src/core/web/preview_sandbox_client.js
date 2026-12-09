@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/* global WHATWG_SANDBOX_SPEC */
 (function (rootScope) {
   "use strict";
 
@@ -68,7 +67,6 @@
     return openTag(name, attrs) + body + closeTag(name);
   }
 
-  // --- Unicode, Base64, & escaping helpers ---
 
   function sanitizeLoneSurrogates(text) {
     if (!text) return "";
@@ -268,7 +266,6 @@
     return "blocked";
   }
 
-  // --- Code-point array slicing utilities ---
 
   function sliceJoin(cps, start, end) {
     return cps.slice(start, end).join("");
@@ -314,7 +311,6 @@
     return true;
   }
 
-  // --- CSS Syntax Level 3 & tag-attribute sanitizers ---
 
   function preprocessCssInput(text) {
     return String(text)
@@ -642,7 +638,6 @@
       .join("");
   }
 
-  // --- Stateless WHATWG §13.2.5 scanners ---
 
   function consumeBogusComment(cps, start) {
     const end = findChar(cps, GT, start);
@@ -939,7 +934,6 @@
     return null;
   }
 
-  // --- Decomposed HTML5 stack tokenizer helpers ---
 
   function createTokenizerState(cps, spec) {
     return {
@@ -1415,7 +1409,6 @@
     );
   }
 
-  // --- Zero-JS Markdown renderer (O(n) bracket/paren precomputation) ---
 
   function headPrefix(cspPolicy, extraStyle) {
     const styleTag = extraStyle ? wrapEl("style", extraStyle) : "";

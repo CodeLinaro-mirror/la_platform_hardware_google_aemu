@@ -1,5 +1,3 @@
-  // --- PolyGerrit Action Dialogs (Download, Rebase, Abandon, Restore) & File Shortcuts ---
-
   function resolvePgChangeForAction(clNum) {
     const num = Number(clNum || state.selectedClNumber || 0);
     let c = findChangeByNumber(num);
@@ -127,7 +125,6 @@
     if (titleEl) titleEl.textContent = `Download Patch · ag/${num}`;
     if (subEl) subEl.textContent = `${c.subject || ""} (Patchset ${curPs})`;
 
-    // Populate patchset selector
     const psSelect = document.getElementById("pgDownloadPatchsetSelect");
     if (psSelect) {
       let psOpts = "";
@@ -139,7 +136,6 @@
       psSelect.innerHTML = psOpts;
     }
 
-    // Branch customization controls
     const branchCheck = document.getElementById("pgDownloadBranchCheck");
     const branchInp = document.getElementById("pgDownloadBranchInput");
     const repoBranchCheck = document.getElementById("pgDownloadRepoBranchCheck");
@@ -528,7 +524,6 @@
       } catch (_e) {}
     }
 
-    // Fallback to Gerrit URL
     const rawHost = c.host || (c.url ? (c.url.split("/c/")[0] || "") : "");
     const host = rawHost ? rawHost.replace(/\/+$/, "") : "https://android-review.googlesource.com";
     const patchUrl = `${host}/changes/${num}/revisions/${ps}/patch?zip`;
@@ -562,7 +557,6 @@
 
     const c = (typeof resolvePgChangeForAction === "function") ? resolvePgChangeForAction(num) : null;
 
-    // 1. Stack / relation chain peers
     if (typeof findPgStackForClOrId === "function") {
       const st = findPgStackForClOrId(num);
       if (st && Array.isArray(st.commits)) {
@@ -581,7 +575,6 @@
       }
     }
 
-    // 2. Same topic peers
     if (c && typeof getPgTopicPeers === "function") {
       const topicPeers = getPgTopicPeers(c);
       if (Array.isArray(topicPeers)) {
@@ -600,7 +593,6 @@
       }
     }
 
-    // 3. Recent open changes from queue
     if (typeof state !== "undefined" && Array.isArray(state.changes)) {
       for (const ch of state.changes) {
         const pNum = Number(ch && ch.number);
@@ -721,7 +713,6 @@
     if (subEl) subEl.textContent = `ag/${num}: ${c.subject || ""} (PS ${c.patch_set || 1})`;
     if (branchEl) branchEl.textContent = c.branch || "main";
 
-    // Resolve rebase status using getPgChangeRebaseStatus if available
     const rebaseStatusFn = (typeof getPgChangeRebaseStatus === "function")
       ? getPgChangeRebaseStatus
       : ((typeof window !== "undefined" && typeof window.getPgChangeRebaseStatus === "function") ? window.getPgChangeRebaseStatus : null);
@@ -729,7 +720,6 @@
       ? rebaseStatusFn(c)
       : { hasConflict: false, isOutdated: false, isParentMerged: false, parentCommit: null, parentClNumber: null, parentSubject: "", parentCurrentPs: 1 };
 
-    // Resolve parent commit
     state._rebaseChainParentNum = null;
     let parentCommit = rebaseStatus.parentCommit;
     if (!parentCommit && rebaseStatus.parentClNumber) {
@@ -764,10 +754,6 @@
       }
     }
 
-    // Default target:
-    // If parent merged -> parent branch
-    // Else if parent commit in stack -> chain_parent
-    // Else -> parent branch
     if (rebaseStatus.isParentMerged && parentRadio) {
       parentRadio.checked = true;
     } else if (parentCommit && chainRadio) {
@@ -785,7 +771,6 @@
       renderPgRebaseSuggestions(num);
     }
 
-    // Outdated base banner
     if (outdatedBanner) {
       if (rebaseStatus.isOutdated) {
         outdatedBanner.style.display = "flex";
@@ -797,7 +782,6 @@
       }
     }
 
-    // Parent merged banner
     if (parentMergedBanner) {
       if (rebaseStatus.isParentMerged) {
         parentMergedBanner.style.display = "flex";
@@ -809,7 +793,6 @@
       }
     }
 
-    // Detect merge conflict
     const isConflict = Boolean(rebaseStatus.hasConflict) || (c.mergeable === false) || (String(c.status || "").toLowerCase() === "conflict");
     if (conflictBanner) {
       conflictBanner.style.display = isConflict ? "flex" : "none";
@@ -818,7 +801,6 @@
       allowConflictsCb.checked = isConflict;
     }
 
-    // Descendants & Rebase Whole Chain
     const descendants = getPgChangeDescendants(num);
     if (chainDescRow) {
       if (descendants.length > 0) {
@@ -1518,7 +1500,6 @@
     const candidates = [];
     const seen = new Set();
 
-    // 1. Recent destination branches from localStorage
     const recents = getPgRecentCherryPickBranches();
     for (const b of recents) {
       const clean = String(b).trim();
@@ -1532,7 +1513,6 @@
       }
     }
 
-    // 2. Project branches from open changes / stacks sharing project
     if (typeof state !== "undefined" && Array.isArray(state.changes)) {
       for (const ch of state.changes) {
         const br = ch && ch.branch ? String(ch.branch).trim() : "";
@@ -1548,7 +1528,6 @@
       }
     }
 
-    // 3. Default standard branches
     for (const d of PG_DEFAULT_CHERRY_PICK_BRANCHES) {
       if (!seen.has(d)) {
         seen.add(d);
@@ -1803,7 +1782,6 @@
       msgInp.value = origMsg ? (origMsg.includes("(cherry picked from commit") ? origMsg : `${origMsg}${cherryNote}`) : "";
     }
 
-    // Detect merge conflict
     const isConflict = (c.mergeable === false) || (String(c.status || "").toLowerCase() === "conflict");
     if (conflictBanner) {
       conflictBanner.style.display = isConflict ? "flex" : "none";
@@ -3008,7 +2986,6 @@
     if (!metrics) return "";
     const chips = [];
 
-    // 1. Subject chip
     if (metrics.subjectError) {
       chips.push(`<span class="pg-commit-metric-chip chip-subject is-error" title="Subject is ${metrics.subjectLen} characters (limit 50, max 72)">✕ Subject: ${metrics.subjectLen}/50</span>`);
     } else if (metrics.subjectWarning) {
@@ -3017,7 +2994,6 @@
       chips.push(`<span class="pg-commit-metric-chip chip-subject is-valid" title="Subject is ${metrics.subjectLen} characters (<=50)">✓ Subject: ${metrics.subjectLen}/50</span>`);
     }
 
-    // 2. Max body line chip
     if (metrics.longLines && metrics.longLines.length > 0) {
       const firstLong = metrics.longLines[0];
       const count = metrics.longLines.length;
@@ -3027,7 +3003,6 @@
       chips.push(`<span class="pg-commit-metric-chip chip-body is-valid" title="Maximum body line length is ${metrics.maxLineLen} characters (<= 72)">✓ Max line: ${metrics.maxLineLen}/72</span>`);
     }
 
-    // 3. Type prefix chip
     if (metrics.hasTypePrefix) {
       const scopeLabel = metrics.typeScope ? `(${metrics.typeScope})` : "";
       chips.push(`<span class="pg-commit-metric-chip chip-type is-valid" title="Valid semantic type '${metrics.typePrefix}'">✓ ${metrics.typePrefix}${scopeLabel}</span>`);
@@ -3035,12 +3010,10 @@
       chips.push(`<span class="pg-commit-metric-chip chip-type is-warning" title="Missing semantic type prefix (e.g. feat:, fix:, docs:, refactor:, test:)">▲ Type prefix</span>`);
     }
 
-    // 4. Trailing period check
     if (metrics.hasTrailingPeriod) {
       chips.push(`<span class="pg-commit-metric-chip chip-period is-warning" title="Subject line has trailing period (imperative mood recommends no period)">▲ Trailing period</span>`);
     }
 
-    // 5. Footers checklist
     if (metrics.hasBugFooter) {
       const mBugNum = String(metrics.bugId || "").match(/(\d{6,12})/);
       const bugHoverAttrs = mBugNum
@@ -3546,4 +3519,3 @@
     window.discardActiveChangeEdit = discardActiveChangeEdit;
     window.updatePgHeaderActionsDom = updatePgHeaderActionsDom;
   }
-

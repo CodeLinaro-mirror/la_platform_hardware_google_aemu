@@ -100,8 +100,6 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
             self.assertEqual(inliner.total_bytes_inlined, len(svg_bytes))
             self.assertEqual(inliner.cached_count, 1)
 
-            # Repeated access via equivalent path & fragment/query reuses cache
-            # without double-charging `total_bytes_inlined`.
             dup = inliner.inline_asset("diagrams/./state_测试_🚀_é.svg?v=2#layer1",
                                        root)
             self.assertTrue(dup.ok)
@@ -111,7 +109,6 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
             self.assertEqual(inliner.total_bytes_inlined, len(svg_bytes))
             self.assertEqual(inliner.cached_count, 1)
 
-            # Inline uppercase PNG relative to a subdirectory using `..`.
             png_res = inliner.inline_asset("../SHOT.PNG", sub)
             self.assertTrue(png_res.ok)
             self.assertEqual(png_res.mime_type, "image/png")
@@ -127,7 +124,6 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
             self.assertEqual(snapshot[str(svg_file)], expected_svg_uri)
             self.assertEqual(snapshot[str(png_file)], expected_png_uri)
 
-            # Reset clears memo cache and reclaims full budget.
             inliner.reset()
             self.assertEqual(inliner.cached_count, 0)
             self.assertEqual(inliner.total_bytes_inlined, 0)
@@ -160,7 +156,6 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
 
             with patch.object(Path, "open", new=scoped_open):
                 err = inliner.inline_asset("./unreadable.svg", root)
-                # Confirm unrelated `Path.open` calls are unaffected.
                 self.assertEqual(empty_png.read_bytes(), b"")
             self.assertFalse(err.ok)
             self.assertEqual(err.reason, "read_error")
@@ -205,7 +200,6 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
                     self.assertEqual(res.reason, expected_reason)
                     self.assertIsNone(inliner.inline_uri(ref, root))
 
-            # Directory matching `.svg` suffix returns `not_found`.
             dir_svg = root / "folder.svg"
             dir_svg.mkdir()
             self.assertEqual(
@@ -248,17 +242,14 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
                 inliner.inline_asset("./escape.svg", allowed).reason,
                 "outside_roots",
             )
-            # Base directory itself outside allowed roots must fail closed.
             self.assertEqual(
                 inliner.inline_asset("./secret.svg", outside).reason,
                 "outside_roots",
             )
-            # Symlink named `.svg` pointing to `.txt` inside root is blocked!
             self.assertEqual(
                 inliner.inline_asset("./spoof.svg", allowed).reason,
                 "unsupported_extension",
             )
-            # Symlink inside root deduplicates with canonical target!
             r1 = inliner.inline_asset("./real.svg", allowed)
             r2 = inliner.inline_asset("./alias.svg", allowed)
             self.assertTrue(r1.ok and r2.ok)
@@ -300,13 +291,11 @@ class MemoizedAssetInlinerBehaviorTest(unittest.TestCase):
             self.assertEqual(r_over.raw_bytes, 40)
             self.assertEqual(inliner.total_bytes_inlined, 64)
 
-            # Smaller asset fitting inside remaining 36-byte budget succeeds.
             r_fit = inliner.inline_asset("./overflow.png", root)
             self.assertTrue(r_fit.ok)
             self.assertEqual(inliner.total_bytes_inlined, 84)
             self.assertEqual(inliner.remaining_budget_bytes, 16)
 
-            # Cached asset still resolves even when budget is nearly exhausted!
             r_cached = inliner.inline_asset("./exact.svg", root)
             self.assertTrue(r_cached.ok)
             self.assertTrue(r_cached.deduplicated)

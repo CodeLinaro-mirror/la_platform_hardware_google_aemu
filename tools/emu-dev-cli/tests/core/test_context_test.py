@@ -109,7 +109,6 @@ class ContextTest(unittest.TestCase):
             self.assertTrue(cfg.json_mode)
             self.assertTrue(cfg.verbose)
 
-            # Corrupt JSON falls back cleanly without crashing
             cfg_file.write_text("{not valid json", encoding="utf-8")
             fallback_cfg = AppConfig.from_environment(config_file=cfg_file)
             self.assertEqual(fallback_cfg.source_directories, {})
@@ -130,12 +129,10 @@ class ContextTest(unittest.TestCase):
         self.assertIs(first, second)
         self.assertEqual(call_count, 1)
 
-        # Missing service raises ExecutionError with available service list
         with self.assertRaises(ExecutionError) as missing_err:
             container.resolve("unknown_service")
         self.assertIn("my_client", missing_err.exception.message)
 
-        # Circular dependency detection
         container.register_factory("svc_a", lambda c: c.resolve("svc_b"))
         container.register_factory("svc_b", lambda c: c.resolve("svc_a"))
         with self.assertRaises(ExecutionError) as cycle_err:
@@ -233,8 +230,6 @@ class ContextTest(unittest.TestCase):
             self.assertIs(prod_factory.actor_policy, human)
             self.assertIs(prod_factory.pre_push_hook, _pre_push)
 
-            # ProdServiceFactory.with_actor_policy preserves record_events,
-            # extra_factories, and pre_push_hook.
             enforced_policy = human.with_overrides(
                 enforce_formal_state_gate=True
             )
@@ -261,8 +256,6 @@ class ContextTest(unittest.TestCase):
                 enforced_policy,
             )
 
-            # ExecutionContext.with_flags forwards factory and monotonically
-            # narrows advisory -> enforce across container bindings.
             prod_ctx = ExecutionContext(
                 config=AppConfig.for_testing(tmp_dir),
                 factory=prod_factory,
@@ -296,15 +289,12 @@ class ContextTest(unittest.TestCase):
             self.assertEqual(len(strict_ctx.event_bus.recorded_events()), 1)
             self.assertEqual(hook_calls, [])
 
-            # create_default rejects combining custom factory with pre_push_hook.
             with self.assertRaises(UsageError):
                 ExecutionContext.create_default(
                     factory=prod_factory,
                     pre_push_hook=_pre_push,
                 )
 
-            # Narrowing a pre-built ServiceContainer updates SERVICE_ACTOR_POLICY
-            # without mutating the caller's original container.
             parent_container = ServiceContainer()
             parent_container.register_instance(SERVICE_ACTOR_POLICY, human)
             narrowed_ctx = ExecutionContext(
@@ -341,11 +331,9 @@ class ContextTest(unittest.TestCase):
                 StateGateMode.ADVISORY,
             )
 
-            # Attempting to downgrade ENFORCE -> ADVISORY raises UsageError.
             with self.assertRaises(UsageError):
                 strict_ctx.with_flags(enforce_formal_state_gate=False)
 
-            # create_default wires explicit actor_policy & flag without touching prod FS.
             default_ctx = ExecutionContext.create_default(
                 enforce_formal_state_gate=True,
                 actor_policy=human,
@@ -355,7 +343,6 @@ class ContextTest(unittest.TestCase):
                 default_ctx.actor_policy.state_gate_mode, StateGateMode.ENFORCE
             )
 
-            # FakeServiceFactory preserves fake instances while tightening gate.
             test_ctx = ExecutionContext.for_testing(tmp_dir)
             self.assertEqual(
                 test_ctx.actor_policy.actor_kind, ActorKind.HUMAN

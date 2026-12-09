@@ -215,8 +215,6 @@ def _commit_staged_bundle(p_root: Path, staged: dict[str, bytes],
     swapped_files: list[tuple[Path, Path | None]] = []
     rollback_incomplete = False
     try:
-        # Materialize all staged files inside `stage_dir` before touching
-        # `p_root` (validates disk writeability with zero mutation on fail).
         for rel, data in sorted(staged.items()):
             sp = stage_dir / rel
             sp.parent.mkdir(parents=True, exist_ok=True)
@@ -309,7 +307,6 @@ def sync_pstack_bundle(plugin_root: Path | str,
     keep, principles, adapt, local, dropped, smap = _validate_categories(cats)
     adapt_k = frozenset(adapt)
 
-    # Fail closed on any existing corrupt or invalid manifest BEFORE staging.
     prev = load_skill_bundle_manifests(p_root).manifest
     if prev.fatal or prev.problems:
         details = "; ".join(
@@ -423,7 +420,6 @@ def sync_pstack_bundle(plugin_root: Path | str,
         bkt.update(
             _stage_bytes({dst: sp.read_bytes().replace(b"\r\n", b"\n")})[0])
 
-    # Pre-validate all staged SKILL.md files before mutating `p_root`.
     seen_names: set[str] = set()
     for ent in up_ent + fp_ent:
         md_rel = f"skills/{ent['bundled_snake_dir']}/SKILL.md"

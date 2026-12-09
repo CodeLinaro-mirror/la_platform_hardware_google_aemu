@@ -183,7 +183,6 @@ class _FakeZ3Lib:
             if eval_exc is not None:
                 raise eval_exc
             if wait_for_interrupt:
-                # Deterministic block released immediately by Z3_interrupt.
                 self._interrupt_ev.wait(timeout=2.0)
             if cb_error is not None and self._err_cb is not None:
                 self._err_cb(_ctx, cb_error)
@@ -291,7 +290,6 @@ class SmtVerdictParserTest(unittest.TestCase):
             normalize_logic_for_cross_version("(check-sat)"),
             "(set-logic ALL)\n(check-sat)",
         )
-        # Comment lines with `(set-logic ...)` must not shadow the real command.
         commented = ("; note: (set-logic QF_LIA)\n"
                      "(set-logic ; inline comment\n QF_BVDT)\n"
                      "(check-sat)")
@@ -299,13 +297,11 @@ class SmtVerdictParserTest(unittest.TestCase):
             normalize_logic_for_cross_version(commented),
             "(set-logic ALL)\n(check-sat)",
         )
-        # Quoted spaces in logic name and duplicate `set-logic` collapsed.
         dup = "(set-logic |QF LIA|)\n(set-logic QF_BVDT)\n(check-sat)"
         self.assertEqual(
             normalize_logic_for_cross_version(dup),
             "(set-logic ALL)\n(check-sat)",
         )
-        # String literal containing `(set-logic X)` stays intact.
         with_str = '(assert (= s "(set-logic X)"))\n(set-logic QF_BVDT)'
         self.assertEqual(
             normalize_logic_for_cross_version(with_str),
@@ -398,15 +394,12 @@ class LibZ3AdapterUnitTest(unittest.TestCase):
             fake.params,
             [(b"timeout", b"2500"), (b"rlimit", b"100000")],
         )
-        # Cached load reuses the same handle cleanly and accepts None / str.
         res2 = adapter.evaluate("(check-sat)", timeout_sec=5_000_000.0)
         self.assertEqual(res2.stdout, "")
-        # Timeout ms clamped cleanly to uint32 max.
         self.assertIn((b"timeout", b"4294967295"), fake.params)
         res3 = adapter.evaluate("(check-sat) ; 测试_🚀_é", timeout_sec=1.0)
         self.assertEqual(res3.stdout, "sat\n")
         self.assertIn("测试_🚀_é".encode("utf-8"), fake.scripts[-1])
-        # Missing optional Z3_get_version / Z3_global_param_set stays safe.
         no_ver = _FakeZ3Lib(
             [b"sat\n"],
             with_version=False,
@@ -419,7 +412,6 @@ class LibZ3AdapterUnitTest(unittest.TestCase):
         )
         self.assertEqual(
             a2.evaluate("(check-sat)", timeout_sec=1.0).version, "unknown")
-        # Missing Z3_global_param_get falls back to restoring b"0" cleanly.
         no_get = _FakeZ3Lib([b"sat\n"], with_global_param_get=False)
         no_get.global_state = {b"rlimit": b"99"}
         LibZ3Adapter(
@@ -476,8 +468,6 @@ class LibZ3AdapterUnitTest(unittest.TestCase):
                 "(check-sat)", timeout_sec=1.0)
         self.assertEqual(null_ctx.del_cfg_count, 1)
 
-        # Mid-call exception MUST still invoke `Z3_del_context(ctx)` and
-        # restore global `gparams`.
         crash_lib = _FakeZ3Lib([], eval_exc=RuntimeError("boom in eval"))
         with self.assertRaisesRegex(RuntimeError, r"boom in eval"):
             LibZ3Adapter(
@@ -542,7 +532,6 @@ class LibZ3AdapterUnitTest(unittest.TestCase):
         t2 = threading.Thread(target=lambda: results.append(
             a_unlim.evaluate("(check-sat)", timeout_sec=2.0).stdout))
         t2.start()
-        # Give t2 a moment to block on `_GLOBAL_PARAM_LOCK` before releasing t1.
         t2.join(timeout=0.05)
         self.assertTrue(t2.is_alive())
         release_first.set()
@@ -595,8 +584,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
 
     def test_differential_cli_happy_path_limits_and_cleanup(self) -> None:
         fake_proc = FakeProcessRunner()
-        # Buggy -> (sat, sat), Fixed -> (sat, unsat),
-        # 2 sensitivity + 1 progress:outcome + 2 cardinality -> sat (7 total).
         fake_proc.queue_response(stdout="sat\nsat\n")
         fake_proc.queue_response(stdout="sat\nunsat\n")
         for _ in range(5):
@@ -630,7 +617,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                         "rlimit=50000",
                     ),
                 )
-            # Zero leftover `.smt2` temp directories in non-ASCII scratch.
             self.assertEqual(list(non_ascii_scratch.iterdir()), [])
             with self.assertRaises(TypeError):
                 verdict.sensitivity_outcomes["x"] = None  # type: ignore[index]
@@ -638,7 +624,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                 verdict.status = "bad"  # type: ignore[misc]
 
     def test_cli_and_libz3_timeout_stdout_tokens_and_error_rc0(self) -> None:
-        # Z3 CLI `-T:<sec>` emitting `timeout\n` on rc=0 or rc!=0 -> timed_out.
         for rc, out in (
             (0, "timeout\n"),
             (0, "sat\ntimeout\n"),
@@ -652,20 +637,17 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                                     expected_count=2)
             self.assertTrue(outcome.timed_out)
             self.assertEqual(outcome.verdicts, ())
-        # `(error ...)` on rc=0 still fails closed with FormalGateError.
         fp_err = FakeProcessRunner()
         fp_err.queue_response(returncode=0, stdout='(error "bad sort")\nsat\n')
         with self.assertRaisesRegex(FormalGateError, r"emitted error"):
             SmtRunner(process_runner=fp_err,
                       z3_bin="/bin/z3").evaluate_query("(check-sat)",
                                                        expected_count=1)
-        # libz3 bare `timeout` token also classifies as timed_out.
         t_lib = _FakeZ3Lib([b"sat\ntimeout\n"])
         t_out = SmtRunner(libz3_adapter=LibZ3Adapter(
             "/f.so", cdll_loader=lambda _p: t_lib)).evaluate_query(
                 "(check-sat)\n(check-sat)\n", expected_count=2)
         self.assertTrue(t_out.timed_out)
-        # UTF-8 payload is accepted cleanly on CLI path.
         fp_u = FakeProcessRunner()
         fp_u.queue_response(stdout="sat\n")
         u_out = SmtRunner(process_runner=fp_u, z3_bin="/bin/z3").evaluate_query(
@@ -674,8 +656,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
 
     def test_differential_failure_branches(self) -> None:
         pair = SmtDifferentialPair(_BUGGY_SRC, _FIXED_SRC, "step", "s_next")
-        # Non-zero CLI rc without timeout or (error ...), plus empty-preview &
-        # bounded-stderr checks.
         p_rc = FakeProcessRunner()
         p_rc.queue_response(returncode=2, stderr="fatal")
         with self.assertRaisesRegex(
@@ -694,7 +674,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
             SmtRunner(process_runner=p_empty,
                       z3_bin="/bin/z3").evaluate_query("(check-sat)",
                                                        expected_count=1)
-        # Strict=False & Strict=True across every non-verified status.
         scenarios = (
             ("bug_timeout", [{
                 "timed_out": True
@@ -820,7 +799,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                                    "reset",
                                    "st_next",
                                    allow_constant_state_reset=True)
-        # Sequence: Buggy (2), Fixed (2), buggy_sensitivity (1), progress:reset (1)
         for seq, want in (
             ([{
                 "stdout": "sat\nsat\n"
@@ -884,7 +862,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
             self.assertIsNotNone(v.buggy_sensitivity_outcome)
 
     def test_equivalence_proof_outcomes_and_libz3_adapter(self) -> None:
-        # Main (2) + 2 sensitivity + 1 progress:outcome + 1 cardinality (5).
         fake_lib = _FakeZ3Lib([
             b"sat\nunsat\n",
             b"sat\n",
@@ -900,7 +877,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         self.assertEqual(v.backend, "libz3")
         self.assertIsNotNone(v.progress_outcome)
         self.assertEqual(len(fake_lib.scripts), 5)
-        # Bound-variable mode with strict=True.
         fp_b = FakeProcessRunner()
         fp_b.queue_response(stdout="sat\nunsat\n")
         for _ in range(4):
@@ -913,7 +889,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                            strict=True,
                        )
         self.assertEqual(vb.status, STATUS_VERIFIED)
-        # libz3 error codes (including bounded/stripped stderr) & timeout paths.
         err_lib = _FakeZ3Lib([b"sat\n"],
                              final_error=4,
                              error_msg=b"  " + (b"x" * 500) + b"  ")
@@ -934,7 +909,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                 "(check-sat)", expected_count=1, timeout_sec=0.01)
         self.assertTrue(slow_out.timed_out)
         self.assertEqual(slow_out.returncode, TIMEOUT_EXIT_CODE)
-        # Equivalence failure states via CLI runner (strict=False & strict=True).
         for seq, want, pat in (
             ([{
                 "timed_out": True
@@ -1008,7 +982,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         v_eq = runner.run_equivalence_proof(_EQUIV_SRC)
         self.assertEqual(v_eq.status, STATUS_VERIFIED)
 
-        # #8: Guarded boolean `(and cur en)` equivalence MUST verify cleanly.
         bool_eq = """
 (set-logic ALL)
 (declare-const c Bool)
@@ -1023,7 +996,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
             runner.run_equivalence_proof(bool_eq).status,
             STATUS_VERIFIED,
         )
-        # #8: Guarded Int reset `(ite keep cur 0)` MUST verify cleanly.
         ite_bug = """
 (set-logic ALL)
 (declare-const s Int)
@@ -1042,7 +1014,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                 SmtDifferentialPair(ite_bug, ite_fix, "step", "s_next")).status,
             STATUS_VERIFIED,
         )
-        # #8: Pure identity step(x) = x fails standalone progress:outcome query.
         id_eq = """
 (set-logic ALL)
 (declare-const s Int)
@@ -1056,7 +1027,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         self.assertEqual(id_res.status, STATUS_REJECTED)
         self.assertIn("progress:outcome", id_res.reason)
 
-        # #15: 2-state enum `{Idle, Busy}` constant-state reset PASSES live Z3.
         two_bug = """
 (set-logic ALL)
 (declare-datatype St ((Idle) (Busy)))
@@ -1079,7 +1049,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
                                     allow_constant_state_reset=True)).status,
             STATUS_VERIFIED,
         )
-        # #15: Buggy semantically constant `(ite (= cur cur) Busy cur)` REJECTED.
         const_bug = two_bug.replace("St cur)", "St (ite (= cur cur) Busy cur))")
         const_res = runner.run_differential_pair(
             SmtDifferentialPair(const_bug,
@@ -1092,7 +1061,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         self.assertEqual(const_res.status, STATUS_REJECTED)
         self.assertIn("constant-reset sensitivity", const_res.reason)
 
-        # #15: Constant-state reset rejecting `Fail` when `success_ctor="Ok"`.
         res_bug = """
 (set-logic ALL)
 (declare-datatype Res ((Fail) (Ok)))
@@ -1118,7 +1086,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         self.assertEqual(fail_ctor_res.status, STATUS_REJECTED)
         self.assertIn("progress:reset", fail_ctor_res.reason)
 
-        # #9: `:pattern` trigger inside precondition clones cleanly under Z3.
         trig_bug = """
 (set-logic ALL)
 (declare-const s Int)
@@ -1141,8 +1108,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
             STATUS_VERIFIED,
         )
 
-        # #3: Capturing 0-arity `define-fun` wrapping range `(<= 0 a) (<= a 2)`
-        # triggers 4-copy cardinality rejection (`unsat`).
         pin_range = """
 (set-logic ALL)
 (declare-const a Int)
@@ -1158,7 +1123,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         self.assertEqual(pin_res.status, STATUS_REJECTED)
         self.assertIn("cardinality query", pin_res.reason)
 
-        # UTF-8 quoted symbol `|测试_🚀_é|` round-trips live in `libz3.so.4`.
         utf8_bug = """
 (set-logic ALL)
 ; comment 测试_🚀_é
@@ -1179,8 +1143,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
             STATUS_VERIFIED,
         )
 
-        # #2 regression: `rlimit=1` MUST take effect under `Z3_eval_smtlib2_string`
-        # and restore global `gparams` before subsequent runs in the same process.
         bv_factor_query = """
 (set-logic QF_BV)
 (declare-const x (_ BitVec 64))
@@ -1198,8 +1160,6 @@ class SmtRunnerCliAndLibZ3Test(unittest.TestCase):
         unlim_out = unlim_r.evaluate_query(bv_factor_query, expected_count=1)
         self.assertEqual(unlim_out.verdicts, ("sat",))
 
-        # #2 regression: `memory_max_mb=1` failure MUST restore `memory_max_size`
-        # so a subsequent `memory_max_mb=None` instance still succeeds.
         low_mem_r = SmtRunner(libz3_path=z3_so, memory_max_mb=1)
         with self.assertRaisesRegex(FormalGateError,
                                     r"failed to allocate Z3_context"):

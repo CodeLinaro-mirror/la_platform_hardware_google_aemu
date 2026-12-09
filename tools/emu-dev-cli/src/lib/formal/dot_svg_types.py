@@ -29,7 +29,6 @@ XLINK_XMLNS: Final[str] = "http://www.w3.org/1999/xlink"
 VALID_RANKDIRS: Final[frozenset[str]] = frozenset({"TB", "BT", "LR", "RL"})
 _BARYCENTER_SWEEPS: Final[int] = 2
 
-# XML 1.0 forbids C0 controls (except TAB/LF/CR), DEL, and U+FFFE/U+FFFF.
 XML_CTRL_RE: Final[re.Pattern[str]] = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
 _EMPTY_ATTRS: Final[Mapping[str, str]] = MappingProxyType({})

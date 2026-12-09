@@ -308,7 +308,6 @@ class ToolchainTypesAndModelsTest(unittest.TestCase):
                     "a/../b", "a/./b", "a\nb", 99):
             with self.assertRaises(tc.ToolchainError):
                 ttypes.validate_gcs_object_path(bad)
-        # Strict printable ASCII guard for HTTP headers (`#8`).
         self.assertEqual(ttypes.validate_header_value(" proj ", "h"), "proj")
         for bad in ("", "   ", "a\rb", "a\nb", "a\x00b", "proj-测试", "caf\u00e9",
                     123):
@@ -524,7 +523,6 @@ class ToolchainParsingTest(unittest.TestCase):
                         "message": "Bucket is a requester pays bucket."
                     }
                 })))
-        # Structured JSON with unrelated field must NOT fall through (`#19`).
         self.assertFalse(
             tparse.is_user_project_missing_error(
                 400,
@@ -742,7 +740,6 @@ class ToolchainLockTest(unittest.TestCase):
                                               platform_name="linux",
                                               fcntl_mod=bad):
                     pass
-            # Unlock failures via public advisory_file_lock are suppressed.
             unlock_bad = types.SimpleNamespace(
                 LOCK_EX=2,
                 LOCK_NB=4,
@@ -796,7 +793,6 @@ class ToolchainLockTest(unittest.TestCase):
                                               msvcrt_mod=bad_ms):
                     pass
 
-            # Unlock OSError path using a real seekable temp file descriptor.
             unlock_err = types.SimpleNamespace(
                 LK_UNLCK=0,
                 LK_NBLCK=2,
@@ -816,17 +812,14 @@ class ToolchainLockTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainIntegrityError):
                 with tlock.advisory_file_lock(sym):
                     pass
-            # Parent is a regular file -> mkdir fails with ToolchainError.
             with self.assertRaises(tc.ToolchainError):
                 with tlock.advisory_file_lock(real / "child.lock"):
                     pass
-            # Directory at lock_path -> os.open raises -> ToolchainError.
             adir = root / "dir.lock"
             adir.mkdir()
             with self.assertRaises(tc.ToolchainError):
                 with tlock.advisory_file_lock(adir):
                     pass
-            # Scoped os.fstat override returning FIFO strictly for `reg_inode`.
             reg = _touch(root / "fifo.lock")
             reg_ino = reg.stat().st_ino
             real_fstat = os.fstat
@@ -841,7 +834,6 @@ class ToolchainLockTest(unittest.TestCase):
                 with self.assertRaises(tc.ToolchainIntegrityError):
                     with tlock.advisory_file_lock(reg):
                         pass
-            # Empty lock file failing os.write raises wrapped ToolchainError.
             empty = root / "empty.lock"
             empty.write_bytes(b"")
             emp_ino = empty.stat().st_ino
@@ -874,7 +866,6 @@ class ToolchainLockTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainIntegrityError):
                 tlock.read_complete_marker(marker, _ZERO_HEX)
             marker.unlink()
-            # Parent is regular file -> wrapped ToolchainError on mkdir.
             with self.assertRaises(tc.ToolchainError):
                 tlock.write_complete_marker(other / ".complete", {"sha256": ""})
             with self.assertRaises(tc.ToolchainError):
@@ -914,7 +905,6 @@ class ToolchainLockTest(unittest.TestCase):
             _touch(s3 / "ok", b"3")
             tlock.atomic_replace_dir(s3, as_file)
             self.assertTrue((as_file / "ok").is_file())
-            # Fail first backup os.replace -> wrapped ToolchainError.
             s4 = root / "s4"
             _touch(s4 / "x", b"x")
 
@@ -927,7 +917,6 @@ class ToolchainLockTest(unittest.TestCase):
             with patch.object(tlock.os, "replace", side_effect=_fail_backup):
                 with self.assertRaises(tc.ToolchainError):
                     tlock.atomic_replace_dir(s4, dest_dir)
-            # Fail second os.replace -> rollback restores dest_dir cleanly.
             def _fail_promote(src: os.PathLike[str],
                               dst: os.PathLike[str]) -> None:
                 if Path(src) == s4 and Path(dst) == dest_dir:
@@ -1006,7 +995,6 @@ class ToolchainArchiveTest(unittest.TestCase):
     def test_jar_classfile_scanning_duplicates_and_jep238(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # Valid multi-release JAR: base 52.0, v21 65.0.
             mr_jar = _touch(
                 root / "mr.jar",
                 _make_jar_bytes({
@@ -1017,8 +1005,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 }))
             self.assertEqual(ta.inspect_jar_classfile_versions(mr_jar),
                              (52, 0, 52))
-            # Multi-release JAR with v21 entry stays at base 52.0 whether
-            # validated against `java=None` or JDK 21 (#1).
             jdk21 = tc.JavaResolution(path="/fake/java21",
                                       version="21.0.5",
                                       major=21,
@@ -1038,7 +1024,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 java=jdk21)
             self.assertEqual(no_java.max_classfile_major, 52)
             self.assertEqual(with_java.max_classfile_major, 52)
-            # Over-versioned JEP 238 entry: v17 entry holding classfile 69.0!
             bad_mr = _touch(
                 root / "bad_mr.jar",
                 _make_jar_bytes({
@@ -1047,7 +1032,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 }))
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.inspect_jar_classfile_versions(bad_mr)
-            # Invalid N < 9 is scanned as ordinary bytecode (not skipped!).
             low_mr = _touch(
                 root / "low_mr.jar",
                 _make_jar_bytes({
@@ -1056,7 +1040,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 }))
             self.assertEqual(ta.inspect_jar_classfile_versions(low_mr),
                              (52, 0, 69))
-            # Duplicate tlc2/TLC.class caught even with scan_all_classes=False!
             dup_jar = root / "dup.jar"
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
@@ -1067,12 +1050,10 @@ class ToolchainArchiveTest(unittest.TestCase):
                 ta.inspect_jar_classfile_versions(dup_jar,
                                                   scan_all_classes=False),
                 (69, 0, 69))
-            # Preview classfile minor == 0xFFFF rejected.
             prev_jar = _touch(root / "preview.jar",
                               _make_jar_bytes(tlc_major=61, tlc_minor=0xFFFF))
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.inspect_jar_classfile_versions(prev_jar)
-            # Symlink/missing/cap/corrupt errors.
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.inspect_jar_classfile_versions(mr_jar, max_entries=1)
             with self.assertRaises(tc.ToolchainIntegrityError):
@@ -1092,7 +1073,6 @@ class ToolchainArchiveTest(unittest.TestCase):
             corrupt = _touch(root / "corrupt.jar", b"not-a-zip")
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.inspect_jar_classfile_versions(corrupt)
-            # Corrupt deflate payload raising `zlib.error` (`#7`).
             with patch.object(zipfile.ZipFile,
                               "open",
                               side_effect=zlib.error("bad deflate")):
@@ -1129,14 +1109,12 @@ class ToolchainArchiveTest(unittest.TestCase):
             self.assertEqual(
                 stat.S_IMODE((out / "pkg/lib/ro.txt").stat().st_mode), 0o644)
             self.assertEqual((out / "pkg/lib/测试_🚀_é.txt").read_bytes(), b"data")
-            # Fallback when `os.fchmod` is missing.
             out_fb = root / "out_fb"
             with patch.object(ta.os, "fchmod", None, create=True):
                 ta.safe_extract_zip(good, out_fb, os_name="posix")
             self.assertEqual(
                 stat.S_IMODE((out_fb / "pkg/bin/suid_exec").stat().st_mode),
                 0o755)
-            # Windows `os_name="nt"` skips chmod.
             ta.safe_extract_zip(good, root / "out_nt", os_name="nt")
 
     def test_safe_extract_zip_rejects_traversal_collisions_and_bombs(
@@ -1178,7 +1156,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 with self.assertRaises(tc.ToolchainIntegrityError, msg=tag):
                     ta.safe_extract_zip(zp, root / f"ext_{tag}")
 
-            # Pre-existing symlink ancestor MUST NOT allow creating nested dir!
             outside = root / "outside"
             outside.mkdir()
             stg_sym = root / "stg_sym"
@@ -1190,7 +1167,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 ta.safe_extract_zip(nest_zip, stg_sym)
             self.assertFalse((outside / "nested").exists())
 
-            # Pre-existing file/dir/symlink collisions inside dirty staging dir.
             dirty = root / "dirty"
             _touch(dirty / "clash", b"x")
             with self.assertRaises(tc.ToolchainIntegrityError):
@@ -1209,7 +1185,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                 ta.safe_extract_zip(
                     _zip("sl.zip", lambda z: z.writestr("symf", b"1")), dirty3)
 
-            # Encrypted central directory flag bit.
             enc = _zip("enc.zip", lambda z: z.writestr("a.txt", b"s"))
             raw = bytearray(enc.read_bytes())
             raw[raw.index(b"PK\x01\x02") + 8] |= 0x01
@@ -1218,7 +1193,6 @@ class ToolchainArchiveTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.safe_extract_zip(enc, root / "o_enc")
 
-            # Entry cap and declared size caps.
             big = _zip(
                 "big.zip", lambda z:
                 (z.writestr("a", b"x" * 20), z.writestr("b", b"y" * 20)))
@@ -1238,7 +1212,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                                     limits=tc.ZipSafetyLimits(
                                         max_entry_bytes=25, max_total_bytes=30))
 
-            # Path-scoped `Path.is_relative_to` escape check (`#21`).
             real_is_rel = Path.is_relative_to
             stg_d = root / "o_dir_esc"
             stg_f = root / "o_file_esc"
@@ -1261,7 +1234,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                         _zip("ef.zip", lambda z: z.writestr("esc_f", b"1")),
                         stg_f)
 
-            # Corrupt deflate / EOFError / os.fdopen closing fd without leak.
             ok_zip = _zip("ok.zip", lambda z: z.writestr("f.txt", b"hello"))
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.safe_extract_zip(_touch(root / "bad.zip", b"junk"),
@@ -1280,7 +1252,6 @@ class ToolchainArchiveTest(unittest.TestCase):
                     ta.safe_extract_zip(ok_zip, root / "o_fd")
             self.assertEqual(len(closed_fds), 1)
 
-            # Streaming bomb check when ZipInfo.file_size header is spoofed low.
             bdir = root / "bomb"
             bdir.mkdir()
             fake_zf = types.SimpleNamespace(
@@ -1483,7 +1454,6 @@ class ToolchainGcsTest(unittest.TestCase):
                 raised_403s.append(err)
                 raise err
 
-            # Stops after 1 attempt without calling generator a 2nd time (#23).
             tm_lim = _FakeTokenManager(["t1", "t2", "t3"])
             with self.assertRaises(tc.ToolchainAuthError) as ctx:
                 tc.GcsFetcher(
@@ -1493,7 +1463,6 @@ class ToolchainGcsTest(unittest.TestCase):
             self.assertEqual(tm_lim.yield_count, 1)
             self.assertEqual(ctx.exception.details["attempted_count"], 1)
 
-            # Duplicate token from buggy iterator is skipped safely.
             tm_dup = _FakeTokenManager(["d1", "d1", "d2"], honor_rejected=False)
             fetcher = tc.GcsFetcher(
                 token_manager=tm_dup,  # type: ignore[arg-type]
@@ -1505,7 +1474,6 @@ class ToolchainGcsTest(unittest.TestCase):
                 fetcher.last_attempts[0].error_summary.endswith("..."))
             self.assertTrue(all(e.was_closed for e in raised_403s))
 
-            # Zero candidate tokens & non-UserProjectMissing HTTP 400.
             with self.assertRaises(tc.ToolchainAuthError):
                 tc.GcsFetcher(
                     token_manager=_FakeTokenManager(
@@ -1532,7 +1500,6 @@ class ToolchainGcsTest(unittest.TestCase):
             tm = _FakeTokenManager(["tok"])
             dl = root / "dl"
 
-            # Rejected `geturl()` MUST close `resp` (`#8`).
             resp_esc = _FakeHttpResponse(payload,
                                          final_url="https://evil.com/x")
             with self.assertRaises(tc.ToolchainIntegrityError):
@@ -1542,7 +1509,6 @@ class ToolchainGcsTest(unittest.TestCase):
                         spec, dl)
             self.assertTrue(resp_esc.closed)
 
-            # Redirect handler strips Authorization and quota headers (#9).
             handler = tgcs._AllowlistedRedirectHandler(
                 frozenset({"storage.googleapis.com", "mirror.example.com"}))
             orig_req = urllib.request.Request(
@@ -1570,7 +1536,6 @@ class ToolchainGcsTest(unittest.TestCase):
                 handler.redirect_request(orig_req, io.BytesIO(), 302, "Found",
                                          {}, "https://untrusted.com/steal")
 
-            # `http.client.IncompleteRead` wrapped as TOOLCHAIN_NETWORK_ERROR.
             for net_exc in (http.client.IncompleteRead(b"part", 10),
                             urllib.error.URLError("offline")):
                 with self.assertRaises(tc.ToolchainError) as ctx:
@@ -1580,7 +1545,6 @@ class ToolchainGcsTest(unittest.TestCase):
                 self.assertEqual(ctx.exception.error_code,
                                  "TOOLCHAIN_NETWORK_ERROR")
 
-            # Direct non-200 response, SHA mismatch, overflow, non-bytes chunk.
             with self.assertRaises(tc.ToolchainError):
                 tc.GcsFetcher(
                     token_manager=tm,  # type: ignore[arg-type]
@@ -1606,8 +1570,6 @@ class ToolchainGcsTest(unittest.TestCase):
             self.assertEqual(list(dl.glob(".staging-*")), [])
             self.assertEqual(tm.saved, [])
 
-            # `os.fdopen` failure closes opened raw descriptor and classifies
-            # as `TOOLCHAIN_STORAGE_ERROR` (#6, #8).
             closed: list[int] = []
             opened_dl: set[int] = set()
             real_open = os.open
@@ -1649,7 +1611,6 @@ class ToolchainGcsTest(unittest.TestCase):
             self.assertEqual(len(closed), 1)
             self.assertEqual(list(dl.glob(".staging-*")), [])
 
-            # `_read_http_error_body` fallback and default SSL opener path.
             bad_http = urllib.error.HTTPError("https://x", 500, "e", {}, None)
             bad_http.read = _raise(
                 OSError("closed"))  # type: ignore[method-assign]
@@ -1667,7 +1628,6 @@ class ToolchainGcsTest(unittest.TestCase):
                 ).download_pinned(spec, root / "d_ssl")
                 self.assertEqual(out.read_bytes(), payload)
 
-            # Unpinned spec refused upfront.
             with self.assertRaises(tc.ToolchainIntegrityError):
                 tc.GcsFetcher(
                     token_manager=tm).download_pinned(  # type: ignore[arg-type]
@@ -1807,7 +1767,6 @@ class ToolchainResolverTest(unittest.TestCase):
             java_res, jar_res = r.resolve_tlc_pair(explicit_jar=jar69)
             self.assertEqual(java_res.major, 27)
             self.assertEqual(jar_res.max_classfile_major, 69)
-            # Explicit JDK 17 with classfile 69 JAR still fails closed!
             with self.assertRaises(tc.ToolchainIntegrityError):
                 r.resolve_tlc_pair(explicit_java_bin=j17, explicit_jar=jar69)
 
@@ -1889,7 +1848,6 @@ class ToolchainResolverTest(unittest.TestCase):
                 tc.ResolutionSource.GCS_DOWNLOAD)
             self.assertEqual(fetches[0], 2)
 
-            # Tampered JAR rejected; missing JAR re-downloads cleanly.
             Path(t_res.path).write_bytes(b"tampered")
             with self.assertRaises(tc.ToolchainIntegrityError):
                 r.resolve_tla2tools(java=java17)
@@ -1897,7 +1855,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertEqual(
                 r.resolve_tla2tools(java=java17).source,
                 tc.ResolutionSource.GCS_DOWNLOAD)
-            # Symlinked tla_dir / cache_dir / JAR rejected (`#3`).
             real_jar = Path(t_res.path)
             real_jar.unlink()
             real_jar.symlink_to(p52)
@@ -1912,7 +1869,6 @@ class ToolchainResolverTest(unittest.TestCase):
                                      manifest=manifest,
                                      env=env).resolve_tla2tools()
 
-            # Failed classfile check post-download removes staging file.
             bad_m = tc.default_toolchain_manifest(
                 tla2tools_sha256=_sha256(jar69), tla2tools_max_classfile=52)
             with self.assertRaises(tc.ToolchainIntegrityError):
@@ -1928,7 +1884,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertEqual(list((root / "c_bad/tlaplus").glob(".staging-*")),
                              [])
 
-            # Unpinned manifest rejected.
             unpin = tc.default_toolchain_manifest(tla2tools_sha256=None)
             self.assertIsNone(
                 tcache.try_cached_tla2tools(root / "x/y",
@@ -2029,8 +1984,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertEqual(list((root / "iso/lean4").glob(".staging-*")), [])
             self.assertEqual(list((root / "iso/lean4").glob(".stale-*")), [])
 
-            # Deterministic main-thread double-checked lock hits (lines in
-            # `fetch_and_cache_tla2tools` and `fetch_and_cache_lean`).
             jar52 = _make_jar_bytes(tlc_major=52)
             jar_spec = tc.default_toolchain_manifest(
                 tla2tools_sha256=_sha256(jar52)).tla2tools
@@ -2139,7 +2092,6 @@ class ToolchainResolverTest(unittest.TestCase):
                 tc.ResolutionSource.GCS_DOWNLOAD)
             self.assertEqual(list((cache / "lean4").glob(".stale-*")), [])
 
-            # Missing lean/cadical SHA-256 markers fail closed (#3).
             marker = tc.complete_marker_path(Path(inst.root_dir), z_sha)
             saved_marker = marker.read_text(encoding="utf-8")
             marker.write_text(json.dumps({"sha256": z_sha}), encoding="utf-8")
@@ -2154,7 +2106,6 @@ class ToolchainResolverTest(unittest.TestCase):
                 r.resolve_lean()
             marker.write_text(saved_marker, encoding="utf-8")
 
-            # Tampered `bin/cadical` and symlinked `bin/` dir rejected (`#3`).
             cad = Path(inst.cadical_bin or "")
             cad_orig = cad.read_bytes()
             cad.write_bytes(b"pwned-cadical")
@@ -2170,7 +2121,6 @@ class ToolchainResolverTest(unittest.TestCase):
             real_bin.unlink()
             moved_bin.rename(real_bin)
 
-            # Empty/unpinned/bad-layout/override error paths.
             unpin = tc.ToolchainResolver(cache_dir=root / "cu",
                                          platform_info=plat,
                                          env={tc.GCS_OAUTH_ENV_VAR: "t"},
@@ -2200,7 +2150,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertEqual(list((root / "c_bad/lean4").glob(".staging-*")),
                              [])
 
-            # Nested subdir discovery and lean probe failures (#11).
             sub_d = root / "sub_find"
             _touch(sub_d / "custom/bin/lean", b"x")
             (sub_d / "custom/lib").mkdir(parents=True)
@@ -2243,7 +2192,6 @@ class ToolchainResolverTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainError):
                 r.resolve_lean(platform_tag="freebsd")
 
-            # Lean install with require_cadical=False hits zip cache branch.
             nocad_z = _make_lean_zip_bytes(include_cadical=False)
             nocad_sha = _sha256(nocad_z)
             rc = tc.ToolchainResolver(
@@ -2257,7 +2205,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertIsNone(
                 rc.resolve_lean(require_cadical=False).cadical_bin)
 
-            # Double-checked lock race populates complete marker with both SHAs.
             race_c = root / "lean_race"
             race_bar = threading.Barrier(2)
             race_dl = [0]
@@ -2298,7 +2245,6 @@ class ToolchainResolverTest(unittest.TestCase):
         mac_x64 = tc.normalize_host_platform("Darwin", "x86_64")
         mac_arm = tc.normalize_host_platform("Darwin", "arm64")
         win = tc.normalize_host_platform("Windows", "AMD64")
-        # Multiarch separation (`#12`).
         self.assertIn(Path("/usr/lib/x86_64-linux-gnu"),
                       tc.default_z3_lib_dirs(lin_x64))
         self.assertNotIn(Path("/usr/lib/aarch64-linux-gnu"),
@@ -2387,7 +2333,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertIsNone(
                 ttools._find_libz3(lin_x64, [root / "missing", root]))
 
-            # doctor() must not throw on bad Z3 override or bad lean (#5).
             lean_d = root / "lean_bad"
             _touch(lean_d / "bin/lean")
             _touch(lean_d / "bin/cadical")
@@ -2411,7 +2356,6 @@ class ToolchainResolverTest(unittest.TestCase):
             self.assertEqual(len(doc_bad.warnings), 4)
             self.assertTrue(any("missing_z3" in w for w in doc_bad.warnings))
 
-            # Clean doctor() warns with fallback hint when Z3 is absent.
             doc_miss = tc.ToolchainResolver(cache_dir=root / "ce2",
                                             platform_info=mac_arm,
                                             runner=runner,
@@ -2421,7 +2365,6 @@ class ToolchainResolverTest(unittest.TestCase):
                                             which_fn=lambda _: None).doctor()
             self.assertEqual(len(doc_miss.warnings), 4)
 
-            # All present -> zero warnings.
             j_ok = _touch(root / "ok/java")
             jar_ok = _touch(root / "ok/t.jar", _make_jar_bytes())
             runner.register_prefix([str(j_ok), "-version"],
@@ -2465,7 +2408,6 @@ class ReviewRegressionsTest(unittest.TestCase):
     def test_archive_dir_case_collisions_and_staging_mkdir_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # [file 'A/b', dir 'a/b/c/'] must collide via ancestor prefix.
             z1 = root / "file_then_dir.zip"
             with zipfile.ZipFile(z1, "w") as zf:
                 zf.writestr("A/b", b"payload")
@@ -2475,7 +2417,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.safe_extract_zip(z1, root / "s1")
 
-            # [dir 'a/dir/', file 'A'] must collide via dir ancestor table.
             z2 = root / "dir_then_file.zip"
             with zipfile.ZipFile(z2, "w") as zf:
                 zi = zipfile.ZipInfo("a/dir/")
@@ -2485,7 +2426,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainIntegrityError):
                 ta.safe_extract_zip(z2, root / "s2")
 
-            # Blocking file as parent triggers `TOOLCHAIN_STORAGE_ERROR`.
             blocker = _touch(root / "file_parent", b"x")
             with self.assertRaises(tc.ToolchainError) as ctx:
                 ta.safe_extract_zip(z1, blocker / "child")
@@ -2511,7 +2451,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                 urlopen=lambda r, timeout: _FakeHttpResponse(
                     z_bytes)).resolve_lean(platform_tag="linux")
 
-            # Tamper cached `lean` binary and verify runner is NEVER invoked.
             lean_bin = Path(res.lean_bin)
             lean_bin.write_bytes(b"tampered-binary")
             r_no_dl = tc.ToolchainResolver(cache_dir=cache_dir,
@@ -2522,7 +2461,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                 r_no_dl.resolve_lean(platform_tag="linux", probe_version=True)
             self.assertEqual(runner.calls, [])
 
-            # Restore valid cached binary and probe_version=True succeeds.
             lean_spec = manifest.lean_archives["linux"]
             z2_res = tc.ToolchainResolver(
                 cache_dir=cache_dir,
@@ -2548,7 +2486,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertEqual(hit.source, tc.ResolutionSource.CACHE_HIT)
             self.assertEqual(hit.version, "4.33.0")
 
-            # Read-only lock fallback & non-permission lock re-raise (#4).
             real_lock = tcache.advisory_file_lock
 
             for cause_exc in (
@@ -2587,7 +2524,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertEqual(l_ctx.exception.error_code,
                              "TOOLCHAIN_LOCK_TIMEOUT")
 
-            # Pre-locked empty/missing install triggers `_missing_lean_error`.
             unpinned_cfg = tcache.CacheFetchConfig(
                 fetcher=tc.GcsFetcher(token_manager=_FakeTokenManager(["t"])),
                 limits=tc.ZipSafetyLimits(),
@@ -2605,7 +2541,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                     runner=runner,
                     probe_version=False)
 
-            # `force_refresh=True` rejects symlinked cache dirs upfront.
             real_dir = root / "real_target"
             real_dir.mkdir()
             sym_cache = root / "sym_cache"
@@ -2622,7 +2557,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             with self.assertRaises(tc.ToolchainIntegrityError):
                 r_sym.resolve_lean(platform_tag="linux", force_refresh=True)
 
-            # `work_dir.mkdir` OSError maps to `TOOLCHAIN_STORAGE_ERROR`.
             staging_blocker = root / "lean_stage_parent"
             staging_blocker.mkdir()
             orig_mkdir = Path.mkdir
@@ -2664,7 +2598,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                                    "emu-next-bazel",
                                    "a.bin",
                                    sha256=_sha256(payload))
-            # Rejected redirect closes `fp` (#5).
             handler = tgcs_http.AllowlistedRedirectHandler(
                 frozenset({"storage.googleapis.com"}))
             orig_req = urllib.request.Request(
@@ -2675,7 +2608,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                                          "https://evil.example/a?sig=SECRET")
             self.assertTrue(fp_buf.closed)
 
-            # Storage errors (`os.open`, `fh.write`, `fh.flush`, `mkdir`) (#6).
             blocker = _touch(root / "not_a_dir", b"x")
             tm = _FakeTokenManager(["tok"])
             with self.assertRaises(tc.ToolchainError) as mk_err:
@@ -2709,7 +2641,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertEqual(op_err.exception.error_code,
                              "TOOLCHAIN_STORAGE_ERROR")
 
-            # Non-OSError from `os.fdopen` closes raw `fd` and re-raises.
             target_f2 = dest / "f2.part"
             real_fdopen = os.fdopen
             real_close = os.close
@@ -2804,7 +2735,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                 self.assertEqual(io_err.exception.error_code,
                                  "TOOLCHAIN_STORAGE_ERROR")
 
-            # Distinct remediations for non-auth HTTP 404/429/503/400 (#7).
             self.assertIn("exists in GCS",
                           tgcs_http.non_auth_http_remediation(404))
             self.assertIn("Transient", tgcs_http.non_auth_http_remediation(429))
@@ -2812,7 +2742,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertIn("bucket/object",
                           tgcs_http.non_auth_http_remediation(400))
 
-            # Exhausted `ToolchainAuthError` keeps last attempt summary (#7).
             tm_ex = _FakeTokenManager(["t1"])
             with self.assertRaises(tc.ToolchainAuthError) as ex_ctx:
                 tc.GcsFetcher(
@@ -2827,7 +2756,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertFalse(
                 ex_ctx.exception.details["last_used_quota_project"])
 
-            # Verify non-empty quota project appears after 2-step retry fails.
             def _rp_then_403(req: urllib.request.Request, *, timeout: float):
                 del timeout
                 if req.get_header("X-goog-user-project"):
@@ -2847,14 +2775,12 @@ class ReviewRegressionsTest(unittest.TestCase):
             self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # #10 constant check.
             self.assertEqual(ttypes.DEFAULT_MAX_TLA2TOOLS_BYTES,
                              64 * 1024 * 1024)
             self.assertEqual(
                 tc.default_toolchain_manifest().tla2tools.max_bytes,
                 ttypes.DEFAULT_MAX_TLA2TOOLS_BYTES)
 
-            # #8 effective min Java major and JDK prebuilt hints (17/21/25).
             lin = tparse.normalize_host_platform("linux", "x86_64")
             with self.assertRaises(tc.ToolchainError) as j25:
                 tc.resolve_java(workspace_roots=(),
@@ -2878,7 +2804,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertIn("Java >= 21", j21.exception.message)
             self.assertIn("jbr-next", j21.exception.remediation or "")
 
-            # #9 Windows init write PermissionError falls through to lock loop.
             lk_win = root / "win_race.lock"
             fake_ms = types.SimpleNamespace(LK_NBLCK=1,
                                             LK_UNLCK=0,
@@ -2898,7 +2823,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                                               msvcrt_mod=fake_ms):
                     self.assertEqual(write_calls[0], 1)
 
-            # #11 `sanitize_url_for_log` strips userinfo, query, and fragment.
             self.assertEqual(tparse.sanitize_url_for_log(123), "<int>")
             self.assertEqual(
                 tparse.sanitize_url_for_log(
@@ -2924,7 +2848,6 @@ class ReviewRegressionsTest(unittest.TestCase):
                 self.assertNotIn("MYPASS", u_ctx.exception.message)
                 self.assertNotIn("SIGSECRET", u_ctx.exception.message)
 
-            # #12 `probe_lean_version` timeout/stderr/output previews & version.
             runner = FakeProcessRunner()
             fake_lean = _touch(root / "lean", b"x")
             runner.register_prefix([str(fake_lean), "--version"],
@@ -2956,7 +2879,6 @@ class ReviewRegressionsTest(unittest.TestCase):
             self.assertIn("garbage", p_err.exception.message)
             self.assertTrue(p_err.exception.remediation)
 
-            # Dynamic `{version}` & `bin/{cadical_name}` on Windows (#12).
             win = tparse.normalize_host_platform("Windows", "AMD64")
             win_root = root / "lean_win"
             _touch(win_root / "bin/lean.exe", b"x")

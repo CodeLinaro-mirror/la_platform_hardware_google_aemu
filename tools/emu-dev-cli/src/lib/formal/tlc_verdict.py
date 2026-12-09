@@ -181,7 +181,6 @@ def verify_expected_violation(
             },
         )
     if rc == TLC_EXIT_SAFETY:
-        # Live TLC2 can return rc=12 for Action property safety violations too.
         if parsed.violated_kind == TlcViolationKind.ACTION_PROPERTY:
             if not parsed.has_counterexample_trace:
                 raise FormalGateError(

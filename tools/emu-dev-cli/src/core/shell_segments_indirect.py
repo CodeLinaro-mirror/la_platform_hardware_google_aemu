@@ -44,7 +44,6 @@ from core.shell_segments_types import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Always indirect-exec shell builtins / launch utilities.
 _ALWAYS_INDIRECT_COMMANDS: Final[frozenset[str]] = frozenset({
     ".",
     "eval",
@@ -52,7 +51,6 @@ _ALWAYS_INDIRECT_COMMANDS: Final[frozenset[str]] = frozenset({
     "xargs",
 })
 
-# `find(1)` actions that spawn external commands per match.
 _FIND_EXEC_FLAGS: Final[frozenset[str]] = frozenset({
     "-exec",
     "-execdir",
@@ -60,7 +58,6 @@ _FIND_EXEC_FLAGS: Final[frozenset[str]] = frozenset({
     "-okdir",
 })
 
-# Short/long flags for POSIX/Bash/Zsh/Ksh/Dash shell option scanning.
 _SHELL_SHORT_BOOL_CHARS: Final[frozenset[str]] = frozenset(
     "abefhiklmnprstuvxBCEHPT")
 _SHELL_SHORT_VAL_CHARS: Final[frozenset[str]] = frozenset("oO")
@@ -300,8 +297,6 @@ def _assess_posix_shell_stdin(
         if first_op.unquoted_literal_value not in STDIN_PATH_ALIASES:
             return IndirectExecAssessment()
 
-    # Stdin precedence: explicit redirect on span > pipeline > enclosing
-    # compound-block stdin redirect (`{ sh; } <<'EOF'`, `(bash) <<< '...'`).
     stdin_kind, stdin_redir = select_last_stdin_redirect(span.redirects)
     if not stdin_kind and span.piped_from_previous:
         return _indirect(f"Piped stdin fed to shell interpreter {exe!r}.")

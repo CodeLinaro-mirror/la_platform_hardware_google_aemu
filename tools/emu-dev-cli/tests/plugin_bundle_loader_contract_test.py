@@ -55,9 +55,6 @@ PLUGIN_INSTALLER_CONFIG_PY: Path = (SRC_ROOT / "install" /
                                     "plugin_installer_config.py")
 FRESH_INSTALLER_MOD_NAME: str = "_emu_dev_cli_fresh_plugin_installer"
 
-# Exact literal `(module, name)` first-party import tables for
-# `plugin_bundle_installer.py` and the `plugin_installer.py` compatibility
-# facade. Any CL touching their imports updates these tables.
 EXPECTED_MODULE_LEVEL_FIRST_PARTY_IMPORTS: frozenset[tuple[
     str, str]] = frozenset({
         ("lib.goldfish_libs_catalog", "REUSABLE_LIBS_CATALOG"),
@@ -76,8 +73,6 @@ EXPECTED_FACADE_FUNCTION_LEVEL_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("install", "plugin_bundle_installer"),
 })
 
-# Single shared child-interpreter predicate source so embedded subprocess checks
-# stay in sync with `_is_lazy_bundle_mod` whenever new lazy sibling modules land.
 _CHILD_IS_LAZY_MOD_DEF: str = (
     "def _is_lazy_mod(m):\n"
     "    if m == 'install.plugin_bundle_installer':\n"
@@ -1085,8 +1080,6 @@ class LazyResolutionFailureTest(unittest.TestCase):
                 msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}",
             )
 
-            # Verify blocked/deleted `plugin_bundle` + `plugin_installer_config`
-            # never raise when Python API entrypoints run on `broken_tree`.
             dest_missing = base / "broken_dest" / "plugins" / "aemu-harness"
             api_script = textwrap.dedent(f"""\
                 import json

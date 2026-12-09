@@ -229,7 +229,6 @@ def format_stack_review_ping_message(items: Sequence[ReviewPingItem]) -> str:
     for index, item in enumerate(items):
         line = f"- {item.describe()}"
         overflow = f"- ...and {len(items) - index} more"
-        # Always leave room for the overflow line, in case the next CL does not fit.
         if len("\n".join([*lines, line, overflow])) > MAX_CHAT_DM_LENGTH:
             lines.append(overflow)
             break

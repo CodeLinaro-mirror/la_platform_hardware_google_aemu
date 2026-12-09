@@ -173,14 +173,12 @@ class TlcLexerTest(unittest.TestCase):
         dash_toks = tokenize_tla("---- MODULE X ----\n====\n")
         self.assertEqual(dash_toks[0].kind, "DASHES")
         self.assertEqual(dash_toks[-1].kind, "EQS")
-        # Backslash escape operators with single-char boundary
         bs_toks = tokenize_tla("a \\in S /\\ ~b /=>> c")
         self.assertIn("\\in", [t.value for t in bs_toks])
         self.assertIn("/=", [t.value for t in bs_toks])
 
     def test_primed_vars_excludes_identity_frame_and_reads_nested_tuples(
             self) -> None:
-        # [200]: identity frame `x' = x` excluded, nested `<<a, <<b, c>>>>'` kept
         self.assertEqual(
             extract_primed_vars("x' = x /\\ y' = y + 1 /\\ r.x' = 0"),
             frozenset({"y"}),
@@ -197,12 +195,10 @@ class TlcLexerTest(unittest.TestCase):
             extract_primed_vars("<<a, <<b, c>>>>' = x", frozenset({"a", "c"})),
             frozenset({"a", "c"}),
         )
-        # Field access inside `<<...>>'` does not pollute var set
         self.assertEqual(
             extract_primed_vars("<<r.fld, x>>' = t"),
             frozenset({"r", "x"}),
         )
-        # WF_/SF_ identifier extraction
         refs = extract_ident_refs(tokenize_tla("WF_vars(Inc) /\\ SF_v(r.f)"))
         self.assertIn("vars", refs)
         self.assertIn("Inc", refs)
@@ -257,14 +253,12 @@ TYPE_CONSTRAINT TypeOk
         self.assertIn("Sym", overrides)
         self.assertEqual(overrides["Sym"], ("SymFn",))
         self.assertNotIn("N", overrides)
-        # Immutability check
         with self.assertRaises(TypeError):
             cfg.constants["X"] = "1"  # type: ignore[index]
         with self.assertRaises(FrozenInstanceError):
             cfg.specification = "Other"  # type: ignore[misc]
 
     def test_directive_keyword_as_constant_rhs_and_meta_targets(self) -> None:
-        # [207] Sequential state machine must not split `ALIAS`/`VIEW` in RHS
         cfg = parse_tlc_cfg(
             "INIT Init\nNEXT Next\nCONSTANT\n  A = VIEW\n  B = {INIT, NEXT}\n")
         self.assertEqual(cfg.raw_constants["A"], "= VIEW")
@@ -348,7 +342,6 @@ TYPE_CONSTRAINT TypeOk
                                     r"Target obligation.*Missing"):
             assert_cfg_obligation_superset(b_text, b_text, target="Missing")
 
-        # Superset check accepts new Fixed invariant and skips meta target.
         b_spec, f_spec = assert_cfg_obligation_superset(
             b_text, f"{b_text}INVARIANT Extra\n", target="Safe")
         self.assertEqual(b_spec.invariants, ("Safe",))
@@ -388,7 +381,6 @@ class TlcAstAndModuleGraphTest(unittest.TestCase):
 
     def test_parse_named_assume_skips_nested_submodule_and_tracks_instance(
             self) -> None:
-        # [196] named ASSUME, [198] nested submodule skipped, [205] INSTANCE
         src = """---- MODULE Outer ----
 EXTENDS Naturals
 CONSTANT N
@@ -451,23 +443,19 @@ Init == x = 0
         merged = collect_all_operators("Main", mods)
         self.assertNotIn("Priv", merged)
         self.assertIn("Safe", merged)
-        # Module-scoped closure retains `Base!Priv` (`LOCAL` inside Base)
         closure = collect_scoped_operator_closure(frozenset({"Safe"}), "Main",
                                                   mods)
         self.assertIn(("Base", "Priv"), closure)
         self.assertIsNone(resolve_operator_in_scope("NoSuch", "Missing", mods))
-        # Expand zero-arity primed alias `vars'` -> `{"x", "y"}`
         self.assertEqual(
             expand_primed_vars(frozenset({"vars"}), merged,
                                frozenset({"x", "y"})),
             frozenset({"x", "y"}),
         )
-        # [208] Layered `FairSpec == BaseSpec /\ WF_<<x, y>>(Step)`
         cfg = parse_tlc_cfg("SPECIFICATION FairSpec\nINVARIANT Safe\n")
         init_op, next_op = resolve_spec_init_next(cfg, merged)
         self.assertEqual((init_op, next_op), ("Init", "Step"))
 
-        # Ambiguous multiple Init or Next candidates rejected
         ambig = parse_tla_module(
             "---- MODULE Ambig ----\nVARIABLE x\nI1 == x = 0\nI2 == x = 1\n"
             "N1 == x' = 1\nN2 == x' = 0\n"
@@ -503,7 +491,6 @@ class TlcDisjunctSplitterTest(unittest.TestCase):
     """Covers `tlc_disjuncts` splitting, `ScopedActionContext`, & `[192]`/`[193]`."""
 
     def test_unparenthesized_prefix_scopes_and_interleaved_frames(self) -> None:
-        # [192] & [193]: leading `\E` before `LET` inside unparenthesized body
         mod = parse_tla_module("""---- MODULE S ----
 VARIABLE x
 Next ==
@@ -521,7 +508,6 @@ Next ==
         self.assertEqual(disj[0].context.all_params(), ("k",))
 
     def test_if_then_else_and_forall_not_shredded_by_infix_cut(self) -> None:
-        # [192]: `\/` inside `IF ... THEN A \/ B ELSE C` MUST NOT drop guard!
         mod = parse_tla_module("""---- MODULE IfMod ----
 VARIABLE x
 Next == IF x = 0 THEN x' = 1 \\/ x' = 2 ELSE x' = 0
@@ -540,7 +526,6 @@ Next == (x' = 1 \\/ x' = 2) /\\ (y' = 0 \\/ y' = 1) \\/ SubWrap
 """)
         disj = decompose_next_disjuncts("Next", mod.operators,
                                         frozenset({"x", "y"}))
-        # (2 * 2 from Cartesian `(A \/ B) /\ (C \/ D)`) + 2 from SubWrap = 6
         self.assertEqual(len(disj), 6)
         self.assertTrue(any(d.is_nested_in_conjunction for d in disj))
 
@@ -569,7 +554,6 @@ class TlcDifferentialAndParityTest(unittest.TestCase):
     """Covers `tlc_spec_analysis` parity checks (`[195]`–`[200]`, `[203]`)."""
 
     def test_override_assume_local_and_fn_domain_parity_caught(self) -> None:
-        # [195] CONSTANT Op <- Override RHS tampering
         b_mod = parse_tla_module("""---- MODULE B ----
 EXTENDS Naturals
 CONSTANT N
@@ -602,7 +586,6 @@ Safe == x <= N /\\ F[1] = 1
                                                buggy_root_module="B",
                                                fixed_root_module="F")
 
-        # [203] Function-operator header domain `[k \in 1..3]` vs `[k \in 1..2]`
         f_bad_dom = parse_tla_module("""---- MODULE F ----
 EXTENDS Naturals
 CONSTANT N
@@ -622,7 +605,6 @@ Safe == x <= N /\\ F[1] = 1
                                                fixed_root_module="F")
 
     def test_named_assume_and_local_extended_helper_parity_caught(self) -> None:
-        # [196] named ASSUME body tamper
         b = parse_tla_module(
             "---- MODULE B ----\nCONSTANT K\nVARIABLE x\n"
             "ASSUME Pos == K > 0\nInit == x = 0\nNext == x' = 1\nSafe == x >= 0\n====\n"
@@ -639,7 +621,6 @@ Safe == x <= N /\\ F[1] = 1
                                                buggy_root_module="B",
                                                fixed_root_module="F")
 
-        # [197] LOCAL helper inside EXTENDS module tampered
         hb = parse_tla_module(
             "---- MODULE H ----\nVARIABLE x\nLOCAL Guard == x <= 1\n"
             "Safe == Guard\n====\n")
@@ -662,7 +643,6 @@ Safe == x <= N /\\ F[1] = 1
                                                buggy_root_module="R",
                                                fixed_root_module="R")
 
-        # [205] LOCAL helper inside INSTANCE module tampered
         ib = parse_tla_module(
             "---- MODULE Sub ----\nVARIABLE x\nLOCAL Priv == x <= 1\n"
             "Safe == Priv\nStep == x' = 2\n====\n")
@@ -686,7 +666,6 @@ Safe == x <= N /\\ F[1] = 1
                                                buggy_root_module="M",
                                                fixed_root_module="M")
 
-        # Tampered `WITH` substitution inside `S == INSTANCE Sub WITH x <- ...`
         mr_with_b = parse_tla_module(
             "---- MODULE M ----\nVARIABLE x\nS == INSTANCE Sub WITH x <- x\n"
             "Init == x = 0\nNext == S!Step\nInv == S!Safe\n====\n")
@@ -706,7 +685,6 @@ Safe == x <= N /\\ F[1] = 1
                                                icfg,
                                                buggy_root_module="M",
                                                fixed_root_module="M")
-        # Renamed `BuggyInit != FixedInit` with identical body allowed
         ren_b = parse_tla_module(
             "---- MODULE R ----\nCONSTANT C\nVARIABLE x\n"
             "Helper == C > 0\nASSUME Helper\n"
@@ -726,7 +704,6 @@ Safe == x <= N /\\ F[1] = 1
                                            c_f,
                                            buggy_root_module="R",
                                            fixed_root_module="R")
-        # Missing operator referenced by .cfg rejected on Buggy and Fixed
         bad_cfg = parse_tlc_cfg(
             "INIT BInit\nNEXT BNext\nINVARIANT Safe\nINVARIANT MissingInv\n")
         with self.assertRaisesRegex(FormalGateError, r"missing operator"):
@@ -748,7 +725,6 @@ Safe == x <= N /\\ F[1] = 1
 
     def test_deleted_parameterized_disjunct_and_per_variable_obligations(
             self) -> None:
-        # [199] Dropping `Act(2)` while `Act(1)` remains MUST emit obligation!
         bug = parse_tla_module("""---- MODULE B ----
 VARIABLE x, y
 Init == x = 0 /\\ y = 0
@@ -773,11 +749,9 @@ Safe == x <= 1
                                              fixed_root_module="F")
         self.assertEqual(len(impact.deleted_disjuncts), 1)
         self.assertEqual(impact.deleted_disjuncts[0].body, "Act(2)")
-        # [200] Separate per-variable obligations emitted for `x` and `y`
         targets = {o.target_var: o for o in impact.deleted_obligations}
         self.assertEqual(set(targets), {"x", "y"})
         self.assertEqual(len(targets["x"].surviving_target_disjuncts), 1)
-        # `y' = y` is an identity frame so NO surviving disjunct mutates `y`!
         self.assertEqual(targets["y"].surviving_target_disjuncts, ())
 
     def test_single_module_parity_and_var_const_init_mismatches(self) -> None:
@@ -844,7 +818,6 @@ class TlcOutputAndVerdictTest(unittest.TestCase):
             }),
         )
         self.assertIn(TLC_EXIT_DEADLOCK, TLC_VIOLATION_EXIT_CODES)
-        # [218] `INSTANCE`-qualified `<Sub!Step ...>` parsed
         out = parse_tlc_output(
             "The coverage statistics at 2026-11-20 00:00:00\n"
             "<Sub!Step line 5, col 1 to line 5, col 9 of module M>: 2:3\n"
@@ -863,7 +836,6 @@ class TlcOutputAndVerdictTest(unittest.TestCase):
         self.assertEqual(out.coverage[1].sub_span, (6, 1, 6, 8))
 
     def test_ambiguous_sibling_coverage_forces_exact_false(self) -> None:
-        # [194] Live sibling must NOT mark a dead/stuttering sibling exact=True!
         disj = ActionDisjunct(
             disjunct_id="Act#0",
             name="Act",
@@ -891,7 +863,6 @@ class TlcOutputAndVerdictTest(unittest.TestCase):
             tlc_action_counts=MappingProxyType({"Act": 1}),
         )
         self.assertTrue(res_uniq.is_exact)
-        # Disambiguation via sub-span & header-span matching (anonymous disjunct)
         anon = ActionDisjunct(
             disjunct_id="Next#0",
             name=None,
@@ -920,7 +891,6 @@ class TlcOutputAndVerdictTest(unittest.TestCase):
                                          {"Next": 1})),
             DisjunctCoverage(1, 2, True),
         )
-        # Dead disjunct in Phase-1 planner fails closed
         mod_b = parse_tla_module(
             "---- MODULE B ----\nVARIABLE x\nInit == x = 0\n"
             "Inc == x' = 2\nNext == Inc\nSafe == x <= 1\n====\n")
@@ -937,7 +907,6 @@ class TlcOutputAndVerdictTest(unittest.TestCase):
             plan_phase1_coverage(imp_m, ())
 
     def test_action_property_accepted_on_both_rc12_and_rc13(self) -> None:
-        # [202] Action property violation verified on BOTH exit codes 12 and 13
         stdout = ("Error: Action property StepProp is violated.\n"
                   "The behavior up to this point is:\n"
                   "State 1: x = 0\n"
@@ -956,7 +925,6 @@ class TlcOutputAndVerdictTest(unittest.TestCase):
             verify_expected_violation(p_wrong, cfg, target="OtherProp")
 
     def test_assert_word_boundary_matching_and_same_line_parse(self) -> None:
-        # [204] Same-line `was: "msg"`, reject blank target, avoid substring hit
         same_line = parse_tlc_output(
             'Error: The first argument of Assert evaluated to FALSE; '
             'the second argument was: "overflow_err"\n',
@@ -1033,7 +1001,6 @@ class TlcCompanionBuilderTest(unittest.TestCase):
 
     def test_companion_avoids_var_const_param_collisions_and_orders_frames(
             self) -> None:
-        # [193] + [201]: nested `LET` inside `\E` stays INSIDE `\E` in `_CompanionNext`
         src = """---- MODULE Comp ----
 CONSTANT C
 VARIABLE _TlcOracleAllVars, x
@@ -1064,7 +1031,6 @@ Safe == x <= 3
             var_progress_targets=((disj[0], "x"),),
             variables=("_TlcOracleAllVars", "x"),
         )
-        # Collision with variable name `_TlcOracleAllVars` yields suffixed op.
         self.assertEqual(bundle.all_vars_op, "_TlcOracleAllVars_1")
         next_line = [
             ln for ln in bundle.tla_text.splitlines()
@@ -1108,10 +1074,8 @@ Safe == x <= 1
                                              fixed_root_module="Same")
         plan = plan_phase1_coverage(impact, ())
         res = fast_pass_coverage_result(impact, plan)
-        # [219] Empty impacted/deleted sets report ALL instead of ANY
         self.assertEqual(res.quantifier_mode, QuantifierMode.ALL)
 
-        # Missing firing in companion fails closed
         bundle = build_companion_spec(
             "---- MODULE Same ----\nVARIABLE x\nInit == x = 0\n"
             "Next == x = 0 /\\ x' = 1\n====\n",
@@ -1185,7 +1149,6 @@ Safe == x <= 1
                 "Error: Deadlock reached.", "", returncode=TLC_EXIT_DEADLOCK),
                                       cfg_one,
                                       target="P1")
-        # rc=12 without invariant error / without trace / wrong invariant name
         with self.assertRaisesRegex(FormalGateError,
                                     r"did not report an invariant"):
             verify_expected_violation(parse_tlc_output(
@@ -1214,7 +1177,6 @@ Safe == x <= 1
                 returncode=TLC_EXIT_SAFETY),
                                       cfg_one,
                                       target="Safe")
-        # rc=13 generic temporal property with multiple vs single vs none
         gen_live = parse_tlc_output(
             "Error: Temporal properties were violated.\n"
             "State 1: x = 0\n",
@@ -1233,7 +1195,6 @@ Safe == x <= 1
                 "other", "", returncode=TLC_EXIT_LIVENESS),
                                       cfg_one,
                                       target="P1")
-        # Assert codes without message and generic meta target
         with self.assertRaisesRegex(FormalGateError, r"lacks a TLC!Assert"):
             verify_expected_violation(parse_tlc_output(
                 "oops", "", returncode=TLC_EXIT_ASSERT_INIT),
@@ -1249,14 +1210,12 @@ Safe == x <= 1
             "Assert")
         self.assertEqual(
             verify_expected_violation(ok_assert, cfg_one, target="42"), "42")
-        # Unrecognized exit code prints exact set
         with self.assertRaisesRegex(FormalGateError, r"expected exit code in"):
             verify_expected_violation(parse_tlc_output("syntax err",
                                                        "",
                                                        returncode=255),
                                       cfg_one,
                                       target="P1")
-        # Invariant violated by initial state
         init_inv = parse_tlc_output(
             "Error: Invariant InitSafe is violated by the initial state:\n"
             "x = 0\n",

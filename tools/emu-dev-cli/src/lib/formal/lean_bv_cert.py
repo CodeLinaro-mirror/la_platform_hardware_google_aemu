@@ -50,9 +50,6 @@ __FORBIDDEN_DOTTED_IMPORTS__: Final[tuple[str,
 
 _SAFE_MOD_RE: Final[re.Pattern[str]] = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*$")
-# Permits `@` for hygienic Lean 4 `._@.` constants; `classify_axiom_name`
-# (from `CL 3b-1` `lean_syntax_constants.BV_DECIDE_AXIOM_RE`) currently remains
-# the authoritative syntax gate.
 _SAFE_BV_STR_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.@']+$")
 _HEARTBEAT_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:\(deterministic\)\s+timeout|"

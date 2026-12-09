@@ -659,7 +659,6 @@
         continue;
       }
 
-      // Modification block: pair consecutive dels and adds without wrapper array allocations
       const delStart = i;
       while (i < n && rawLines[i].type === "del") {
         i++;
@@ -1996,7 +1995,6 @@
     const scrollRect = diffScroll.getBoundingClientRect();
     const bars = document.querySelectorAll(".pg-diff-overview-bar");
     if (!bars || !bars.forEach) return;
-    // Phase 1: Batch all DOM geometry reads before mutating thumb styles.
     const thumbUpdates = [];
     bars.forEach(bar => {
       const fileBlock = bar.closest ? bar.closest(".pg-file-diff-block") : null;
@@ -2021,7 +2019,6 @@
         nextHeight: heightPct.toFixed(2) + "%",
       });
     });
-    // Phase 2: Apply thumb style updates without interleaved layout reads.
     thumbUpdates.forEach(item => {
       if (item.nextTop !== null && item.thumb.style.top !== item.nextTop) {
         item.thumb.style.top = item.nextTop;
@@ -2292,7 +2289,6 @@
     }
   }
 
-  /* PolyGerrit Rendered Markdown File Viewer (<gr-markdown-viewer>) */
   const PG_MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx", "mdown", "mkd"]);
   if (typeof window !== "undefined") {
     window.PG_MARKDOWN_EXTENSIONS = PG_MARKDOWN_EXTENSIONS;
@@ -2503,7 +2499,6 @@
       return `\u0000PGMDTOK${idx}\u0000`;
     };
 
-    // 1. Protect inline code spans (`...`) first
     let working = text.replace(/`([^`\n]+)`/g, (_m, codeContent) => {
       const trimmed = String(codeContent || "").trim();
       const escapedCode = escapeHtml(codeContent);
@@ -2515,10 +2510,8 @@
       return saveToken(`<code class="pg-md-inline-code${tokCls}">${escapedCode}${swatchHtml}</code>`);
     });
 
-    // 2. Escape HTML entities on remaining text
     working = escapeHtml(working);
 
-    // 3. Inline images ![alt](url)
     working = working.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, altText, rawUrl) => {
       const cleanUrl = String(rawUrl || "").trim();
       if (!/^(?:https?:\/\/|data:image\/|\/)/i.test(cleanUrl)) {
@@ -2527,14 +2520,12 @@
       return saveToken(`<img class="pg-md-inline-img" src="${cleanUrl}" alt="${altText}" loading="lazy" style="max-width:100%;border-radius:6px;" />`);
     });
 
-    // 4. Inline links [label](url)
     working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, rawUrl) => {
       const cleanUrl = String(rawUrl || "").trim();
       if (/^javascript:/i.test(cleanUrl)) return label;
       return saveToken(`<a class="pg-md-link" href="${cleanUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`);
     });
 
-    // 5. Bold + Italic, Bold, Italic, Strikethrough
     working = working.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
     working = working.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     working = working.replace(/__([^_]+)__/g, "<strong>$1</strong>");
@@ -2542,7 +2533,6 @@
     working = working.replace(/(^|[^\w])_([^_\n]+)_([^\w]|$)/g, "$1<em>$2</em>$3");
     working = working.replace(/~~([^~]+)~~/g, "<del>$1</del>");
 
-    // 6. Buganizer references (b/123456789) with PolyGerrit hovercard
     working = working.replace(
       /\bb\/(\d{6,12})\b/gi,
       (_m, bugId) => saveToken(
@@ -2550,7 +2540,6 @@
       )
     );
 
-    // 7. Bare URLs & go/ shortlinks
     working = working.replace(
       /\b(https?:\/\/[^\s<)"']+)/gi,
       (_m, url) => saveToken(`<a class="pg-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)
@@ -2560,7 +2549,6 @@
       (_m, pre, goLink) => `${pre}${saveToken(`<a class="pg-md-link" href="http://${goLink}" target="_blank" rel="noopener noreferrer">${goLink}</a>`)}`
     );
 
-    // Restore tokens (supports nested tokens inside links)
     for (let pass = 0; pass < 2; pass++) {
       working = working.replace(/\u0000PGMDTOK(\d+)\u0000/g, (_m, idxStr) => tokens[Number(idxStr)] || "");
     }
@@ -2620,7 +2608,6 @@
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) {
-        // Look ahead to see if the list continues at >= baseIndent
         let nextNonEmpty = i + 1;
         while (nextNonEmpty < lines.length && !lines[nextNonEmpty].trim()) nextNonEmpty++;
         if (nextNonEmpty >= lines.length) break;
@@ -2639,7 +2626,6 @@
       const indent = m[1].length;
       if (indent < baseIndent) break;
       if (indent > baseIndent) {
-        // Attach nested list to previous item if present
         if (items.length > 0) {
           const nested = parsePgMarkdownListBlock(lines, i, indent, clNum, scheme);
           items[items.length - 1].subHtml.push(nested.html);
@@ -2669,7 +2655,6 @@
       items.push(currentItem);
       i++;
 
-      // Consume continuation lines, nested lists, or indented fenced code blocks belonging to this item
       while (i < lines.length) {
         const subLine = lines[i];
         if (!subLine.trim()) {
@@ -2756,7 +2741,6 @@
         continue;
       }
 
-      // 1. Fenced code block (```lang or ~~~lang)
       const fenceMatch = line.match(/^(\s{0,3})(`{3,}|~{3,})\s*([^\s`~]*)/);
       if (fenceMatch) {
         const fenceIndent = fenceMatch[1].length;
@@ -2779,14 +2763,12 @@
         continue;
       }
 
-      // 2. Horizontal rule (---, ***, ___)
       if (/^\s{0,3}(?:-\s*-\s*-[- ]*|\*\s*\*\s*\*[* ]*|_\s*_\s*_[_ ]*)$/.test(line)) {
         blocks.push('<hr class="pg-md-hr" />');
         i++;
         continue;
       }
 
-      // 3. ATX Heading (# H1 .. ###### H6)
       const headingMatch = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*$/);
       if (headingMatch) {
         const level = headingMatch[1].length;
@@ -2802,7 +2784,6 @@
         continue;
       }
 
-      // 4. GFM Table (Header row + |---|---| separator row)
       if (trimmed.includes("|") && i + 1 < lines.length && isPgMarkdownTableSeparator(lines[i + 1])) {
         const headers = splitPgMarkdownTableRow(line);
         const aligns = splitPgMarkdownTableRow(lines[i + 1]).map(sep => {
@@ -2836,7 +2817,6 @@
         continue;
       }
 
-      // 5. Blockquote / GitHub Alert (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
       if (/^\s{0,3}>/.test(line)) {
         const quoteLines = [];
         while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
@@ -2863,7 +2843,6 @@
         continue;
       }
 
-      // 6. Ordered or Unordered List
       const listMatch = line.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
       if (listMatch) {
         const parsedList = parsePgMarkdownListBlock(lines, i, listMatch[1].length, clNum, scheme);
@@ -2872,7 +2851,6 @@
         continue;
       }
 
-      // 7. Standard Paragraph
       const paraLines = [];
       while (i < lines.length) {
         const pLine = lines[i];
@@ -3146,7 +3124,6 @@
     }
   }
 
-  /* PolyGerrit Rendered HTML File Viewer (<gr-html-viewer>) */
   const PG_HTML_EXTENSIONS = new Set(["html", "htm", "xhtml"]);
   if (typeof window !== "undefined") {
     window.PG_HTML_EXTENSIONS = PG_HTML_EXTENSIONS;
@@ -3498,4 +3475,3 @@
       }
     }
   }
-

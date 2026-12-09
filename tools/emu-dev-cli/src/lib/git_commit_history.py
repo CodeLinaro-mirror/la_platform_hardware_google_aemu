@@ -100,8 +100,6 @@ def inspect_commit_parents(
         else (False, ())
     )
     if in_shallow:
-        # `git clone --depth=N` writes a true root commit into `.git/shallow`
-        # with zero `parent` headers; keep true root distinct from grafts.
         is_shallow = (not raw_ok) or bool(raw_headers) or bool(parents)
     else:
         is_shallow = bool(raw_headers)

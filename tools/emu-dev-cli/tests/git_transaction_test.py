@@ -168,7 +168,6 @@ class GitTransactionTest(unittest.TestCase):
                 ),
             )
 
-            # 1. Resolving from inside the subproject directory directly
             resolved_from_sub = resolve_git_repo_for_target(
                 target="@goldfish//emulator/libs/sockets:tidy",
                 root_hint=goldfish_sub / "emulator" / "libs" / "sockets",
@@ -177,7 +176,6 @@ class GitTransactionTest(unittest.TestCase):
             )
             self.assertEqual(resolved_from_sub, goldfish_sub)
 
-            # 2. Resolving from the superproject root
             resolved_from_super = resolve_git_repo_for_target(
                 target="@goldfish//emulator/libs/sockets:tidy",
                 root_hint=super_root,

@@ -388,7 +388,6 @@ class HarnessCommandsTest(unittest.TestCase):
         register_parser(subparsers)
         real_plugin = Path(__file__).resolve().parents[2] / "harness" / "plugin"
 
-        # --check success through real parser + CliDispatcher (--json).
         out_ok, err_ok = io.StringIO(), io.StringIO()
         dispatcher = CliDispatcher(
             context=ctx,
@@ -406,7 +405,6 @@ class HarnessCommandsTest(unittest.TestCase):
         self.assertTrue(body_ok["ok"])
         self.assertEqual(body_ok["findings"], [])
 
-        # --check failure (empty temp dir) + exception (missing dir) + --sync.
         with tempfile.TemporaryDirectory() as tmp:
             bad_dir = Path(tmp) / "empty_plugin"
             bad_dir.mkdir()
@@ -425,7 +423,6 @@ class HarnessCommandsTest(unittest.TestCase):
             self.assertEqual(fail_doc["mode"], "check")
             self.assertTrue(fail_doc["findings"])
 
-            # Direct render_output=True coverage for error and sync paths.
             err_buf = io.StringIO()
             with patch("sys.stderr", err_buf):
                 exc_payload = run_harness_pstack_bundle(
@@ -445,7 +442,6 @@ class HarnessCommandsTest(unittest.TestCase):
             self.assertEqual(
                 json.loads(err_buf.getvalue())["status"], "error")
 
-            # Fake sync via CliDispatcher returns exit_code=0 and sync summary.
             up_root = Path(tmp) / "up"
             g3 = up_root / "g3p"
             (g3 / "skills" / "alpha").mkdir(parents=True)

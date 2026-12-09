@@ -45,15 +45,12 @@ _LOCK_MAX_BACKOFF_SEC = 0.02
 _PATH_LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.Lock] = {}
 
-# Windows process query constants (Win32 API).
 _WIN_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _WIN_STILL_ACTIVE = 259
 _WIN_ERROR_ACCESS_DENIED = 5
 _WIN_ERROR_INVALID_PARAMETER = 87
 _WIN_MAX_PID = 0xFFFFFFFF
 
-# In Linux /proc/<pid>/stat, fields after the last ')' start at field 3 (state)
-# at index 0; field 22 (starttime in clock ticks since boot) is index 19.
 _PROC_STAT_STARTTIME_INDEX = 19
 _LINUX_DEAD_PROC_STATES = frozenset({"Z", "X"})
 

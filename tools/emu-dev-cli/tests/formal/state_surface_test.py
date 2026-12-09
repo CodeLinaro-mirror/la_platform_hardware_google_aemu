@@ -249,7 +249,6 @@ class ModuleHygieneAndTypesTest(unittest.TestCase):
         self.assertIsNone(verdict.decision_for("missing.py"))
         self.assertEqual(verdict.to_dict()["diff_tier"], "tier_d")
 
-        # Direct StateSurfaceVerdict construction derives aggregate fields.
         derived = StateSurfaceVerdict(file_decisions=(dec,))
         self.assertTrue(derived.requires_formal_receipt)
         self.assertFalse(derived.fast_skip_all)
@@ -258,7 +257,6 @@ class ModuleHygieneAndTypesTest(unittest.TestCase):
         self.assertEqual(derived.stateful_hunks_by_file["a.py"],
                          dec.stateful_hunks)
 
-        # Explicit mismatched aggregate fields are rejected.
         bad_verdict_cases = (
             {
                 "file_decisions": (dec,),

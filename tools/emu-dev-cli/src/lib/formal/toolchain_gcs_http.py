@@ -187,7 +187,6 @@ def stream_to_staging_with_sha256(
             raise
         with fh:
             while True:
-                # Let network read OSError/HTTPException bubble unwrapped.
                 chunk = response.read(chunk_bytes)
                 if not chunk:
                     break

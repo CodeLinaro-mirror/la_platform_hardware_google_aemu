@@ -361,7 +361,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
     def test_live_commit_validate_http_handles_non_string_json_fields(self) -> None:
         base = self.serve(TOKEN)
         studio_repo = self._studio_repo()
-        # Non-string optional metadata fields must fall back rather than stringify.
         for label, bad_repo in (("int", 123), ("bool", False), ("list", []), ("dict", {})):
             with self.subTest(fallback="workspace_dir", repo_dir=label):
                 status, payload = self.request(
@@ -392,7 +391,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         self.assertTrue(payload["valid"], payload)
         self.assertEqual(payload["dialect"], "studio_bracket")
 
-        # Non-string dialect or message must fail closed with HTTP 400 (TypeError).
         for field_name in ("dialect", "message"):
             for bad_val in (123, False, [], {}):
                 body: dict[str, object] = {"message": self._studio_msg(), field_name: bad_val}
@@ -411,7 +409,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
                             f"Expected str for 'message'; got {type(bad_val).__name__}.",
                         )
 
-        # Direct Python callers of validate_commit_message_live share the same guard.
         none_res = self.module.validate_commit_message_live(None)
         self.assertFalse(none_res["valid"])
         for bad_msg in (123, False, [], {}):
@@ -472,8 +469,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         studio_repo = self._studio_repo()
         aemu_msg = "feat: Add helper\n\nExplain why.\n\nBug: 1\nTest: unit\n"
 
-        # Unrecognized project_name / rel_path without explicit repo_dir/workspace_dir
-        # must NOT leak ambient WORKSPACE_DIR (neither valid studio repo nor bad ~user).
         for env_val in (str(studio_repo), "~nosuchuser_999"):
             with mock.patch.dict(os.environ, {"WORKSPACE_DIR": env_val}, clear=False):
                 for label, extra in (
@@ -496,7 +491,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
                         self.assertEqual(payload["dialect"], "aemu_semantic")
                         self.assertEqual(payload["source"], "default")
 
-                # Unrecognized project_name + explicit repo_dir / workspace_dir falls through.
                 res_dir = self.module.validate_commit_message_live(
                     self._studio_msg(),
                     project_name="vendor/custom/unlisted",
@@ -516,7 +510,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
                 self.assertEqual(status_ws, 200, payload_ws)
                 self.assertEqual(payload_ws["dialect"], "studio_bracket")
 
-        # Blank or non-string identity falls back to WORKSPACE_DIR normally.
         with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(studio_repo)}, clear=False):
             res_blank = self.module.validate_commit_message_live(
                 self._studio_msg(), project_name="   ", rel_path=123
@@ -539,7 +532,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         self.assertEqual(res["dialect"], "studio_bracket")
         self.assertEqual(res["source"], "path_suffix")
 
-        # Directory names ending in whitespace are preserved through JSON `repo_dir`.
         spaced_repo = make_remote_git_dir(
             self.temp_dir / "sidecar_spaced ",
             "https://android.googlesource.com/platform/tools/base",

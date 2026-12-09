@@ -82,7 +82,6 @@ def port_footers_from_body(message: CommitMessage) -> CommitMessage:
         if ORIGINAL_AUTHOR_LINE_PATTERN.match(line):
             break
         match = FOOTER_REGEX.match(line)
-        # If it's a footer line or an empty blank line, then we remove it from the body
         if match or line.strip() == "":
             if line.strip() != "":
                 footers_to_port_over.append(line)
@@ -160,7 +159,6 @@ def remove_consecutive_blank_lines(lines: List[str]) -> List[str]:
             filtered_lines.append(line)
         previous_line_blank = is_blank
 
-    # Remove leading and trailing blank lines
     while filtered_lines and filtered_lines[0].strip() == "":
         filtered_lines.pop(0)
     while filtered_lines and filtered_lines[-1].strip() == "":
@@ -175,7 +173,7 @@ def format_body(body: List[str], max_line_length: int = MAX_LINE_LENGTH) -> List
     paragraph_lines: List[str] = []
     formatted_body: List[str] = []
     previous_was_bullet_point = False
-    previous_was_empty = True  # Track if previous line was empty
+    previous_was_empty = True
 
     for line in body:
         if line.strip().startswith("```"):
@@ -258,7 +256,6 @@ def find_start_of_paragraph(lines: List[str], last_line_in_paragraph: int) -> in
     for i in range(last_line_in_paragraph, -1, -1):
         if lines[i].strip() == "":
             return i + 1
-    # On line 0 is subject
     return 1
 
 
@@ -272,7 +269,6 @@ def first_non_empty_line_index(lines: List[str], index: int, direction: int) -> 
 def parse_commit_message_string(message_string: str) -> CommitMessage:
     """Parses a raw commit message string into structured CommitMessage."""
     lines = message_string.split("\n")
-    # Remove leading blank lines
     while lines and lines[0].strip() == "":
         lines.pop(0)
 
@@ -288,7 +284,7 @@ def parse_commit_message_string(message_string: str) -> CommitMessage:
         subject = lines[0]
         return CommitMessage(subject, body, footer, has_trailing_blank_line)
 
-    subject = lines[0]  # Subject is always the first line
+    subject = lines[0]
     has_trailing_blank_line = len(lines) > 0 and lines[-1].strip() == ""
 
     last_line = len(lines) - 2 if has_trailing_blank_line else len(lines) - 1
@@ -298,7 +294,6 @@ def parse_commit_message_string(message_string: str) -> CommitMessage:
     if has_trailing_blank_line and footer:
         footer.pop()
 
-    # Extract body lines, removing all leading/trailing blank lines
     start_body = first_non_empty_line_index(lines, 1, 1)
     end_body = first_non_empty_line_index(lines, footer_start_index - 1, -1)
     if start_body <= end_body and start_body < len(lines) and end_body >= 0:
@@ -306,8 +301,6 @@ def parse_commit_message_string(message_string: str) -> CommitMessage:
     else:
         body = []
 
-    # Check if footer contains any lines in the format "key: value"
-    # If not, move footer lines to body and make footer empty
     has_formatted_footer_line = any(bool(FOOTER_REGEX.search(line.strip())) for line in footer)
     if not has_formatted_footer_line and footer:
         if body:

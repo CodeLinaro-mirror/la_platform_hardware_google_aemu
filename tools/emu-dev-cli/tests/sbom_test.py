@@ -109,7 +109,7 @@ class SbomCommandTest(unittest.TestCase):
     def test_validate_spdx_structure_detects_missing_fields(self):
         doc = _sample_valid_spdx()
         doc["spdxVersion"] = "SPDX-2.2"
-        doc["packages"] = [doc["packages"][1]]  # remove SPDXRef-Package-main
+        doc["packages"] = [doc["packages"][1]]
         res = sbom.validate_spdx_structure(doc)
         self.assertFalse(res["valid"])
         self.assertTrue(any("SPDX-2.3" in e for e in res["errors"]))
@@ -161,7 +161,7 @@ class SbomCommandTest(unittest.TestCase):
     def test_validate_checks_identifiers_references_and_required_fields(self):
         doc = _sample_valid_spdx()
         zlib = doc["packages"][1]
-        doc["packages"].append(dict(zlib))  # Duplicate SPDXID.
+        doc["packages"].append(dict(zlib))
         doc["packages"].append(
             {
                 "SPDXID": "not-an-spdx-id",
@@ -283,7 +283,6 @@ class SbomCommandTest(unittest.TestCase):
     def test_diff_spdx_documents(self):
         doc_a = _sample_valid_spdx()
         doc_b = _sample_valid_spdx()
-        # Upgrade zlib and add libpng in doc_b
         doc_b["packages"][1]["versionInfo"] = "1.3.2"
         doc_b["packages"].append(
             {

@@ -94,7 +94,6 @@ def load_local_module_graph(
             (d / f"{ext}.tla" for d in dirs if (d / f"{ext}.tla").is_file()),
             None)
         if cand is None:
-            # Tolerate TLC bundled/community modules resolved inside the JAR.
             continue
         src = read_required_text(cand, f"TLA+ module {ext}")
         mod = parse_tla_module(src, source_name=cand.name)

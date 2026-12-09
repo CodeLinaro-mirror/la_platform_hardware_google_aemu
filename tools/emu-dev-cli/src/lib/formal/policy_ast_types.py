@@ -382,8 +382,6 @@ def parse_module_safe(
 ) -> tuple[ast.Module | None, PolicyEvalError | None]:
     """Parses Python/Starlark text via `ast.parse` without raising errors."""
     try:
-        # `warnings.catch_warnings()` mutates global `warnings.filters`; lock
-        # protects concurrent calls under `asyncio.to_thread` on Python < 3.14.
         with _WARNINGS_LOCK:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", SyntaxWarning)

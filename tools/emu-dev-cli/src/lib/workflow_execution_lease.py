@@ -103,8 +103,6 @@ class SessionExecutionLease:
         fd = open_lock_fd(self.lock_path, create=True)
         try:
             got_lock = flock_fd(fd, acquire=True)
-            # Always perform the bounded retry even if an orphaned .lease.json
-            # exists on disk so transient LOCK_SH probes cannot abort recovery.
             for _ in range(_LOCK_ACQUIRE_MAX_RETRIES):
                 if got_lock:
                     break
@@ -150,9 +148,6 @@ class SessionExecutionLease:
 
         try:
             chmod_private(self.lock_path)
-            # Clear any stale crashed-owner .lease.json while holding LOCK_EX
-            # so concurrent probes enter the publish-window backoff instead of
-            # misclassifying this live runner as ORPHANED_DEAD_OWNER.
             with suppress(OSError):
                 self.lease_path.unlink(missing_ok=True)
             if os.fstat(fd).st_size == 0:

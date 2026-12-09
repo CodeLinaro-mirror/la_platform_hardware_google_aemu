@@ -158,7 +158,6 @@ class Command(ABC, Generic[TArgs, TResult]):
     name: str = ""
     aliases: Sequence[str] = ()
     help_text: str = ""
-    # Long `--help` text and its argparse formatter, used by register().
     description: str = ""
     epilog: str = ""
     formatter_class: type[argparse.HelpFormatter] | None = None
@@ -235,7 +234,6 @@ class CommandGroup(Command[argparse.Namespace, Any]):
     usage error instead, so callers never get help text where JSON belongs.
     """
 
-    # Namespace attribute that argparse fills with the chosen subcommand name.
     subcommand_dest: str = ""
     subcommand_help: str = ""
     subcommands: Sequence[Command[Any, Any]] = ()

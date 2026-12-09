@@ -136,11 +136,17 @@ py_library(
         "src/core/web/*.js",
         "src/core/web/*.json",
     ]),
-    # do not sort
     imports = [
         "src",
     ],
 )
+
+_CLI_IMPORTS = ["src"] + [
+    ".",
+    "workflows",
+]
+
+_CLI_TEST_IMPORTS = _CLI_IMPORTS + ["tests"]
 
 py_library(
     name = "emu_dev_cli_lib",
@@ -182,12 +188,7 @@ py_library(
         "//tools/android_emulator_resource_monitor:python_monitor_files",
         "//tools/emu-dev-cli/perf_probe:perf_probe.apk",
     ],
-    # do not sort
-    imports = [
-        "src",
-        ".",
-        "workflows",
-    ],
+    imports = _CLI_IMPORTS,
     deps = [
         ":emu_core",
         "//protos/aemu-grpc:aemu_grpc_lib",
@@ -199,12 +200,7 @@ py_library(
 py_binary(
     name = "emu-dev-cli-backend",
     srcs = ["src/__main__.py"],
-    # do not sort
-    imports = [
-        "src",
-        ".",
-        "workflows",
-    ],
+    imports = _CLI_IMPORTS,
     main = "src/__main__.py",
     deps = [
         ":emu_dev_cli_lib",
@@ -229,7 +225,6 @@ py_library(
     name = "emu_core_testlib",
     testonly = True,
     srcs = _EMU_CORE_TESTLIB_SRCS,
-    # do not sort
     imports = [
         "src",
         "tests",
@@ -246,13 +241,7 @@ py_library(
         ["tests/testlib/**/*.py"],
         exclude = _EMU_CORE_TESTLIB_SRCS,
     ),
-    # do not sort
-    imports = [
-        "src",
-        ".",
-        "workflows",
-        "tests",
-    ],
+    imports = _CLI_TEST_IMPORTS,
     deps = [
         ":emu_core_testlib",
         ":emu_dev_cli_lib",
@@ -309,7 +298,6 @@ CORE_ONLY_ROOT_TEST_FILES = [
 CORE_ONLY_EXCLUDED_TESTS = [
     "tests/core/architecture_ratchet_test.py",
     "tests/core/emu_core_import_test.py",
-    # Imports Layer-4 commands.* and Layer-2 lib.tidy_engine parameter objects.
     "tests/core/test_parameter_objects_test.py",
 ]
 
@@ -372,8 +360,6 @@ TEST_SHARD_COUNTS = {
     "tests/gerrit_ui_test.py": 4,
 }
 
-# Load-time guard: fail fast if any declarative table references a missing or
-# mistyped test path absent from _ALL_PY_TEST_SRCS.
 [
     fail("BUILD.bazel %s entry %r is not in _ALL_PY_TEST_SRCS" % (label, path))
     for label, paths in [
@@ -399,8 +385,6 @@ TEST_SHARD_COUNTS = {
     if path not in _ALL_PY_TEST_SRCS
 ]
 
-# Full-stack ratchet test imports Layer-4 modules and must stay outside
-# CORE_ONLY_TEST_FILES.
 [
     fail("architecture_ratchet_test.py must stay outside CORE_ONLY_TEST_FILES")
     for path in CORE_ONLY_TEST_FILES
@@ -410,7 +394,6 @@ TEST_SHARD_COUNTS = {
 py_test(
     name = "core_emu_core_import_test",
     srcs = ["tests/core/emu_core_import_test.py"],
-    # do not sort
     imports = [
         "src",
     ],
@@ -426,16 +409,10 @@ py_test(
         srcs = [f],
         data = TEST_EXTRA_DATA.get(f, []),
         env = TEST_EXTRA_ENV.get(f, {}),
-        # do not sort
         imports = [
             "src",
             "tests",
-        ] if f in CORE_ONLY_TEST_FILES else [
-            "src",
-            ".",
-            "workflows",
-            "tests",
-        ],
+        ] if f in CORE_ONLY_TEST_FILES else _CLI_TEST_IMPORTS,
         main = f,
         shard_count = TEST_SHARD_COUNTS.get(f),
         tags = ["manual"] if "benchmark" in f else [],

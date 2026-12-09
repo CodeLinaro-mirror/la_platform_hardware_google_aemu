@@ -116,7 +116,6 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(parsed["note"], "成功_🚀_é")
         self.assertEqual(stderr_buf.getvalue(), "")
 
-        # Verify human-readable mode
         human_stdout = StringIO()
         human_dispatcher = CliDispatcher(
             context=ctx,
@@ -141,7 +140,6 @@ class DispatcherTest(unittest.TestCase):
         cmd = MutatingTestCommand()
         cmd.register(subparsers)
 
-        # 1. UsageError -> exit code 4
         stderr_usage = StringIO()
         dispatcher = CliDispatcher(
             context=ctx,
@@ -155,7 +153,6 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(err_json["error_code"], "USAGE_ERROR")
         self.assertEqual(err_json["exit_code"], 4)
 
-        # 2. AuthError -> exit code 3
         cmd.rolled_back = False
         stderr_auth = StringIO()
         auth_dispatcher = CliDispatcher(
@@ -166,7 +163,6 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(auth_dispatcher.dispatch(auth_args), int(ExitCode.AUTH_ERROR))
         self.assertTrue(cmd.rolled_back)
 
-        # 3. RetryableError -> exit code 2
         stderr_retry = StringIO()
         retry_dispatcher = CliDispatcher(
             context=ctx,
@@ -178,7 +174,6 @@ class DispatcherTest(unittest.TestCase):
         )
         self.assertIn("ERROR: New Gerrit comments arrived", stderr_retry.getvalue())
 
-        # 4. Unexpected RuntimeError -> exit code 1 + rollback + JSON error envelope
         cmd.rolled_back = False
         stderr_crash = StringIO()
         crash_dispatcher = CliDispatcher(
@@ -262,7 +257,6 @@ class DispatcherTest(unittest.TestCase):
         )
         self.assertFalse(observed_policies[-1].can_mutate_remote)
 
-        # Already-ENFORCE context stays ENFORCE even when the CLI flag is omitted.
         agent_ctx = ExecutionContext.for_testing(
             actor_policy=ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
         )
@@ -281,7 +275,6 @@ class DispatcherTest(unittest.TestCase):
         )
         self.assertTrue(observed_policies[-1].can_mutate_remote)
 
-        # Env bypass under ENFORCE is rejected before execute().
         err_buf = StringIO()
         err_disp = CliDispatcher(
             context=base_ctx,
@@ -297,7 +290,6 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(payload["error_code"], "FORMAL_GATE_BYPASS_BLOCKED")
         self.assertIn("AEMU_SKIP_REVIEW_SWARM=1", payload["error_message"])
 
-        # --skip-review-swarm namespace attribute under ENFORCE is rejected.
         skip_err = StringIO()
         skip_disp = CliDispatcher(
             context=agent_ctx,
@@ -316,7 +308,6 @@ class DispatcherTest(unittest.TestCase):
             "FORMAL_GATE_BYPASS_BLOCKED",
         )
 
-        # argparse.REMAINDER workflow_args pass-through and cli_args are blocked under ENFORCE.
         rem_err = StringIO()
         rem_disp = CliDispatcher(
             context=agent_ctx,

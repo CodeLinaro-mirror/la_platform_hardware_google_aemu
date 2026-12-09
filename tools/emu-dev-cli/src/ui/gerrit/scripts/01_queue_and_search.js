@@ -1391,7 +1391,6 @@
   ];
 
   const PG_SEARCH_HELP_OPERATORS = [
-    // Status
     { op: "status:open", alt: "is:open", cat: "Status", desc: "Changes currently open and undergoing review", example: "status:open", icon: "🟢" },
     { op: "status:merged", alt: "is:merged", cat: "Status", desc: "Changes submitted and merged into branch", example: "status:merged", icon: "🔀" },
     { op: "status:abandoned", alt: "is:abandoned", cat: "Status", desc: "Changes that have been closed or abandoned", example: "status:abandoned", icon: "✕" },
@@ -1402,7 +1401,6 @@
     { op: "is:reviewed", cat: "Status", desc: "Changes you have approved or voted on", example: "is:reviewed status:open", icon: "✓" },
     { op: "is:unreviewed", cat: "Status", desc: "Changes you have not yet approved or voted on", example: "is:unreviewed reviewer:self", icon: "📬" },
 
-    // People
     { op: "owner:self", alt: "owner:me", cat: "People", desc: "Changes authored or uploaded by you", example: "owner:self status:open", icon: "👤" },
     { op: "owner:<email>", alt: "author:<email>", cat: "People", desc: "Changes authored by a specific user name or email", example: "owner:joshuaduong", icon: "👤" },
     { op: "reviewer:self", alt: "reviewer:me", cat: "People", desc: "Incoming reviews where you are requested reviewer", example: "reviewer:self status:open", icon: "👀" },
@@ -1411,7 +1409,6 @@
     { op: "attention:self", alt: "is:attention", cat: "People", desc: "Changes currently in your Attention Set (Your turn)", example: "attention:self", icon: "⚡" },
     { op: "author:<name>", alt: "uploader:<name>", cat: "People", desc: "Filter by commit author or patchset uploader name", example: "author:Joshua", icon: "✍️" },
 
-    // Votes & Labels
     { op: "label:Code-Review=+2", alt: "label:cr=+2", cat: "Votes", desc: "Changes approved with Code-Review +2", example: "label:Code-Review=+2 status:open", icon: "👍" },
     { op: "label:Code-Review=-2", alt: "label:cr=-2", cat: "Votes", desc: "Changes blocked with Code-Review -2", example: "label:Code-Review=-2 status:open", icon: "🚫" },
     { op: "label:Code-Review=+1", alt: "label:cr=+1", cat: "Votes", desc: "Changes with positive Code-Review +1 vote", example: "label:Code-Review=+1", icon: "👍" },
@@ -1419,24 +1416,20 @@
     { op: "label:Presubmit-Verified=-1", alt: "label:v=-1", cat: "Votes", desc: "Changes with failing Presubmit-Verified (-1)", example: "label:Presubmit-Verified=-1", icon: "❌" },
     { op: "label:Code-Review=any", cat: "Votes", desc: "Changes that have any Code-Review vote recorded", example: "label:Code-Review=any", icon: "🗳️" },
 
-    // Comments & Drafts
     { op: "has:draft", cat: "Comments", desc: "Changes with unpublished draft comments by you", example: "has:draft", icon: "📝" },
     { op: "has:unresolved", cat: "Comments", desc: "Changes with unresolved comment threads", example: "has:unresolved owner:self", icon: "💬" },
     { op: "has:hashtag", alt: "is:hashtagged", cat: "Comments", desc: "Changes tagged with at least one hashtag", example: "has:hashtag status:open", icon: "#" },
 
-    // Git & Projects
     { op: "project:<name>", alt: "repo:<name>", cat: "Git", desc: "Filter by repository project path or name", example: "project:platform/hardware/generic/goldfish", icon: "📁" },
     { op: "branch:<name>", cat: "Git", desc: "Filter by destination branch", example: "branch:goog/studio-main", icon: "🌿" },
     { op: "topic:<name>", cat: "Git", desc: "Filter by Gerrit topic tag", example: "topic:aemu-polish", icon: "🏷️" },
     { op: "hashtag:<name>", alt: "#<name>", cat: "Git", desc: "Filter by hashtag (e.g. hashtag:qemu-next or #goldfish)", example: "#qemu-next", icon: "#" },
     { op: "file:<path>", alt: "path:<path>", cat: "Git", desc: "Filter changes modifying specific file or directory", example: "file:goldfish", icon: "📄" },
 
-    // Commits & IDs
     { op: "change:<id>", alt: "ag:<num>", cat: "Commits", desc: "Filter by Gerrit Change number or Change-Id (I...)", example: "change:43299169", icon: "🆔" },
     { op: "message:<text>", cat: "Commits", desc: "Filter commit message body and subject", example: "message:\"fix crash\"", icon: "💬" },
     { op: "b/<id>", cat: "Commits", desc: "Filter by linked Buganizer issue number", example: "b/12345678", icon: "🐛" },
 
-    // Syntax & Logic
     { op: "A OR B", cat: "Syntax", desc: "Match changes satisfying either condition A or condition B", example: "owner:self OR reviewer:self", icon: "🔀" },
     { op: "-operator", cat: "Syntax", desc: "Negate any operator with a minus prefix", example: "status:open -is:wip -is:reviewed", icon: "➖" },
     { op: "( A OR B ) C", cat: "Syntax", desc: "Group conditions with parentheses", example: "(owner:self OR reviewer:self) status:open", icon: "()" },
@@ -2029,7 +2022,7 @@
     if (!cl) return false;
     const raw = (queryOverride != null ? String(queryOverride) : (state.searchQuery || "")).trim();
     if (!raw) return true;
-    if (depth > 12) return true; // bounded recursion safety guard
+    if (depth > 12) return true;
     return evalPgSearchQueryAst(cl, parsePgSearchQueryAst(raw, depth));
   }
 
@@ -2980,4 +2973,3 @@
     }
     return true;
   }
-

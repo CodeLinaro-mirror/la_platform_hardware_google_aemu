@@ -72,7 +72,6 @@ class TestGerritFormatter(unittest.TestCase):
         raw = "feat: Subject\n\nThis is paragraph one.\n\nThis is paragraph two."
         msg = parse_commit_message_string(raw)
         self.assertEqual(msg.subject, "feat: Subject")
-        # Since the last paragraph has no FOOTER_REGEX lines, it is ported to body
         self.assertEqual(msg.body, ["This is paragraph one.", "", "This is paragraph two."])
         self.assertEqual(msg.footer, [])
         self.assertFalse(msg.has_trailing_blank_line)
@@ -107,26 +106,21 @@ class TestGerritFormatter(unittest.TestCase):
         self.assertIn("multi-line footers", port_footers_from_body.__doc__ or "")
 
     def test_is_untouched_line(self):
-        # Quotes
         self.assertTrue(is_untouched_line("> Quoted text", False))
         self.assertTrue(is_untouched_line("  > Indented quote", False))
 
-        # Indented blocks (>= 4 spaces)
         self.assertTrue(is_untouched_line("    code indentation", False))
         self.assertTrue(is_untouched_line("\t\tcode tabs", False))
 
-        # Bullet points
         self.assertTrue(is_untouched_line("- Item 1", False))
         self.assertTrue(is_untouched_line("* Item 2", False))
         self.assertTrue(is_untouched_line("+ Item 3", False))
         self.assertTrue(is_untouched_line("# Item 4", False))
         self.assertTrue(is_untouched_line("  - Nested bullet", False))
 
-        # List continuation (indentation when previousWasEmpty=False)
         self.assertTrue(is_untouched_line("  continuation of bullet", previous_was_empty=False))
         self.assertFalse(is_untouched_line("  continuation after blank", previous_was_empty=True))
 
-        # Regular lines
         self.assertFalse(is_untouched_line("Normal text line", False))
         self.assertFalse(is_untouched_line("Another normal line", True))
 
@@ -143,7 +137,6 @@ class TestGerritFormatter(unittest.TestCase):
         for line in wrapped:
             self.assertLessEqual(len(line), 72)
 
-        # Word longer than 72 characters
         huge_word = "A" * 80
         mixed = f"Intro text {huge_word} trailing text"
         mixed_wrapped = split_paragraph(mixed)
@@ -173,17 +166,14 @@ class TestGerritFormatter(unittest.TestCase):
             "Final concluding sentence.",
         ]
         formatted = format_body(body)
-        # Verify code block was untouched
         self.assertIn("```", formatted)
         self.assertIn(
             "    long_code_line_that_should_not_be_wrapped_at_all_because_it_is_in_code_block = 123",
             formatted,
         )
-        # Verify bullet points were untouched
         self.assertIn("- Bullet point 1", formatted)
         self.assertIn("  Continuation of bullet point 1", formatted)
         self.assertIn("- Bullet point 2", formatted)
-        # Verify consecutive blanks are removed
         for i in range(len(formatted) - 1):
             self.assertFalse(formatted[i] == "" and formatted[i + 1] == "")
 
@@ -201,22 +191,18 @@ class TestGerritFormatter(unittest.TestCase):
         self.assertTrue(formatted.endswith("\n"))
 
     def test_detect_formatting_errors_subject(self):
-        # Subject too long (> 72 chars)
         long_subject = "feat: " + "a" * 67
         errors = detect_formatting_errors_in_string(long_subject + "\n\nBody.\n\nBug: 1\nTest: N/A\n")
         self.assertTrue(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in errors))
 
-        # Subject exactly 72 chars is allowed
         exact_72_subject = "feat: " + "a" * 66
         self.assertEqual(len(exact_72_subject), 72)
         errors_72 = detect_formatting_errors_in_string(exact_72_subject + "\n\nBody.\n\nBug: 1\nTest: N/A\n")
         self.assertFalse(any(e.type == ErrorType.SUBJECT_TOO_LONG for e in errors_72))
 
-        # Leading spaces in subject
         errors = detect_formatting_errors_in_string(" feat: Title\n\nBody.\n\nBug: 1\nTest: N/A\n")
         self.assertTrue(any(e.type == ErrorType.LEADING_SPACES for e in errors))
 
-        # Trailing spaces in subject
         errors = detect_formatting_errors_in_string("feat: Title \n\nBody.\n\nBug: 1\nTest: N/A\n")
         self.assertTrue(any(e.type == ErrorType.TRAILING_SPACES for e in errors))
 
@@ -236,7 +222,6 @@ class TestGerritFormatter(unittest.TestCase):
         errors = detect_formatting_errors_in_string(raw)
         self.assertTrue(any(e.type == ErrorType.EXTRA_BLANK_LINE for e in errors))
 
-        # Regression: 1-line body + footer must NOT suppress consecutive blanks after subject.
         one_line_body_cases = (
             ("no_trailing_nl", "feat: Add widget\n\n\nBody line\n\nBug: 123", 3),
             ("with_trailing_nl", "feat: Add widget\n\n\nBody line\n\nBug: 123\n", 3),
@@ -248,7 +233,6 @@ class TestGerritFormatter(unittest.TestCase):
                 extra = [e for e in errs if e.type == ErrorType.EXTRA_BLANK_LINE]
                 self.assertEqual([e.line for e in extra], [expected_line], msg=errs)
 
-        # Direct caller with pre-parsed footer must also catch trailing double blank lines.
         trailing_raw = "feat: Add widget\n\nBody line\n\nBug: 123\n\n"
         direct_errs = detect_formatting_errors(
             CommitMessage(
@@ -263,7 +247,6 @@ class TestGerritFormatter(unittest.TestCase):
             [7],
         )
 
-        # Single separator blank lines and single trailing newline remain valid.
         self.assertEqual(
             detect_formatting_errors_in_string(
                 "feat: Add widget\n\nBody line\n\nBug: 123\n"
@@ -277,7 +260,6 @@ class TestGerritFormatter(unittest.TestCase):
         errors = detect_formatting_errors_in_string(raw)
         self.assertTrue(any(e.type == ErrorType.LINE_TOO_LONG for e in errors))
 
-        # URL longer than 72 chars should NOT trigger LINE_TOO_LONG
         long_url = "See https://android.googlesource.com/platform/hardware/google/aemu/+/refs/heads/emu-main-next"
         raw_url = f"feat: Title\n\n{long_url}\n\nBug: 1\nTest: N/A\n"
         errors_url = detect_formatting_errors_in_string(raw_url)
@@ -293,7 +275,6 @@ class TestGerritFormatter(unittest.TestCase):
         self.assertTrue(any(e.type == ErrorType.LEADING_SPACES for e in errors_f))
 
     def test_validate_commit_message_integration(self):
-        # Valid message passes both Gerrit and emu-dev-cli rules
         valid = (
             "feat: Implement feature\n\n"
             "This is a proper description.\n\n"
@@ -302,7 +283,6 @@ class TestGerritFormatter(unittest.TestCase):
         )
         self.assertEqual(validate_commit_message(valid), [])
 
-        # Valid message with optional scope and BREAKING CHANGE footer
         valid_scoped = (
             "refactor(display): Simplify frame pipeline\n\n"
             "Consolidates frame buffer handoff to avoid redundant copies.\n\n"
@@ -312,32 +292,26 @@ class TestGerritFormatter(unittest.TestCase):
         )
         self.assertEqual(validate_commit_message(valid_scoped), [])
 
-        # Message with subject > 72 chars rejected by validate_commit_message
         invalid_subject = "feat: " + ("x" * 67) + "\n\nBody.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(invalid_subject)
         self.assertTrue(any("Subject exceeds 72 characters" in e for e in errors))
 
-        # Message with invalid or missing semantic <type> rejected
         invalid_type = "foo: Implement feature\n\nBody.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(invalid_type)
         self.assertTrue(any("Semantic Commit format" in e for e in errors))
 
-        # Message with lowercase <description> rejected
         lowercase_desc = "feat: implement feature\n\nBody.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(lowercase_desc)
         self.assertTrue(any("start with a capital letter" in e for e in errors))
 
-        # Message with trailing period in subject rejected
         trailing_period = "feat: Implement feature.\n\nBody.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(trailing_period)
         self.assertTrue(any("must not end with a period" in e for e in errors))
 
-        # Message missing explanatory body rejected
         no_body = "feat: Implement feature\n\nBug: 12345678\nTest: N/A\n"
         errors = validate_commit_message(no_body)
         self.assertTrue(any("missing an explanatory body" in e for e in errors))
 
-        # Message with trailing spaces rejected
         trailing_msg = "feat: Title \n\nBody.\n\nBug: 1\nTest: N/A\n"
         errors = validate_commit_message(trailing_msg)
         self.assertTrue(any("Subject should not end with spaces" in e for e in errors))
@@ -444,7 +418,6 @@ class TestGerritFormatter(unittest.TestCase):
             msg_file = Path(tmp) / "msg.txt"
             msg_file.write_text(raw_60, encoding="utf-8")
 
-            # Unexpandable ~user must raise ValueError (not raw RuntimeError).
             with self.assertRaises(ValueError):
                 validate_commit_message(raw_60, repo_root="~nosuchuser_999")
             with self.assertRaises(ValueError):
@@ -454,7 +427,6 @@ class TestGerritFormatter(unittest.TestCase):
             with self.assertRaises(ValueError):
                 format_commit_message_string(raw_60, repo_root="~nosuchuser_999")
 
-            # Non-git relative paths ('.' and '../base') resolve before path_suffix classification.
             base_dir = Path(tmp) / "studio-main" / "tools" / "base"
             sibling_dir = Path(tmp) / "studio-main" / "tools" / "other"
             base_dir.mkdir(parents=True)

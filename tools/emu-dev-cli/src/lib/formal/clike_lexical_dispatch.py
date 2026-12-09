@@ -58,7 +58,7 @@ class DelimiterMatch:
 
     end: int
     end_line: int
-    action: str  # "skip" | "skip_block" | "token" | "opaque" | "err"
+    action: str
     token_kind: str = ""
     lexeme: str = ""
     error: LexicalScanResult | None = None

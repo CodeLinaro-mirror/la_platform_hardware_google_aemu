@@ -39,8 +39,6 @@ _CODING_COOKIE_RE: Final[re.Pattern[str]] = re.compile(
     r"^\ufeff?[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
 _BLANK_OR_COMMENT_RE: Final[re.Pattern[str]] = re.compile(
     r"^\ufeff?[ \t\f]*(?:#.*)?$")
-# `warnings.catch_warnings()` mutates global `warnings.filters`; lock protects
-# concurrent calls under `asyncio.to_thread` on Python < 3.14.
 _WARNINGS_LOCK: Final[threading.Lock] = threading.Lock()
 _BODY_ATTRS: Final[frozenset[str]] = frozenset(
     {"body", "orelse", "finalbody", "handlers", "cases"})
@@ -176,7 +174,6 @@ def collect_parallel_line_pairs(
                 isinstance(p_ln, int) and isinstance(q_ln, int) and
             (p_end != p_ln or q_end != q_ln)):
             out.append((p_end, q_end))
-        # Short-circuit leaf constants to match canonical_ast_value's depth bound.
         if isinstance(pre_node, ast.Constant):
             return
         strip_body = strip_docstrings and isinstance(pre_node, DOCSTRING_OWNERS)

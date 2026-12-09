@@ -34,7 +34,6 @@ from lib.formal.normalizer_freeze import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Upper byte ceiling for full-file tokenization/AST normalization (1 MiB).
 MAX_FULL_TOKENIZE_BYTES: Final[int] = 1_048_576
 
 

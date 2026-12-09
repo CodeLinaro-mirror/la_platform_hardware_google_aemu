@@ -145,11 +145,9 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
 
     def test_exclusive_file_lock_retry_and_timeout(self) -> None:
         lock_file = self.base_dir / "locks" / "contention.lock"
-        # First acquisition creates a 1-byte lock file and succeeds.
         with exclusive_file_lock(lock_file):
             self.assertEqual(lock_file.stat().st_size, 1)
 
-        # Hold the OS lock via a separate descriptor to force contention timeout.
         holder_fd = open_lock_fd(lock_file, create=True)
         self.assertTrue(flock_fd(holder_fd, acquire=True, shared=False))
         try:
@@ -161,7 +159,6 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
             self.assertIn(str(lock_file), err_text)
             self.assertIn("exclusive file lock", err_text)
 
-            # Release the holder lock from a background thread during retry loop.
             def _release_soon() -> None:
                 time.sleep(0.015)
                 flock_fd(holder_fd, acquire=False)
@@ -177,24 +174,20 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
 
     def test_load_save_mutate_events_list_and_clear(self) -> None:
         conv = "conv-ledger-1"
-        # Absent ledger initializes defaults.
         fresh = self.store.load(conv)
         self.assertEqual(fresh["bound_workflow_state_ids"], [])
         self.assertEqual(fresh["pending_workflow_launches"], [])
         self.assertIsNone(fresh["last_continued_watermark"])
 
-        # Corrupt and non-dict JSON files fall back to defaults safely.
         self.store.ledger_path(conv).write_text("{corrupt", encoding="utf-8")
         self.assertEqual(self.store.load(conv)["stop_continuations"], 0)
         self.store.ledger_path(conv).write_text("[]", encoding="utf-8")
         self.assertEqual(self.store.load(conv)["stop_continuations"], 0)
 
-        # Returning False from mutate skips disk write.
         self.store.ledger_path(conv).unlink()
         self.store.mutate(conv, lambda _l: False)
         self.assertFalse(self.store.ledger_path(conv).exists())
 
-        # Exercise all LedgerEventKind stat increments & event trimming.
         for kind in (
                 LedgerEventKind.GUARDRAIL_BLOCKED,
                 LedgerEventKind.CODE_GUARDRAIL_BLOCKED,
@@ -207,14 +200,12 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
         ):
             self.store.record_event(conv, kind, f"msg-{kind.value}")
         ledger = self.store.register_emulator_launch(conv, "avd1", "launch")
-        # Duplicate AVD launch does not duplicate active_emulators entry.
         ledger = self.store.register_emulator_launch(conv, "avd1", "launch")
         self.assertEqual(len(ledger["active_emulators"]), 1)
         self.assertEqual(ledger["stats"]["emulators_launched"], 2)
         ledger = self.store.register_emulator_teardown(conv, "kill")
         self.assertEqual(ledger["active_emulators"], [])
 
-        # Trim events beyond MAX_LEDGER_EVENTS on save.
         for idx in range(60):
             append_ledger_event(ledger, LedgerEventKind.WORKFLOW_UPDATED,
                                 f"e{idx}", {"i": idx})
@@ -222,7 +213,6 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
         reloaded = self.store.load(conv)
         self.assertEqual(len(reloaded["events"]), ledger_mod.MAX_LEDGER_EVENTS)
 
-        # list_all_ledgers ignores dotfiles, .lock files, and non-dict JSON.
         (self.store.sessions_dir / ".hidden.json").write_text("{}",
                                                               encoding="utf-8")
         (self.store.sessions_dir / "bad.json").write_text("[]",
@@ -230,14 +220,12 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
         listed = self.store.list_all_ledgers()
         self.assertEqual([d["conversation_id"] for d in listed], [conv])
 
-        # clear(conv) removes .json while keeping .lock sentinel intact.
         self.assertTrue(self.store.lock_path(conv).is_file())
         self.assertEqual(self.store.clear(conv), 1)
         self.assertFalse(self.store.ledger_path(conv).exists())
         self.assertTrue(self.store.lock_path(conv).is_file())
         self.assertEqual(self.store.clear(conv), 0)
 
-        # clear(None) removes all non-dot .json ledgers and keeps .lock files.
         self.store.record_event("c1", LedgerEventKind.WORKFLOW_UPDATED, "a")
         self.store.record_event("c2", LedgerEventKind.WORKFLOW_UPDATED, "b")
         removed = self.store.clear()
@@ -245,7 +233,6 @@ class LedgerLockingAndPersistenceTest(unittest.TestCase):
         self.assertEqual(self.store.list_all_ledgers(), [])
         self.assertTrue(self.store.lock_path("c1").is_file())
 
-        # Missing sessions_dir returns [] / 0 cleanly.
         empty_store = SessionLedgerStore(base_dir=self.base_dir / "missing")
         empty_store.sessions_dir.rmdir()
         self.assertEqual(empty_store.list_all_ledgers(), [])
@@ -276,7 +263,6 @@ class WorkflowCliParserTest(unittest.TestCase):
             parser_mod.detect_mutating_workflow_invocation(
                 "python3 -m unittest tests/harness_test.py"))
 
-        # Read-only & help invocations are strictly excluded.
         for readonly_cmd in (
                 "emu-dev-cli workflow list",
                 "emu-dev-cli --json workflow ui --port 8080",
@@ -299,7 +285,6 @@ class WorkflowCliParserTest(unittest.TestCase):
                 msg=readonly_cmd,
             )
 
-        # Pre-subcommand global flags, env wrappers, and python launchers.
         inv1 = parser_mod.detect_mutating_workflow_invocation(
             "cd /repo && FOO=1 env -u BAR -i BAZ=2 python3 -u "
             "/opt/emu/src/__main__.py --json -v --log-file /tmp/x.log "
@@ -311,7 +296,6 @@ class WorkflowCliParserTest(unittest.TestCase):
         self.assertEqual(inv1.workflow_family, ("create-commit",))
         self.assertFalse(inv1.is_resume)
 
-        # Windows executable + `--` separator + `--state=STATE-id`.
         inv2 = parser_mod.detect_mutating_workflow_invocation(
             r'C:\bin\emu-dev-cli.exe --log-file=/tmp/y.log -x '
             "workflow create-commit -- --state=STATE-abc123")
@@ -320,7 +304,6 @@ class WorkflowCliParserTest(unittest.TestCase):
         self.assertEqual(inv2.explicit_state_id, "abc123")
         self.assertTrue(inv2.is_resume)
 
-        # workflow approve and workflow resume (with and without --workflow).
         inv_app = parser_mod.detect_mutating_workflow_invocation(
             "emu-dev-cli workflow approve --state s1 --workflow create-commit "
             "--feedback '-h ok'")
@@ -336,7 +319,6 @@ class WorkflowCliParserTest(unittest.TestCase):
         self.assertEqual(inv_res.workflow_family, ())
         self.assertEqual(inv_res.explicit_state_id, "s2")
 
-        # gerrit resume with URL, shortlink, Change-Id, HEAD, and --state.
         inv_g_url = parser_mod.detect_mutating_workflow_invocation(
             "emu-dev-cli --json gerrit resume --no-wake "
             "https://googleplex-android-review.git.corp.google.com/c/aemu/+/43965368"
@@ -363,8 +345,6 @@ class WorkflowCliParserTest(unittest.TestCase):
         self.assertEqual(inv_g_cid.target_cl, "Ideadbeef1234")
         self.assertEqual(inv_g_cid.explicit_state_id, "st9")
 
-        # Unbalanced quote falls back to whitespace split without raising,
-        # and POSIX-escaped quote with backslash falls back safely on win retry.
         inv_quote = parser_mod.detect_mutating_workflow_invocation(
             'emu-dev-cli workflow create-commit --prompt "unclosed')
         assert inv_quote is not None
@@ -373,7 +353,6 @@ class WorkflowCliParserTest(unittest.TestCase):
             parser_mod.detect_mutating_workflow_invocation(r'echo "a \" b"'))
 
     def test_output_extraction_state_ids_and_async_detection(self) -> None:
-        # Multi-shape nested output extraction and depth clamping.
         deep: Any = "too-deep"
         for _ in range(10):
             deep = {"output": deep}
@@ -415,7 +394,6 @@ class WorkflowCliParserTest(unittest.TestCase):
             ["good_1"],
         )
 
-        # Correlation ID extraction from payload and toolCall.
         self.assertEqual(
             parser_mod.extract_correlation_id({"tool_use_id": "u1"}), "u1")
         self.assertEqual(
@@ -424,7 +402,6 @@ class WorkflowCliParserTest(unittest.TestCase):
             }}), "tc1")
         self.assertEqual(parser_mod.extract_correlation_id({}), "")
 
-        # Async backgrounded vs synchronous failure/completion detection.
         self.assertFalse(
             parser_mod.is_async_backgrounded_tool_response({"result": ""}))
         self.assertFalse(
@@ -508,7 +485,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
                                                    ttl_sec=7200)
         t0 = 1_700_000_000 * 1_000_000_000
 
-        # Dual-key registration when call_id is absent and command was rewritten.
         raw_cmd = "bazel test //a:b && emu-dev-cli workflow create-commit init"
         eff_cmd = ("bazel test --test_output=errors //a:b && "
                    "emu-dev-cli workflow create-commit init")
@@ -524,11 +500,9 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
         )
         self.assertEqual(entry.pre_tool_state_ids, frozenset({"old1"}))
 
-        # Sibling conversation cannot see conv-A's snapshot.
         self.assertIsNone(
             snap_store.consume("conv-B", {}, eff_cmd, now_ns=t0 + 1000))
 
-        # Alive across 7199s (2h - 1s); consuming via raw_cmd evicts eff_cmd too.
         got = snap_store.consume("conv-A", {},
                                  raw_cmd,
                                  now_ns=t0 + 7199 * 1_000_000_000)
@@ -540,8 +514,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
                                eff_cmd,
                                now_ns=t0 + 7199 * 1_000_000_000))
 
-        # Call-ID isolation, replacement of duplicate key, max_entries eviction,
-        # and TTL expiration pruning.
         snap_store.record(
             "conv-A",
             {"call_id": "c1"},
@@ -551,7 +523,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
             pre_tool_state_meta={},
             now_ns=t0,
         )
-        # Replacing same call_id cleans prior entry cleanly.
         snap_store.record(
             "conv-A",
             {"call_id": "c1"},
@@ -570,7 +541,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
             pre_tool_state_meta={},
             now_ns=t0 + 20,
         )
-        # Third entry evicts oldest (c1) because max_entries=2.
         snap_store.record(
             "conv-A",
             {"call_id": "c3"},
@@ -585,8 +555,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
                                raw_cmd,
                                now_ns=t0 + 40))
 
-        # Inject both a dangling index entry and an unlisted alias for an active
-        # entry, verifying pruning cleans both cleanly.
         disk = read_json_dict(snap_store.store_path)
         assert disk is not None
         active_eid = next(iter(disk["entries"]))
@@ -605,7 +573,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
         self.assertEqual(after["entries"], {})
         self.assertEqual(after["index"], {})
 
-        # PendingWorkflowLaunchLease validation branches.
         self.assertIsNone(snap_mod.PendingWorkflowLaunchLease.from_dict("bad"))
         self.assertIsNone(
             snap_mod.PendingWorkflowLaunchLease.from_dict({"expires_at_ns": 0}))
@@ -613,7 +580,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
         self.assertEqual(snap_mod._parse_state_meta_map({"a": [1]}), {})
 
     def test_yaml_injection_variants_and_atomic_backfill(self) -> None:
-        # Exercise inline-comment helper directly.
         self.assertEqual(backfill_mod._strip_yaml_inline_comment(""), "")
         self.assertEqual(backfill_mod._strip_yaml_inline_comment('"a # b"'),
                          '"a # b"')
@@ -626,29 +592,24 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
                          "plain")
 
         cases = [
-            # 1. Standard block metadata with nested block scalar & 4-space indent.
             (
                 "block4",
                 "state: RUNNING\nstep: 1\nstuck_reason: |\n  metadata:\n"
                 "    conversation_id: fake\nmetadata:\n  # comment\n\n"
                 "    repo: /tmp/a\nnext_key: 1\n",
             ),
-            # 2. Existing empty conversation_id with multiline continuation.
             (
                 "empty_conv",
                 "state: RUNNING\nstep: 0\nmetadata:\n"
                 '  conversation_id:\n    ""\n  repo: /tmp/b\n',
             ),
-            # 3. Empty inline flow & null metadata.
             ("empty_flow", "state: RUNNING\nstep: 0\nmetadata: {}\n"),
             ("null_meta", "state: RUNNING\nstep: 0\nmetadata: null\n"),
-            # 4. Non-empty flow metadata with and without conversation_id.
             ("flow_add", 'state: RUNNING\nstep: 0\nmetadata: {cl: "42"}\n'),
             (
                 "flow_rep",
                 'state: RUNNING\nstep: 0\nmetadata: {cl: "42", conversation_id: ""}\n',
             ),
-            # 5. Missing metadata at EOF and before `...` document end marker.
             ("no_meta_eof", "state: RUNNING\nstep: 2\n"),
             ("no_meta_end", "state: RUNNING\nstep: 2\n...\n"),
         ]
@@ -670,7 +631,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
             )
             self.assertTrue(ok, msg=sid)
 
-            # Summary cache matches exact committed stat (no self-invalidation).
             summary_path = companion_path(path, SUMMARY_SUFFIX)
             rec = WorkflowSummaryRecord.from_dict(read_json_dict(summary_path))
             assert rec is not None
@@ -678,14 +638,11 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
             self.assertEqual(rec.conversation_id, "conv:测试_🚀_é", msg=sid)
             self.assertEqual(rec.created_at_ns, before_created, msg=sid)
 
-            # Deleting .summary.json proves live YAML carries conversation_id too.
             summary_path.unlink()
             live = extract_workflow_summary(path)
             assert live is not None
             self.assertEqual(live["conversation_id"], "conv:测试_🚀_é", msg=sid)
 
-        # Idempotent backfill with missing summary resyncs summary; already
-        # synced returns True without rewriting; foreign owner is rejected.
         p_idemp = self.state_root / "create-commit" / "STATE-block4.yaml"
         self.assertTrue(
             backfill_mod.backfill_workflow_conversation_id(
@@ -697,7 +654,6 @@ class SnapshotStoreAndBackfillTest(unittest.TestCase):
             backfill_mod.backfill_workflow_conversation_id(
                 p_idemp, "conv-OTHER"))
 
-        # Empty conversation_id, missing file, malformed YAML, and read error.
         self.assertFalse(
             backfill_mod.backfill_workflow_conversation_id(p_idemp, "  "))
         self.assertFalse(
@@ -789,7 +745,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 }, "c1", ["s1"]))
 
     def test_target_cl_matching_via_yaml_queue_and_text_fallback(self) -> None:
-        # YAML metadata.cl match.
         p1 = self.wf_store.save_session_state(
             "cl1",
             {
@@ -807,7 +762,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertFalse(
             backfill_mod.session_matches_target_cl(p1, "cl1", "99999999"))
 
-        # Sibling queue-<id>.json match.
         p2 = self.wf_store.save_session_state(
             "cl2",
             {
@@ -829,7 +783,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertTrue(
             backfill_mod.session_matches_target_cl(p2, "cl2", "Iabc"))
 
-        # Raw text fallback when load_yaml_state_dict omits untracked `cl`.
         with mock.patch.object(backfill_mod,
                                "load_yaml_state_dict",
                                return_value={}):
@@ -837,7 +790,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 backfill_mod.session_matches_target_cl(p1, "cl1", "43965368"))
 
     def test_binding_explicit_foreign_fallback_and_pending_lease(self) -> None:
-        # Non-mutating commands return None without side effects.
         self.assertIsNone(
             sb.record_pre_tool_workflow_snapshot(
                 {"conversationId": "c1"},
@@ -854,7 +806,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 state_root=self.state_root,
             ))
 
-        # Foreign-owned explicit --state is rejected and does NOT create a lease.
         self.wf_store.save_session_state(
             "foreign1",
             {
@@ -882,7 +833,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertEqual(intruder_ledger["bound_workflow_state_ids"], [])
         self.assertEqual(intruder_ledger["pending_workflow_launches"], [])
 
-        # Sibling ledger claim blocks claiming an unbound state_id.
         self.wf_store.save_session_state(
             "sib1",
             {
@@ -908,7 +858,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 state_root=self.state_root,
             ))
 
-        # Empty conversation_id can bind into default ledger without backfilling.
         self.wf_store.save_session_state(
             "emptyconv1",
             {
@@ -935,7 +884,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
             self.store.load("")["bound_workflow_state_ids"],
         )
 
-        # Resolve pending launch leases: stale pruning, explicit lease, fallback.
         t0 = time.time_ns()
         self.store.mutate(
             "conv-L",
@@ -970,14 +918,12 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 ).to_dict(),
             ]),
         )
-        # Before exp1 or fallback materialize, both unexpired leases remain.
         rem = sb.resolve_pending_launch_leases("conv-L",
                                                store=self.store,
                                                state_root=self.state_root,
                                                now_ns=t0)
         self.assertEqual(len(rem), 2)
 
-        # Materialize exp1 and a new fallback workflow.
         self.wf_store.save_session_state(
             "exp1",
             {
@@ -997,7 +943,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertIn("exp1",
                       self.store.load("conv-L")["bound_workflow_state_ids"])
 
-        # PreInvocation lines format canonical --state=<id> command.
         lines = sb.build_pre_invocation_workflow_lines(
             "conv-L", store=self.store, state_root=self.state_root, now_ns=t0)
         self.assertTrue(
@@ -1061,7 +1006,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
             },
             workflow_name="create-commit",
         )
-        # First idle Stop -> CONTINUE (1/3), watermark=(st1, 1).
         out1 = sb.evaluate_stop_hook(
             {"conversationId": conv},
             store=self.store,
@@ -1072,7 +1016,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertNotIn(" run --state", out1["reason"])
         self.assertEqual(self.store.load(conv)["stop_continuations"], 1)
 
-        # Active runner holding .run.lock -> STOP while preserving counter=1.
         with SessionExecutionLease(state_path, session_id="st1") as lease:
             self.assertTrue(lease.acquired)
             bg_out = sb.evaluate_stop_hook(
@@ -1090,7 +1033,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 },
             )
 
-        # Idle again at same step -> 2/3, 3/3, then capped STOP preserving 3.
         for expected in range(2, MAX_STOP_CONTINUATIONS + 1):
             cont = sb.evaluate_stop_hook(
                 {"conversationId": conv},
@@ -1109,7 +1051,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertEqual(
             self.store.load(conv)["stop_continuations"], MAX_STOP_CONTINUATIONS)
 
-        # Advancing step to 2 resets counter and allows CONTINUE (1/3) again.
         self.wf_store.save_session_state(
             "st1",
             {
@@ -1129,7 +1070,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertEqual(adv["decision"], HookDecision.CONTINUE.value)
         self.assertEqual(self.store.load(conv)["stop_continuations"], 1)
 
-        # Completing workflow resets counter=0 and watermark=None.
         self.wf_store.save_session_state(
             "st1",
             {
@@ -1151,7 +1091,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         self.assertIsNone(self.store.load(conv)["last_continued_watermark"])
 
     def test_fallback_resume_branches(self) -> None:
-        # Exercise remaining fallback branches in find_matching_fallback_summary.
         t0 = time.time_ns()
         p_unchanged = self.wf_store.save_session_state(
             "r1",
@@ -1164,7 +1103,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
         )
         s_r1 = extract_workflow_summary(p_unchanged)
         assert s_r1 is not None
-        # Unchanged baseline tuple -> no match.
         self.assertIsNone(
             backfill_mod.find_matching_fallback_summary(
                 [s_r1],
@@ -1179,7 +1117,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 conv_id="c1",
                 sibling_claimed=set(),
             ))
-        # Pre-existing without meta baseline is skipped on resume.
         self.assertIsNone(
             backfill_mod.find_matching_fallback_summary(
                 [s_r1],
@@ -1192,7 +1129,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 conv_id="c1",
                 sibling_claimed=set(),
             ))
-        # Workflow family mismatch skipped; foreign owner skipped on resume.
         self.assertIsNone(
             backfill_mod.find_matching_fallback_summary(
                 [s_r1],
@@ -1219,7 +1155,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 conv_id="c1",
                 sibling_claimed=set(),
             ))
-        # Fresh-run skips pre-existing and old timestamps.
         self.assertIsNone(
             backfill_mod.find_matching_fallback_summary(
                 [s_r1],
@@ -1232,7 +1167,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 conv_id="c1",
                 sibling_claimed=set(),
             ))
-        # Resume without meta baseline also rejects stale creation timestamps.
         self.assertIsNone(
             backfill_mod.find_matching_fallback_summary(
                 [s_r1],
@@ -1245,8 +1179,6 @@ class SessionBindingAndStopOrchestrationTest(unittest.TestCase):
                 conv_id="c1",
                 sibling_claimed=set(),
             ))
-        # Pre-tool snapshot handles snake_case `conversation_id`, and a second
-        # backgrounded bind prunes expired leases while retaining active ones.
         cmd = "emu-dev-cli workflow fix-build"
         snap = sb.record_pre_tool_workflow_snapshot(
             {"conversation_id": "conv-snake"},
@@ -1311,7 +1243,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.wf_store = WorkflowStateStore(state_base_dir=self.state_root)
 
     def test_concurrent_backfill_and_save_state_file_atomic(self) -> None:
-        # Both in-process threads and a separate OS process share STATE_LOCK_SUFFIX.
         self.assertIn(STATE_LOCK_SUFFIX, COMPANION_SUFFIXES)
         state_file = self.wf_store.save_session_state(
             "race1",
@@ -1327,8 +1258,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         lock_file = companion_path(state_file, STATE_LOCK_SUFFIX)
         self.assertTrue(lock_file.is_file())
 
-        # Cross-process contention: hold canonical .state.lock via workflow_state_store
-        # while a child process writes step updates and parent runs backfill.
         errors: list[str] = []
 
         def _thread_saver() -> None:
@@ -1360,7 +1289,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         t2.join(timeout=15)
         self.assertEqual(errors, [])
 
-        # Child process running save_state_file_atomic concurrently with backfill.
         repo_root = Path(__file__).resolve().parents[2]
         worker = self.base_dir / "state_race_worker.py"
         worker.write_text(
@@ -1394,7 +1322,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
                 proc.kill()
                 proc.wait()
 
-        # Verify zero lost metadata / no stale .summary.json cache poisoning.
         summary_path = companion_path(state_file, SUMMARY_SUFFIX)
         rec = WorkflowSummaryRecord.from_dict(read_json_dict(summary_path))
         assert rec is not None
@@ -1405,13 +1332,11 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertEqual(loaded["step"], 24)
         self.assertEqual(loaded.metadata["conversation_id"], "conv-race")
 
-        # Missing file load raises FileNotFoundError without creating .state.lock.
         missing = self.state_root / "fix-build" / "STATE-missing99.yaml"
         with self.assertRaises(FileNotFoundError):
             load_state_file_atomic(missing)
         self.assertFalse(companion_path(missing, STATE_LOCK_SUFFIX).exists())
 
-        # Oversized YAML fails closed in backfill before reading file contents.
         big = _write_state_yaml(self.state_root, "fix-build", "big",
                                 "state: RUNNING\nstep: 0\n")
         fake_stat = mock.Mock(st_size=MAX_STATE_YAML_BYTES + 1, st_mtime_ns=1)
@@ -1425,14 +1350,12 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             self.assertFalse(
                 backfill_mod.backfill_workflow_conversation_id(big, "conv-x"))
 
-        # delete_session co-deletes STATE_LOCK_SUFFIX too.
         self.assertTrue(
             self.wf_store.delete_session("race1", workflow_name="fix-build"))
         self.assertFalse(lock_file.exists())
 
     def test_pre_stamped_env_background_launch_resolves_immediately(
         self,) -> None:
-        # Simulate workflow launched with EMU_DEV_CLI_CONVERSATION_ID pre-stamped.
         conv = "conv-prestamped"
         cmd = "emu-dev-cli workflow fix-build"
         t0 = time.time_ns()
@@ -1444,7 +1367,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             state_root=self.state_root,
             now_ns=t0,
         )
-        # Backgrounded tool returns before STATE-*.yaml materializes.
         self.assertIsNone(
             sb.bind_post_tool_workflow_session(
                 {
@@ -1462,7 +1384,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertEqual(
             len(self.store.load(conv)["pending_workflow_launches"]), 1)
 
-        # Workflow materializes with conversation_id ALREADY set to `conv`.
         self.wf_store.save_session_state(
             "ps1",
             {
@@ -1475,7 +1396,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             },
             workflow_name="fix-build",
         )
-        # Pending launch lease resolves immediately (no 120s deadlock).
         remaining = backfill_mod.resolve_pending_launch_leases(
             conv,
             store=self.store,
@@ -1487,8 +1407,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertEqual(ledger["bound_workflow_state_ids"], ["ps1"])
         self.assertEqual(ledger["pending_workflow_launches"], [])
 
-        # A second concurrent fresh launch in the SAME conversation does NOT
-        # re-claim already-bound `ps1`.
         self.assertIsNone(
             backfill_mod.find_matching_fallback_summary(
                 [
@@ -1507,9 +1425,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             ))
 
     def test_flow_mapping_yaml_variants_and_fail_closed(self) -> None:
-        # Trailing comma, inline comment containing `{ref}`, whitespace-only
-        # conversation_id, quoted braces/escapes, single-quoted apostrophes,
-        # list values, and nested `conversation_id` must all produce valid YAML.
         valid_cases = [
             (
                 "trailing_comma",
@@ -1566,7 +1481,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
                 self.assertEqual(
                     parsed["metadata"]["nested"]["conversation_id"], "")
 
-        # Unit coverage for direct edge cases in `workflow_yaml_patch`.
         self.assertEqual(
             yaml_patch_mod.strip_yaml_inline_comment('  # comment only'), "")
         self.assertEqual(
@@ -1577,7 +1491,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         )
         self.assertEqual(yaml_patch_mod._unquote_yaml_scalar('"\\x"'), "\\x")
         self.assertEqual(yaml_patch_mod._unquote_yaml_scalar("'it''s'"), "it's")
-        # Non-mapping/multiline/malformed metadata lines MUST fail closed with None.
         bad_yamls = [
             'state: RUNNING\nmetadata: {\n  cl: "42"\n}\n',
             'state: RUNNING\nmetadata: { # }\n  cl: "42"\n}\n',
@@ -1594,7 +1507,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
                 yaml_patch_mod.inject_conversation_id_yaml(raw, "conv-flow"),
                 msg=raw,
             )
-        # Direct malformed inner strings on `_update_flow_mapping`.
         self.assertIsNone(
             yaml_patch_mod._update_flow_mapping('{a: "unterminated}', '"c"'))
         self.assertIsNone(yaml_patch_mod._update_flow_mapping('{a: 1}}', '"c"'))
@@ -1607,7 +1519,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertIsNone(yaml_patch_mod._extract_flow_mapping('{a: "bad}')[0])
         self.assertEqual(yaml_patch_mod._scan_quoted_end("'unclosed", 0), -1)
 
-        # Backfill leaves multiline flow YAML completely untouched.
         ml_raw = 'state: RUNNING\nstep: 1\nmetadata: {\n  cl: "42"\n}\n'
         ml_path = _write_state_yaml(self.state_root, "fix-build", "mlflow",
                                     ml_raw)
@@ -1637,7 +1548,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             },
             workflow_name="fix-build",
         )
-        # Explicit --state=foreign1 must NOT fall through to stdout token.
         bound = sb.bind_post_tool_workflow_session(
             {
                 "conversationId": "conv-other",
@@ -1651,7 +1561,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertEqual(
             self.store.load("conv-other")["bound_workflow_state_ids"], [])
 
-        # Missing explicit --state returns None, waits via pending lease when async.
         t0 = time.time_ns()
         res = sb.bind_post_tool_workflow_session(
             {
@@ -1670,7 +1579,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertEqual(
             len(self.store.load("conv-other")["pending_workflow_launches"]), 1)
 
-        # While file doesn't exist, explicit lease stays pending.
         rem = backfill_mod.resolve_pending_launch_leases(
             "conv-other",
             store=self.store,
@@ -1679,7 +1587,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         )
         self.assertEqual(len(rem), 1)
 
-        # Duplicate explicit lease in same pass where first wins is also dropped.
         self.wf_store.save_session_state(
             "dup_exp",
             {
@@ -1720,7 +1627,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
         self.assertEqual(
             self.store.load("conv-dup")["pending_workflow_launches"], [])
 
-        # Explicit --state=<unbound> binds and returns state_id directly.
         self.assertEqual(
             sb.bind_post_tool_workflow_session(
                 {"conversationId": "conv-claim-exp"},
@@ -1731,9 +1637,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             "unbound_stdout",
         )
 
-        # Once `late_foreign` materializes owned by another conversation, the
-        # explicit lease is dropped immediately instead of waiting 120s
-        # (also exercises default env-resolved `state_root=None`).
         self.wf_store.save_session_state(
             "late_foreign",
             {
@@ -1759,7 +1662,6 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             self.store.load("conv-other")["pending_workflow_launches"], [])
 
     def test_structured_async_precedence_and_win32_quotes(self) -> None:
-        # Structured async indicators override `exit status` inside partial logs.
         payload = {
             "tool_response": {
                 "backgrounded": True,
@@ -1768,12 +1670,10 @@ class SessionBindingReviewRegressionTest(unittest.TestCase):
             },
         }
         self.assertTrue(parser_mod.is_async_backgrounded_tool_response(payload))
-        # Synchronous text without structured indicator still rejects exit status.
         self.assertFalse(
             parser_mod.is_async_backgrounded_tool_response({
                 "result": "Command exited with code 1\nrunning in background",
             }))
-        # Windows (`os.name == "nt"`) tokenization strips matching quotes.
         with mock.patch.object(parser_mod.os, "name", "nt"):
             inv = parser_mod.detect_mutating_workflow_invocation(
                 r'"C:\bin\emu-dev-cli.exe" workflow fix-build "--state=win1"')

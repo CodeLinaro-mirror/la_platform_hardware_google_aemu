@@ -179,7 +179,6 @@ def main():
     )
     default_host = detect_default_host()
 
-    # Register subcommands
     build_times.register_parser(subparsers)
     code_health.register_parser(subparsers)
     crash.register_parser(subparsers)

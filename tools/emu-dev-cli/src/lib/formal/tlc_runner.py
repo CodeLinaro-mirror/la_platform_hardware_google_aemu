@@ -85,8 +85,6 @@ DEFAULT_JVM_FLAGS: Final[tuple[str, ...]] = (
     "-XX:TieredStopAtLevel=1",
 )
 
-# Public facade surface (`from lib.formal.tlc_runner import *`). Low-level AST,
-# lexer, scope, and exit-code helpers live in their zero-I/O `tlc_*` modules.
 __all__ = tuple(
     ("CompanionSpecBundle DEFAULT_JVM_FLAGS DEFAULT_MAX_HEAP_MB "
      "DEFAULT_TLC_TIMEOUT_SEC DifferentialImpact LoadedTlaSpec META_TARGETS "

@@ -107,8 +107,6 @@ class CommitFlagParserTest(unittest.TestCase):
             source = Path(mod.__file__).resolve().read_text(encoding="utf-8")
             self.assertEqual(ap.validate_pure_zero_io_module(source, rel_path),
                              [])
-        # Every runtime intra-repo import (including function-local imports)
-        # in pure parser/stdin helpers must also declare `__PURE_ZERO_IO__`.
         def _is_type_checking_if(node: ast.stmt) -> bool:
             if not isinstance(node, ast.If):
                 return False
@@ -142,7 +140,6 @@ class CommitFlagParserTest(unittest.TestCase):
                 msg=f"{mod_name!r} imported by pure commit helper lacks "
                 "__PURE_ZERO_IO__ = True",
             )
-        # Internal regex/redirect constants stay private (not in `__all__`).
         self.assertNotIn("STDIN_REDIRECT_OPS", commit_flag_parser.__all__)
         self.assertNotIn("TRAILER_LINE_RE", commit_flag_parser.__all__)
         self.assertNotIn("raw_value_has_unquoted_tilde",
@@ -179,7 +176,6 @@ class CommitFlagParserTest(unittest.TestCase):
             append_commit_trailers("subject\r\n", ("Bug: 1",)),
             "subject\n\nBug: 1",
         )
-        # Lone `prefix: summary` subject requires a separating blank line.
         self.assertEqual(
             append_commit_trailers(
                 "gfxstream: Fix build error",
@@ -187,7 +183,6 @@ class CommitFlagParserTest(unittest.TestCase):
             ),
             "gfxstream: Fix build error\n\nSigned-off-by: Alice <a@b.com>",
         )
-        # Body lines using `=`, `_` in keys, or mixed prose need a blank line.
         self.assertEqual(
             append_commit_trailers(
                 "feat(core): Fix env\n\nFOO=bar",
@@ -209,7 +204,6 @@ class CommitFlagParserTest(unittest.TestCase):
             ),
             "feat(core): Fix env\n\nNote line\nBug: 1\n\nTest: unit",
         )
-        # Trailing colon trailer paragraph (including RFC 822 folding) omits it.
         self.assertEqual(
             append_commit_trailers("subject\n\nBug: 1\n", ("Test: unit",)),
             "subject\n\nBug: 1\nTest: unit",
@@ -373,7 +367,6 @@ class CommitFlagParserTest(unittest.TestCase):
         self.assertEqual(extract_stdin_payload(hd_cmd.redirects),
                          (None, None, None))
 
-        # Later `<` and `<>` clear an earlier heredoc on fd 0.
         for op in ("<", "<>"):
             with self.subTest(op=op):
                 ov_cmd = lex_shell_command(
@@ -549,7 +542,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "--amend --no-edit",
             contains="Allowed git commit --amend --no-edit",
         )
-        # Live `git 2.56.1` does NOT clear an earlier `-F` on `--no-file`.
         self._assert_blocked(
             f"git commit -F {self.bad_file} --no-file "
             f"-m '{VALID_AEMU_MSG.strip()}'",
@@ -571,7 +563,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "git commit -F - --no-file <<< 'wip'",
             "Subject must follow Semantic Commit format",
         )
-        # Combined `-F <file> -m <msg>` validates both operands.
         self._assert_blocked(
             f'git commit -F "{self.valid_file}" -m "wip"',
             "Subject must follow Semantic Commit format",
@@ -790,11 +781,9 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self._assert_blocked(cmd, expected)
 
-        # Safe positional `-v` operand in `printf` must NOT falsely block.
         self._assert_allowed(
             f'MSG="{self.valid_file}"; printf "%s" "-v"; '
             'git commit -F "$MSG"',)
-        # Valid `&&`-chained conditional binding executes only when assigned.
         self._assert_allowed(
             f'true && MSG="{self.valid_file}" && git commit -F "$MSG"',)
 
@@ -912,37 +901,30 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
     def test_stdin_heredoc_and_herestring_paths(self) -> None:
         body_with_escaped_trailer = ("feat(x): Valid title\n\nBody line.\n\n"
                                      "TA\\\nG=agy\nBug: 1\nTest: unit\n")
-        # Quoted heredoc preserves literal backslash-newline (no forbidden trailer).
         self._assert_allowed(
             f"git commit -F - <<'EOF'\n{body_with_escaped_trailer}EOF",
             contains="heredoc",
         )
-        # Unquoted heredoc collapses backslash-newline into a forbidden trailer.
         self._assert_blocked(
             f"git commit -F - <<EOF\n{body_with_escaped_trailer}EOF",
             _FORBIDDEN_KEY_PREFIX,
         )
-        # Compound enclosing stdin redirect is validated against the dialect.
         self._assert_blocked(
             "{ git commit -F -; } <<'EOF'\nwip\nEOF",
             "Subject must follow Semantic Commit format",
         )
-        # Multi-zero self-dup `0<&00` keeps the preceding heredoc active.
         self._assert_blocked(
             "git commit -F - <<'EOF' 0<&00\nwip\nEOF",
             "Subject must follow Semantic Commit format",
         )
-        # Non-stdin dup `<&3` overrides the earlier heredoc to a skipped stdin.
         self._assert_allowed(
             "git commit -F - <<'EOF' <&3\nwip\nEOF",
             contains="stdin",
         )
-        # Dynamic `<&$FD` fails closed.
         self._assert_blocked(
             "git commit -F - <<'EOF' <&$FD\nwip\nEOF",
             "dynamic stdin redirect",
         )
-        # Herestring valid, invalid, dynamic, and unterminated.
         self._assert_allowed(
             f"git commit -F - <<< '{VALID_AEMU_MSG}'",
             contains="herestring",
@@ -971,13 +953,10 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "git commit -F - <<'EOF'\nfeat(x): Ok\n\nBody\x00bad\nEOF",
             "NUL byte",
         )
-        # Unbounded zero fd prefix stays safe under CPython 4300-digit cap.
         self._assert_blocked(
             "git commit -F - " + "0" * 4301 + "<<'EOF'\nwip\nEOF",
             "Subject must follow Semantic Commit format",
         )
-        # Nested `git commit -F -` (`seg.depth > 0`) fails closed when stdin is
-        # not directly attached to the inner command.
         for nested_cmd in (
                 "bash -c '{ git commit -F -; } <<\"EOF\"\nwip\nEOF'",
                 "bash -c 'if true; then git commit -F -; fi <<\"EOF\"\nwip\nEOF'",
@@ -1025,7 +1004,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                 )
 
     def test_array_assignments_and_mutation_helpers(self) -> None:
-        # Indexed / array-literal assignments cannot evade `-F "$MSG"`.
         for cmd in (
                 f'MSG="{self.valid_file}"; MSG[0]="{self.bad_file}"; '
                 'git commit -F "$MSG"',
@@ -1036,7 +1014,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self._assert_blocked(cmd, "reassigned or mutated")
 
-        # Direct `has_ifs_mutation` / `has_home_mutation` consolidation checks.
         for expr in (
                 "IFS[0]=:",
                 "IFS=(:)",
@@ -1113,8 +1090,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self._assert_blocked(cmd, "written by this same command")
 
-        # Benign `bash -c` writing only to `/dev/null` or zero-write nested
-        # brace/subshell/`case` commands must stay allowed.
         for benign_nested in (
                 f"bash -c 'F=/dev/null; echo ok > $F' && "
                 f'git commit -F "{self.valid_file}"',
@@ -1128,8 +1103,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(benign_nested=benign_nested):
                 self._assert_allowed(benign_nested, contains="Verified")
 
-        # Static unquoted pathname globs and Bash brace expansions on `tee`
-        # targets or write redirects must fail closed.
         valid_dir = self.valid_file.parent
         valid_name = self.valid_file.name
         glob_brace_cases = (
@@ -1154,8 +1127,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self._assert_blocked(cmd, "written by this same command")
 
-        # Single literal `{foo}`, quoted braces/globs, and escaped braces on an
-        # unrelated target stay allowed.
         for benign_glob_cmd in (
                 f"echo ok | tee {valid_dir}/{{foo}} && "
                 f'git commit -F "{self.valid_file}"',
@@ -1176,7 +1147,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             has_unquoted_brace_expansion(_lex_args('tee /tmp/{1."".2}')[0]))
         self.assertTrue(
             has_unquoted_brace_expansion(_lex_args("tee /tmp/{a,{b,c}}")[0]))
-        # Unquoted glob/brace on `-F` fails closed even if a literal glob name exists.
         self._assert_blocked(
             f"git commit -F {valid_dir}/valid*.txt",
             "glob or brace",
@@ -1186,7 +1156,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "glob or brace",
         )
 
-        # Shared helper invariants (`wrapper_prefix_tokens`, `base_var_name`).
         assign_only = scan_normalized_shell_segments("FOO=bar").segments[0]
         self.assertEqual(wrapper_prefix_tokens(assign_only), assign_only.tokens)
         env_seg = scan_normalized_shell_segments(
@@ -1198,7 +1167,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertEqual(base_var_name("ARR[0]"), "ARR")
         self.assertEqual(base_var_name(None), "")
 
-        # Nested compound write stays blocked whether passed via `scan=` or not.
         cmd_nested = (
             f"bash -c -e 'if true; then echo wip; fi > \"{self.valid_file}\"' "
             f'&& git commit -F "{self.valid_file}"')
@@ -1213,7 +1181,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertIn("written by this same command", verdict[1])
 
     def test_partial_quoted_tildes_and_git_dir_env_expansion(self) -> None:
-        # Word-level tilde quotes suppress POSIX tilde expansion.
         for word_cmd, expect in (
             ("git ~/msg.txt", True),
             ("git ~", True),
@@ -1242,7 +1209,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         lit_tilde_msg.write_text("wip\n", encoding="utf-8")
 
         with mock.patch.dict(os.environ, {"HOME": str(home_dir)}):
-            # Partially quoted tilde stays literal `<cwd>/~/msg.txt` ("wip").
             self._assert_blocked("git commit -F ~''/msg.txt",
                                  "Semantic Commit format")
             self._assert_blocked(r'MSG=~\/msg.txt; git commit -F "$MSG"',
@@ -1256,7 +1222,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                 "echo wip > ~''/msg.txt && git commit -F ./~/msg.txt",
                 "written by this same command",
             )
-            # `GIT_DIR` / `GIT_WORK_TREE` unquoted tilde (`export` / prefix).
             for env_cmd in (
                     f'GIT_DIR=~/platform_repo/.git git commit -m '
                     f'"{VALID_AEMU_MSG}"',
@@ -1275,27 +1240,22 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                 f'git commit -m "{VALID_PLATFORM_MSG}"',
                 contains="Android Platform",
             )
-            # Later quoted assignment overrides earlier unquoted `~/...`.
             self._assert_allowed(
                 f'GIT_DIR=~/platform_repo/.git; '
                 f'GIT_DIR="~/platform_repo/.git"; '
                 f'git commit -m "{VALID_AEMU_MSG}"',
                 contains="Emulator Semantic",
             )
-            # `HOME` mutation rejects unquoted `GIT_DIR=~/...`.
             self._assert_blocked(
                 f'HOME=/tmp/evil; export GIT_DIR=~/platform_repo/.git && '
                 f'git commit -m "{VALID_PLATFORM_MSG}"',
                 "cannot safely resolve GIT_DIR tilde path",
             )
-            # Default GNU Bash expands unquoted `env GIT_DIR=~/...`.
             self._assert_blocked(
                 f'env GIT_DIR=~/platform_repo/.git git commit -m '
                 f'"{VALID_AEMU_MSG}"',
                 "Android Platform",
             )
-            # Quoted `export`/`env`/piped/closed-sibling-subshell `GIT_DIR=~/...`
-            # do NOT tilde-expand to `$HOME/platform_repo/.git`.
             for literal_tilde_cmd in (
                     f'export "GIT_DIR=~/platform_repo/.git" && '
                     f'git commit -m "{VALID_AEMU_MSG}"',
@@ -1312,13 +1272,11 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                 with self.subTest(literal_tilde_cmd=literal_tilde_cmd):
                     self._assert_allowed(literal_tilde_cmd,
                                          contains="Emulator Semantic")
-            # Prefix shell assignment BEFORE `env` DOES tilde-expand in Bash.
             self._assert_blocked(
                 f'GIT_DIR=~/platform_repo/.git env git commit -m '
                 f'"{VALID_AEMU_MSG}"',
                 "Android Platform",
             )
-            # `token_assignment_has_unquoted_tilde` rejects quoted/escaped forms.
             for assign_cmd, expect in (
                 ("export F=~/other.txt", True),
                 ("export F=~/'other.txt'", True),
@@ -1335,13 +1293,11 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                             _lex_args(assign_cmd)[0], "F"),
                         expect,
                     )
-            # External `env F=~/other.txt` does NOT tilde-expand in `tee`/write.
             self._assert_allowed(
                 f'env F=~/other_file.txt true && F=other.txt; '
                 f'echo ok > "$F" && git commit -F "{self.valid_file}"',
                 contains="Verified",
             )
-            # Silence unused variable warning when assertions check path exist.
             self.assertTrue(tilde_plat.is_dir())
 
         with mock.patch.dict(os.environ, {_TEST_ENV_VAR: str(self.valid_file)}):
@@ -1349,21 +1305,17 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                                  contains="Verified")
 
     def test_stdin_pipe_precedence_and_exec_fd0(self) -> None:
-        # Piped stdin overrides an enclosing `{ ...; } <<'EOF'` heredoc.
         piped_valid_outer = ("{ echo wip | git commit -F -; } <<'EOF'\n"
                              f"{VALID_AEMU_MSG}EOF")
         self._assert_allowed(piped_valid_outer, contains="Skipped")
         piped_bad_outer = "{ printf ok | git commit -F -; } <<'EOF'\nwip\nEOF"
         self._assert_allowed(piped_bad_outer, contains="Skipped")
-        # Persistent `exec 0<<'EOF'` fails closed for subsequent `git commit -F -`.
         self._assert_blocked(
             "exec 0<<'EOF'\nwip\nEOF\ngit commit -F -",
             "persistent 'exec' stdin redirect",
         )
-        # Non-stdin `exec 3>/dev/null` does not affect stdin.
         self._assert_allowed("exec 3>/dev/null; git commit -F -",
                              contains="Skipped")
-        # Non-fd-0 inline heredoc/herestring duplicated onto stdin (`<&3`/`<&3-`).
         self._assert_blocked(
             "git commit -F - 3<<'EOF' 0<&3\nwip\nEOF",
             "Semantic Commit format",
@@ -1388,7 +1340,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "git commit -F - 3<&$FD <&3",
             "dynamic stdin redirect",
         )
-        # Prior `exec 3<<` / `exec 3<<<` paired with `<&3` (or chained dup).
         self._assert_blocked(
             "exec 3<<'EOF'\nwip\nEOF\ngit commit -F - <&3",
             "persistent 'exec' stdin redirect",
@@ -1405,8 +1356,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "exec 3<<'EOF'\nwip\nEOF\necho ok | git commit -F - <&3",
             "persistent 'exec' stdin redirect",
         )
-        # Enclosing compound non-fd-0 heredoc duped onto stdin (outer-to-inner
-        # and left-to-right within the same compound block).
         self._assert_blocked(
             "{ git commit -F - <&3; } 3<<'EOF'\nwip\nEOF",
             "Semantic Commit format",
@@ -1425,7 +1374,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             f"{{ git commit -F - <&3; }} 3<<'EOF'\n{VALID_AEMU_MSG}EOF",
             contains="Verified",
         )
-        # Externally opened fd 3 (no inline `3<<` or prior `exec`) stays skipped.
         self._assert_allowed(
             "git commit -F - <<'EOF' <&3\nwip\nEOF",
             contains="Skipped",
@@ -1455,7 +1403,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(bad_cmd=bad_cmd):
                 self._assert_blocked(bad_cmd, "relative '--work-tree'")
 
-        # Absolute `--work-tree`, absolute `-C`, or unquoted `~/` expand ok.
         with mock.patch.dict(os.environ, {"HOME": str(home_dir)}):
             self._assert_allowed(
                 f'cd "$UNKNOWN" && git --git-dir="{bare}" '
@@ -1497,7 +1444,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertTrue(v_scan[0], msg=v_scan[1])
 
     def test_compound_redirect_ordering_var_fd_and_exec_dup(self) -> None:
-        # Interleaved fd-0 and aux compound redirects evaluate left-to-right.
         self._assert_blocked(
             f"{{ git commit -F -; }} 3<<< 'wip' 0<&3 3<<< '{VALID_AEMU_MSG}'",
             "Blocked",
@@ -1506,7 +1452,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             f"{{ git commit -F -; }} 3<<< '{VALID_AEMU_MSG}' 0<&3 3<<< 'wip'",
             contains="herestring",
         )
-        # Enclosing `<<<` before `3<&0` passes payload into inner `<&3`.
         self._assert_blocked(
             "{ git commit -F - <&3; } <<< 'wip' 3<&0",
             "Blocked",
@@ -1515,17 +1460,14 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "{ { git commit -F - <&3; } 3<&0; } <<< 'wip'",
             "Blocked",
         )
-        # Pipeline clears only fd 0; duplicated aux fd 3 retains outer payload.
         self._assert_blocked(
             "{ echo ok | git commit -F - <&3; } <<< 'wip' 3<&0",
             "Blocked",
         )
-        # Pipe feeding a block is overridden by the block's own stdin redirect.
         self._assert_blocked(
             "echo ok | { git commit -F -; } <<< 'wip'",
             "Blocked",
         )
-        # Output-style dup `>&` shares `dup2` semantics with `<&`.
         self._assert_blocked(
             "{ git commit -F - <&3; } <<< 'wip' 3>&0",
             "Blocked",
@@ -1534,12 +1476,10 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "git commit -F - 3<<< 'wip' 0>&3",
             "Blocked",
         )
-        # Harmless `2>&1` does not poison stdin.
         self._assert_allowed(
             f"git commit -F - <<< '{VALID_AEMU_MSG}' 2>&1",
             contains="herestring",
         )
-        # Auto-allocated `{var}` stdin-class FDs fail closed.
         for bad_var_fd in (
                 "exec {fd}<<<'wip'; git commit -F - <&10",
                 "{ git commit -F - <&10; } {fd}<<<'wip'",
@@ -1548,12 +1488,10 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         ):
             with self.subTest(cmd=bad_var_fd):
                 self._assert_blocked(bad_var_fd, "Blocked")
-        # Output-only `{fd}>/dev/null` does not fail stdin validation.
         self._assert_allowed(
             f"exec {{fd}}>/dev/null; git commit -F - <<< '{VALID_AEMU_MSG}'",
             contains="herestring",
         )
-        # Persistent `exec` duplicating enclosing block stdin or overwriting fd 0.
         self._assert_blocked(
             "{ exec 3<&0; git commit -F - <&3; } <<< 'wip'",
             "persistent 'exec' stdin redirect",
@@ -1566,12 +1504,10 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             f"{{ exec 0<<< 'wip'; git commit -F -; }} <<< '{VALID_AEMU_MSG}'",
             "persistent 'exec' stdin redirect",
         )
-        # Explicit per-command `<<<` overrides prior `exec 0<<<`.
         self._assert_allowed(
             f"exec 0<<< 'wip'; git commit -F - <<< '{VALID_AEMU_MSG}'",
             contains="herestring",
         )
-        # Closing `exec 3<&-` does not falsely block `git commit -F - <&3`.
         self._assert_allowed(
             "exec 3<&-; git commit -F - <&3",
             contains="Skipped Semantic Commit",
@@ -1582,7 +1518,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         other.mkdir()
         local_msg = self.aemu_repo / "msg_env.txt"
         local_msg.write_text(VALID_AEMU_MSG, encoding="utf-8")
-        # Shell opens `> msg_env.txt` in pre-`exec` cwd before `env -C` runs.
         for bad_cmd in (
                 f'env -C "{other}" printf wip > msg_env.txt && '
                 "git commit -F msg_env.txt",
@@ -1593,23 +1528,19 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         ):
             with self.subTest(cmd=bad_cmd):
                 self._assert_blocked(bad_cmd, "written by this same command")
-        # Absolute redirect to an unrelated log stays allowed.
         self._assert_allowed(
             f'env -C "{other}" printf ok > "{other / "ok.log"}" && '
             "git commit -F msg_env.txt",
             contains="msg_env.txt",
         )
-        # Post-chdir `tee` writing unrelated file inside `other` stays allowed.
         self._assert_allowed(
             f'env -C "{other}" tee other.log && git commit -F msg_env.txt',
             contains="msg_env.txt",
         )
-        # Nested `{ ...; } >&/dev/null` is non-writing (no false positive).
         self._assert_allowed(
             "echo $({ true; } >&/dev/null) && git commit -F msg_env.txt",
             contains="msg_env.txt",
         )
-        # Conditional `cd /d` preserves branch taint across commit & write check.
         self._assert_blocked(
             f'if false; then cd /d "{other}"; fi; echo wip > msg_env.txt && '
             f'git commit -F "{local_msg}"',
@@ -1642,7 +1573,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertEqual(classify_posix_fd_path("/dev/stdout", "/tmp"), "fd")
         self.assertIsNone(classify_posix_fd_path("/tmp/msg.txt", "/tmp"))
 
-        # Stdin aliases read redirected heredoc/herestring instead of hook fd.
         self._assert_allowed(
             f"git commit -F /dev/stdin <<'EOF'\n{VALID_AEMU_MSG}EOF",
             contains="heredoc",
@@ -1668,7 +1598,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "file descriptor path",
         )
 
-        # Detached `--git-dir` falls back to `effective_cwd` (Studio dialect).
         sep_git = self.root / "separate.git"
         sep_git.mkdir()
         studio_res = commit_guardrails.evaluate_git_commit_command(
@@ -1680,7 +1609,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertFalse(studio_res[0])
         self.assertIn("Android Studio", studio_res[1])
 
-        # `resolve_commit_path` enforces keyword-only booleans.
         with self.assertRaises(TypeError):
             resolve_commit_path("msg.txt", str(self.aemu_repo), False, False)
         self.assertIsNotNone(
@@ -1689,7 +1617,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
                                 expand_tilde=False,
                                 home_mutated=False))
 
-        # `handle_pre_tool_hook` tolerates unlinked/OSError `Path.cwd()`.
         with mock.patch.object(Path, "cwd", side_effect=FileNotFoundError):
             resp = guardrails.handle_pre_tool_hook({
                 "tool_name": "run_command",
@@ -1700,8 +1627,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertEqual(resp.get("decision"), "allow")
 
     def test_end_to_end_review_regressions(self) -> None:
-        # Prior `exec` fds routed through enclosing compound blocks, loops,
-        # and functions fail closed; enclosing `<<<` overrides prior `exec`.
         for bad_exec in (
                 "exec 3<<< 'wip'; { git commit --allow-empty -F -; } <&3",
                 "exec 3<<< 'wip'; (git commit --allow-empty -F -) <&3",
@@ -1720,7 +1645,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             contains="herestring",
         )
 
-        # Piped compound block's own stdin redirect wins over the pipe.
         for piped_cmd in (
                 "echo ok | { true; git commit -F -; } <<< 'wip'",
                 "echo ok | (true; git commit -F -) <<< 'wip'",
@@ -1730,7 +1654,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(piped_cmd=piped_cmd):
                 self._assert_blocked(piped_cmd, "Semantic Commit format")
 
-        # Tilde herestrings fail closed; `/proc/self/root/dev/fd/4` fails closed.
         self._assert_blocked(
             "git commit -F - <<< ~/fix",
             "tilde",
@@ -1744,7 +1667,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             "file descriptor path",
         )
 
-        # Brace/glob expansion across global flags, `-F`, `-m`, `--author`, `--help`.
         for brace_cmd in (
                 "git {commit,--allow-empty,-m,wip}",
                 "git {-c,core.hooksPath=/tmp/h} commit -m wip",
@@ -1762,7 +1684,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
             with self.subTest(brace_cmd=brace_cmd):
                 self._assert_blocked(brace_cmd, "Blocked")
 
-        # Direct `_eval_file_arg` defense-in-depth rejects glob/brace prior `-F`.
         from commands.harness.commit_flag_parser import (
             CommitFileArg,
             ParsedCommitFlags,
@@ -1799,9 +1720,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         self.assertFalse(ok_fa)
         self.assertIn("prior '-F' path", reason_fa)
 
-        # Partial `ShellSegmentScan` (`lex_result=None` / `scope_map=None`) is
-        # re-scanned BEFORE computing `cwd_states` so conditional `if` does not
-        # falsely taint a later unconditional `cd /d`.
         from core.shell_segments import ShellSegmentScan
         (self.studio_repo / "p_msg.txt").write_text(VALID_STUDIO_MSG,
                                                     encoding="utf-8")
@@ -1818,7 +1736,6 @@ class CommitGuardrailBehaviorTest(unittest.TestCase):
         assert pv is not None
         self.assertTrue(pv[0], msg=pv[1])
 
-        # `resolve_commit_dialect` errors wrap context without leaking raw text.
         with mock.patch.object(
                 commit_guardrails,
                 "resolve_commit_dialect",

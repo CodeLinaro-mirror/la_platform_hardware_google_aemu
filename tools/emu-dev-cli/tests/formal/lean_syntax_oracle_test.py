@@ -362,7 +362,6 @@ class TestScopesImportsAndBannedRules(unittest.TestCase):
             self.assertIn(kw, hits)
             self.assertTrue(any(e.code == "BANNED_KEYWORD" for e in errs))
 
-        # Word-boundary immunity (must NOT false-trigger).
         safe = ("def my_variable : Nat := 1\n"
                 "def variable' : Nat := 2\n"
                 "def axiom_tag : Nat := 3\n"
@@ -409,7 +408,6 @@ class TestScopesImportsAndBannedRules(unittest.TestCase):
                 _, verrs = oracle.scan_banned_patterns(snip)
                 self.assertIn(code, {v.code for v in verrs}, verrs)
 
-        # Uncovered corner where structure has trailing tokens / `:=` before `:`
         _, no_col_errs = oracle.scan_banned_patterns(
             "structure Tiny (a : Nat) := mk ::")
         self.assertEqual(no_col_errs, ())
@@ -607,7 +605,6 @@ class TestExprAlphaAndDecls(unittest.TestCase):
             oracle.parse_print_declaration("not_a_decl x")
         no_col = oracle.parse_print_declaration("axiom bare_ax")
         self.assertEqual(no_col.name, "bare_ax")
-        # Edge case: unclosed binder inside surface declaration.
         bad_decl = oracle.extract_surface_declarations("def bad (x : Nat")
         self.assertEqual(len(bad_decl), 1)
 
@@ -847,7 +844,6 @@ class TestPinningAndNonTrivialOutcome(unittest.TestCase):
         self.assertTrue(f_rel.requires_four_witness_cardinality)
         self.assertEqual(f_rel.constrained_wide_params, ("x", "y"))
 
-        # Different params inside a disjunction are NOT single-param pinning.
         v_mix, _ = oracle.evaluate_precondition_anti_pinning(
             "fun x y => x = 1 ∨ y = 2", p_pair)
         self.assertTrue(v_mix.passed)
@@ -891,7 +887,6 @@ class TestPinningAndNonTrivialOutcome(unittest.TestCase):
                 self.assertFalse(vp.passed)
                 self.assertTrue(vp.has_finite_disjunction_pinning)
 
-        # Cover empty precondition body without touching private helpers.
         vp_empty, _ = oracle.evaluate_precondition_anti_pinning("", p_nat)
         self.assertTrue(vp_empty.passed)
 
@@ -959,7 +954,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
             "constant_state_reset",
         )
 
-        # Disallowing constant resets fails closed.
         vr_no = oracle.validate_lean_differential_spec(
             reset_src,
             precond_name="P",
@@ -974,7 +968,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         self.assertFalse(vr_no.ok)
         self.assertIn("CONSTANT_STATE_RESET_DISALLOWED", _codes(vr_no))
 
-        # Both buggy and fixed ignoring param_0 must fail closed.
         both_const = reset_src.replace("{ count := s.count }", "{ count := 9 }")
         vr_both = oracle.validate_lean_differential_spec(
             both_const,
@@ -989,7 +982,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         self.assertIn("RESET_BUGGY_MISSING_PARAM0", _codes(vr_both))
 
     def test_differential_multi_arg_heterogeneous_and_errors(self) -> None:
-        # Point-free `Function.const` and dead `let` both trigger unused param.
         point_free = {
             "P": "abbrev P : Nat → Nat → Prop := fun x y => True",
             "R": "abbrev R : Nat → Nat → Nat → Prop := fun x y o => o > x",
@@ -1011,7 +1003,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         self.assertIn("AUXILIARY_PARAM_UNUSED", _codes(v_pf))
         self.assertEqual(v_pf.domain_arity, 2)
 
-        # Heterogeneous Base128 encoder `Int32 -> List UInt8`.
         het = ("abbrev P (v : Int32) : Prop := True\n"
                "abbrev R (v : Int32) (o : List UInt8) : Prop := o.length > 0\n"
                "def buggy (v : Int32) : List UInt8 := []\n"
@@ -1033,7 +1024,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         self.assertEqual(len(v_het.auxiliary_obligations), 1)
         self.assertTrue(v_het.auxiliary_obligations[0].is_heterogeneous_encoder)
 
-        # Missing declarations & signature mismatch & identical steps.
         v_miss = oracle.validate_lean_differential_spec(
             "def x : Nat := 0\n",
             precond_name="P",
@@ -1070,7 +1060,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
             "POSTCOND_SIGNATURE_MISMATCH",
         }.issubset(bcodes), bcodes)
 
-        # Type mismatch & alpha-identical steps.
         same_pair = oracle.validate_differential_pair(
             precond_decl=oracle.LeanPrintDecl("def", "P", "Int → Prop",
                                               "fun _ => True"),
@@ -1121,7 +1110,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         self.assertTrue(ve.equivalence_pair.ast_inequality_holds
                        )  # type: ignore[union-attr]
 
-        # Reject α-renamed wrapper copy.
         copy_src = ("abbrev P (x : Nat) : Prop := True\n"
                     "def helper (z : Nat) : Nat := z + 1\n"
                     "def old_step (x : Nat) : Nat := helper x\n"
@@ -1136,7 +1124,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         )
         self.assertIn("EQUIV_ALPHA_IDENTICAL", _codes(v_copy))
 
-        # Reject transitive mutual reference.
         ref_src = ("abbrev P (x : Nat) : Prop := True\n"
                    "def hop (z : Nat) : Nat := old_step z\n"
                    "def old_step (x : Nat) : Nat := x + 1\n"
@@ -1151,7 +1138,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         )
         self.assertIn("EQUIV_MUTUAL_REFERENCE", _codes(v_ref))
 
-        # Missing decl + arity / type mismatches.
         v_eq_miss = oracle.validate_lean_equivalence_spec(
             "def a : Nat := 1\n",
             precond_name="P",
@@ -1223,18 +1209,15 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         self.assertTrue(v_ok_bundle.ok, v_ok_bundle.violations)
         self.assertTrue(v_ok_bundle.witness_checks["Spec.w"])
 
-        # Standalone source with reflexive theorem and strict-implicit binders.
         v_sa = oracle.analyze_lean_source(
             "theorem bad_refl (x : Nat) : x = x := rfl\n"
             "def f {a : Nat} ⦃b : Nat⦄ [BEq Nat] (c : Nat) : Nat := c\n")
         self.assertIn("REFLEXIVE_CONCLUSION", _codes(v_sa))
 
     def test_extra_edge_branches_for_complete_coverage(self) -> None:
-        # `forall` with `: Nat` before comma in free-occurrence counter.
         self.assertEqual(
             oracle.count_unshadowed_free_occurrences("∀ x : Nat, x + y", "y"),
             1)
-        # Cyclic mutual helper reference check visits already-seen nodes.
         cyc_helpers = {
             "h1": (("x",), "h2 x + h2 x"),
             "h2": (("x",), "h1 x"),
@@ -1252,21 +1235,15 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
             helper_defs=cyc_helpers,
         )
         self.assertTrue(v_cyc.mutually_non_referential)
-        # `find_depth0_colon` skips `:=` before finding `:`.
         self.assertEqual(lean_syntax_decls.find_depth0_colon("a := b : c"), 7)
-        # `split_top_let` with parenthesized type annotation `(T)` before `:=`.
         self.assertEqual(
             lean_syntax_expr.split_top_let("let x : (Option Nat) := none; x"),
             ("x", "none", "x"),
         )
-        # `split_top_level_apps` with trailing whitespace after parens.
         self.assertEqual(oracle.split_top_level_apps("f   "), ("f",))
-        # Empty `structure` reaching EOF without `where`/`|`.
         _, s_errs = oracle.scan_banned_patterns("structure Bare : Prop")
         self.assertEqual([e.code for e in s_errs], ["BANNED_PROP_WRAPPER"])
-        # Empty `inline_trivial_aliases` after paren stripping `()`.
         self.assertEqual(oracle.inline_trivial_aliases("()", {}), "")
-        # Reflexive theorem passed to differential validator audit witness pair.
         v_r = oracle.validate_lean_differential_spec(
             "abbrev P (x : Nat) : Prop := True\n"
             "abbrev R (x : Nat) (o : Nat) : Prop := o > x\n"
@@ -1287,7 +1264,6 @@ class TestDifferentialAndEquivalenceSpecs(unittest.TestCase):
         )
         self.assertIn("REFLEXIVE_CONCLUSION", _codes(v_r))
         self.assertIn("WITNESS_ROOT_SPINE_MISMATCH", _codes(v_r))
-        # Multi-arg trailing-whitespace header inside `parse_theorem_telescope`.
         self.assertEqual(
             oracle.parse_theorem_telescope("∀ (x : Nat)  , True").arity, 1)
         self.assertEqual(
@@ -1866,7 +1842,6 @@ class TestAdversarialHardeningRegressions(unittest.TestCase):
         )
 
     def test_bot_review_match_arm_infix_and_contract_remediation(self) -> None:
-        # 1. `let`/`fun` binder in arm 1 does not leak into arm 2.
         norm_let = oracle.alpha_normalize_lean_expr(
             "match x with | some a => let t := a in t | none => a", ("x",))
         self.assertEqual(norm_let.split("=>")[-1].strip(), "a")
@@ -1874,7 +1849,6 @@ class TestAdversarialHardeningRegressions(unittest.TestCase):
             "match x with | some a => fun b => a | none => b", ("x",))
         self.assertEqual(norm_fun.split("=>")[-1].strip(), "b")
 
-        # 2. Infix `+` (Nat.succ) and `::` (List.cons) match patterns bind LHS.
         self.assertEqual(
             oracle.count_unshadowed_free_occurrences(
                 "match n with | x + 1 => x | 0 => 0", "x"), 0)
@@ -1885,7 +1859,6 @@ class TestAdversarialHardeningRegressions(unittest.TestCase):
             "match xs with | x :: rest => x | [] => 0", ("xs",))
         self.assertNotIn(" x ", alpha_cons)
 
-        # 3. Contract violations include param index/types and remediation.
         pre = oracle.LeanPrintDecl("def", "P", "Nat → Prop", "fun _ => True")
         post = oracle.LeanPrintDecl("def", "R", "Bool → Bool → Prop",
                                     "fun _ _ => False")

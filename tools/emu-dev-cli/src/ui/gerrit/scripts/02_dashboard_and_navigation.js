@@ -760,19 +760,16 @@
       return saveConflictCache(false);
     }
 
-    // 1. Direct bundle properties
     if (bundle && bundle.mergeable === false) return saveConflictCache(true);
     if (bundle && bundle.contains_git_conflicts) return saveConflictCache(true);
     if (bundle && Array.isArray(bundle.conflicts) && bundle.conflicts.length > 0) return saveConflictCache(true);
     if (bundle && bundle.mergeable_info && bundle.mergeable_info.mergeable === false) return saveConflictCache(true);
 
-    // 2. Direct change properties
     if (c && c.mergeable === false) return saveConflictCache(true);
     if (c && c.contains_git_conflicts) return saveConflictCache(true);
     if (c && cConflictsLen > 0) return saveConflictCache(true);
     if (c && c.mergeable_info && c.mergeable_info.mergeable === false) return saveConflictCache(true);
 
-    // 3. State cache lookups (mergeabilityByCl and diffsByCl)
     if (num > 0) {
       if (cachedMerge) {
         if (cachedMerge.mergeable === false || cachedMerge.contains_git_conflicts || mConflictsLen > 0) {
@@ -787,13 +784,11 @@
       }
     }
 
-    // 4. Status attribute
     const stUpper = String((c && c.status) || "").toUpperCase();
     if (stUpper === "CONFLICT" || stUpper === "MERGE_CONFLICT") {
       return saveConflictCache(true);
     }
 
-    // 5. Submit Requirements (PolyGerrit & synthesized)
     for (const req of reqs) {
       if (!req || typeof req !== "object") continue;
       const reqStatus = String(req.status || "").toUpperCase();
@@ -1265,7 +1260,6 @@
     };
   }
 
-  // Static contract tokens: class="cl-select-checkbox" class="group-select-checkbox" id="queueBatchStrip" id="btnSubmitCl" <span class="pg-col-label-center pg-col-v" title="Verified">V</span> class="pg-cell-label pg-col-v"
   function renderCommitSubmitButtonHtml(c) {
     const t = (c && (c._loopSubmitTarget || c._renderPassSubmitTarget)) || computeCommitSubmitTarget(c);
     const isBusy = Boolean(state.submittingInFlight || state.queueLoading);
@@ -1273,7 +1267,6 @@
   }
 
   function renderBatchSubmitButtonHtml(checkedNums) {
-    /* id="btnBatchSubmitCls" */
     const t = computeBatchSubmitTarget(checkedNums);
     const isBusy = Boolean(state.submittingInFlight || state.queueLoading);
     return AemuGerritReact.renderBatchSubmitButtonHtml(t, isBusy);
@@ -3643,4 +3636,3 @@
       }
     }
   }
-

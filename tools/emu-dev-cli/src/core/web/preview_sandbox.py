@@ -47,7 +47,6 @@ from core.web.preview_sandbox_tokenizer import (
 
 PREVIEW_SANDBOX_SCRIPT_TAG: str = '<script src="/preview_sandbox.js"></script>'
 
-# Single source of truth sourced directly from `whatwg_sandbox_spec.json`.
 SANDBOX_CSP_POLICY: str = load_whatwg_sandbox_spec().csp_policy
 
 _HTML_EXTS: frozenset[str] = frozenset({".html", ".htm", ".xhtml"})

@@ -168,8 +168,6 @@ class FaultEnvelopeAndRefusalTest(unittest.TestCase):
             base = Path(tmp)
             cli_src = build_minimal_cli_src(base / "cli_src")
 
-            # Subcase A: symlinked plugin-root file (hooks.json) invalidates
-            # stamp even when dest already had a prior valid hooks.json.
             src_root_sym = build_standard_reconciliation_fixture(
                 base / "src_root_sym",
                 include_unlisted=False,
@@ -209,8 +207,6 @@ class FaultEnvelopeAndRefusalTest(unittest.TestCase):
             self.assertEqual(st_root["refresh_due"], pb.REFRESH_DUE)
             self.assertEqual(st_root["refresh_reason"], "stamp_invalidated")
 
-            # Subcase B: symlinked file inside active skill dir invalidates
-            # stamp; replacing with regular file + reinstall converges cleanly.
             src_sk_sym = build_standard_reconciliation_fixture(
                 base / "src_sk_sym",
                 include_unlisted=False,
@@ -275,7 +271,6 @@ class FaultEnvelopeAndRefusalTest(unittest.TestCase):
             )
             cli_src = build_minimal_cli_src(base / "cli_src")
             dest = base / "plugins" / "aemu-harness"
-            # Unlisted stray symlink directly under src/skills/ is ignored.
             if can_create_symlinks():
                 os.symlink(
                     base / "dangling_src_entry",
@@ -292,7 +287,6 @@ class FaultEnvelopeAndRefusalTest(unittest.TestCase):
                 )["installed"])
             self.assertFalse((dest / "skills" / "dangling_stray_link").exists())
 
-            # listdir fault on src_dir/skills/alpha aborts cleanly.
             unreadable_subdir_fs = replace(
                 pb.DEFAULT_FS,
                 listdir=make_raising(
@@ -319,7 +313,6 @@ class FaultEnvelopeAndRefusalTest(unittest.TestCase):
             self.assertEqual(st_sub["stamp_kind"], "invalidated")
             self.assertEqual(st_sub["refresh_due"], pb.REFRESH_DUE)
 
-            # lstat fault on a file inside src_dir/skills/alpha aborts too.
             child_lstat_fs = replace(
                 pb.DEFAULT_FS,
                 lstat=make_raising(

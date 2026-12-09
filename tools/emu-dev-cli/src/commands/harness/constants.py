@@ -62,14 +62,10 @@ class LedgerEventKind(str, Enum):
 SIDE_CAR_DIR_NAME: str = "aemu_harness_ui"
 DEFAULT_LS_ADDRESS: str = "localhost:5387"
 
-# Maximum number of automatic Stop-hook continuations for an active workflow
-# before yielding control back to the user to prevent infinite loops.
 MAX_STOP_CONTINUATIONS: int = 3
 
-# Maximum number of recent hook events retained per conversation ledger.
 MAX_LEDGER_EVENTS: int = 50
 
-# Jetski tool name sets shared across guardrails and terminal title hooks.
 SHELL_COMMAND_TOOL_NAMES: frozenset[str] = frozenset({
     "run_command",
     "run_shell_command",
@@ -83,7 +79,6 @@ FILE_EDIT_TOOL_NAMES: frozenset[str] = frozenset({
     "write_to_file",
 })
 
-# Regex patterns for command inspection in PreToolUse / PostToolUse
 GIT_COMMIT_MSG_FLAG_PATTERN: re.Pattern[str] = re.compile(
     r"(?:^|\s)-m\s+(?:\$'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|'([^']*)'|(\S+))"
 )
@@ -160,9 +155,6 @@ GIT_C_FLAG_PATTERN: re.Pattern[str] = re.compile(rf"(?:^|\s)-C\s+{_QUOTED_ARG_RE
 REPO_FLAG_PATTERN: re.Pattern[str] = re.compile(
     rf"(?:^|\s)--repo(?:-dir)?(?:=|\s+){_QUOTED_ARG_RE}"
 )
-# The following patterns are matched against a single top-level command segment (see
-# `core.shell_segments.iter_command_segments`), so quoted mentions such as `grep "bazel test"`
-# or `git commit -m "... git commit ..."` never match.
 _SEGMENT_ENV_PREFIX_RE: str = r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
 
 
@@ -205,7 +197,6 @@ WORKFLOW_STATE_FLAG_PATTERN: re.Pattern[str] = re.compile(
     r"--state(?:=|\s+)([a-zA-Z0-9_-]+)"
 )
 
-# Source-code guardrail patterns for write_file / edit_file
 RAW_CC_BINARY_BLOCK_PATTERN: re.Pattern[str] = re.compile(
     r"(?<!with_manifest\s)\bcc_binary\s*\(([^)]*)\)", re.DOTALL
 )
@@ -230,9 +221,6 @@ GRPC_MANUAL_STATUS_SWITCH_PATTERN: re.Pattern[str] = re.compile(
     r"|\bTo(?:Grpc|Absl)Status\s*\()",
     re.DOTALL,
 )
-# `absl::{MutexLock,ReaderMutexLock,WriterMutexLock,ReleasableMutexLock} name(&mu...)`,
-# with or without the `absl::` qualifier. `MutexLockMaybe` never matches: the class name
-# must be followed by whitespace and a variable name.
 ABSL_MUTEX_LOCK_BY_POINTER_PATTERN: re.Pattern[str] = re.compile(
     r"\b(?:absl::)?((?:Reader|Writer|Releasable)?MutexLock)\s+\w+\s*[({]\s*&(?!&)"
 )
@@ -240,5 +228,4 @@ CPP_COMMENT_PATTERN: re.Pattern[str] = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTA
 ABSEIL_BAZEL_DEP_VERSION_PATTERN: re.Pattern[str] = re.compile(
     r'bazel_dep\(\s*name\s*=\s*"abseil-cpp"\s*,\s*version\s*=\s*"(\d{8})\.'
 )
-# First Abseil LTS (20250814.0) whose MutexLock family takes `absl::Mutex&`.
 ABSL_MUTEX_LOCK_REFERENCE_MIN_LTS: int = 20250814

@@ -84,8 +84,6 @@ def find_bundled_plugin_source_dir(
         if not explicit_str:
             return None
         for cand in candidate_plugin_dirs_for_root(Path(explicit_str)):
-            # Use lexists so broken-symlink or directory `plugin.json` entries
-            # reach strict validation.
             if os.path.lexists(cand / "plugin.json"):
                 return cand
         return None
@@ -173,7 +171,6 @@ def enable_plugin_and_sidecar_in_config(
                 entry["enabled"] = True
         fs.write_text(config_json, json.dumps(data, indent=2) + "\n")
     except (OSError, ValueError, TypeError, RecursionError):
-        # Best-effort so a corrupt or read-only user config never fails install.
         pass
 
 

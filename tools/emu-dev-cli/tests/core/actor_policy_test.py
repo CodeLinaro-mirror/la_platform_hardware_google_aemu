@@ -197,7 +197,7 @@ class HostPrincipalResolutionTest(unittest.TestCase):
             (1000, "bad/name"),
             (1000, "bad\nname"),
             (1000, ".."),
-            (True, "alice"),  # bool must not coerce to int UID 1
+            (True, "alice"),
         ]
         for raw_uid, raw_name in cases:
             res = resolve_host_principal(
@@ -272,51 +272,42 @@ class CredentialProbeTest(unittest.TestCase):
             root = Path(tmp)
             roots = CredentialProbeRoots.for_testing(root)
 
-            # LOAS2 cache (`loas-<p>/cookies/<p>.loas2credentials`)
             _write_file(
                 root / "run_credentials_cache" / "loas-groupagent-emu" /
                 "cookies" / "groupagent-emu.loas2credentials",
                 "SECRET_LOAS_BYTES",
             )
-            # Empty file must be ignored.
             _write_file(
                 root / "run_credentials_cache" / "loas-stale-empty" /
                 "cookies" / "stale-empty.loas2credentials",
                 "",
             )
-            # Numeric UID directory (`loas-2000`) must NOT create human "2000".
             _write_file(
                 root / "var_run_credentials_cache" / "loas-2000" / "cookies" /
                 "corpagent-eng-bot.loas2credentials",
                 "data",
             )
-            # Direct file in `/run/credentials-cache/loas-<p>.loas2credentials`.
             _write_file(
                 root / "run_credentials_cache" /
                 "loas-directuser.loas2credentials",
                 "data",
             )
-            # Sandbox dir with opaque tag must NOT treat `abc123` as human!
             _write_file(
                 root / "run_credentials_cache" / "sandbox-abc123" / "cookies" /
                 "groupagent-sbox.loas2credentials",
                 "data",
             )
-            # Sandbox dir with role prefix records that role too.
             _write_file(
                 root / "run_credentials_cache" / "sandbox-groupagent-tag" /
                 "groupagent-tag.loas2credentials",
                 "data",
             )
-            # `/run/ccache/loas-*` file + folder containing raw file.
             _write_file(root / "run_ccache" / "loas-ccacheuser", "tok")
             _write_file(
                 root / "run_ccache" / "loas-corpagent-lean-a" / "ticket",
                 "tok",
             )
-            # `$TMPDIR/loas-*`
             _write_file(root / "tmp" / "loas-tmpuser.ccache", "tok")
-            # Env LOAS2 files
             corp_env = _write_file(
                 root / "env_loas" / "corpagent-eng-env.loas2credentials",
                 "tok",
@@ -326,7 +317,6 @@ class CredentialProbeTest(unittest.TestCase):
                 "raw.bin",
                 "tok",
             )
-            # SSO bound ticket
             _write_file(
                 root / "var_run_ccache" / "sso-groupagent-sso" / "ticket.bound",
                 "ticket",
@@ -335,12 +325,10 @@ class CredentialProbeTest(unittest.TestCase):
                 root / "var_run_ccache" / "sso-empty" / "ticket.bound",
                 "",
             )
-            # Capsule LFA role file (`role=...` with comments)
             _write_file(
                 root / "capsule" / "lfa_role",
                 "# capsule comment\nignored=foo\nrole=groupagent-emu@google.com\n",
             )
-            # GoB `.gitcookies`
             cookies_text = (
                 "# comment line\n\n"
                 "short\tline\n"
@@ -446,11 +434,9 @@ class CredentialProbeTest(unittest.TestCase):
             self.assertEqual(dflt_env_home.gitcookies_path,
                              root / "eh" / ".gitcookies")
 
-            # Fallback to Path.home() when HOME is unset.
             dflt_path_home = CredentialProbeRoots.default(env={})
             self.assertIsNotNone(dflt_path_home.gitcookies_path)
 
-            # Non-existent env LOAS2 file, non-sso sibling dir, comments-only lfa_role.
             _write_file(root / "var_run_ccache" / "other_dir" / "ticket.bound",
                         "t")
             _write_file(root / "capsule" / "lfa_role", "# only comments\n\n")
@@ -462,7 +448,6 @@ class CredentialProbeTest(unittest.TestCase):
             self.assertEqual(ev_missing.env_loas_principals, ())
             self.assertEqual(ev_missing.sso_principals, ())
 
-            # Self-referential symlink cycle (`ELOOP` -> `OSError`) fails safely.
             loop_dir = root / "loop_ccache"
             loop_link = root / "eloop_entry"
             try:
@@ -534,7 +519,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             roots = CredentialProbeRoots.for_testing(root)
             uid_fn = lambda: (2000, "groupagent-emu")
 
-            # Missing credentials -> can_mutate_remote=False, ENFORCE stays locked
             no_cred = resolve_actor_policy(env={},
                                            uid_provider=uid_fn,
                                            probe_roots=roots)
@@ -542,7 +526,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertFalse(no_cred.can_mutate_remote)
             self.assertEqual(no_cred.state_gate_mode, StateGateMode.ENFORCE)
 
-            # Own LOAS2 credential, zero human credentials -> autonomous!
             _write_file(
                 root / "run_credentials_cache" / "loas-groupagent-emu" /
                 "cookies" / "groupagent-emu.loas2credentials",
@@ -556,7 +539,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertEqual(active.policy_tier, "autonomous_agent")
             self.assertEqual(active.state_gate_mode, StateGateMode.ENFORCE)
 
-            # Conflicting LFA role -> drops can_mutate_remote, keeps ENFORCE
             lfa = _write_file(root / "capsule" / "lfa_role",
                               "groupagent-other\n")
             mismatch = resolve_actor_policy(env={},
@@ -566,7 +548,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertEqual(mismatch.state_gate_mode, StateGateMode.ENFORCE)
             lfa.unlink()
 
-            # Co-present planted `$TMPDIR/loas-alice` -> drops mutation ONLY
             _write_file(root / "tmp" / "loas-alice", "planted")
             co = resolve_actor_policy(env={},
                                       uid_provider=uid_fn,
@@ -610,7 +591,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertTrue(lean.can_mutate_remote)
             self.assertEqual(lean.state_gate_mode, StateGateMode.ADVISORY)
 
-            # Adding an active eng role cred escalates to ENFORCE.
             _write_file(
                 root / "var_run_ccache" / "sso-groupagent-x" / "ticket.bound",
                 "t",
@@ -628,7 +608,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             root = Path(tmp)
             roots = CredentialProbeRoots.for_testing(root)
 
-            # Clean root container with zero role creds: AMBIGUOUS, False, ADV
             root_clean = resolve_actor_policy(env={},
                                               uid_provider=lambda: (0, "root"),
                                               probe_roots=roots)
@@ -637,7 +616,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertFalse(root_clean.can_mutate_remote)
             self.assertEqual(root_clean.state_gate_mode, StateGateMode.ADVISORY)
 
-            # `sudo -E` from engineering role agent locks ENFORCE even sans cred
             sudo_eng = resolve_actor_policy(
                 env={"SUDO_UID": "2000"},
                 uid_provider=lambda: (0, "root"),
@@ -649,7 +627,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertFalse(sudo_eng.can_mutate_remote)
             self.assertEqual(sudo_eng.state_gate_mode, StateGateMode.ENFORCE)
 
-            # `SUDO_UID` set while effective user is itself `groupagent-*`
             sudo_self = resolve_actor_policy(
                 env={"SUDO_UID": "1001"},
                 uid_provider=lambda: (2000, "groupagent-emu"),
@@ -659,7 +636,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertEqual(sudo_self.state_gate_mode, StateGateMode.ENFORCE)
             self.assertFalse(sudo_self.can_mutate_remote)
 
-            # Malformed SUDO_UID paired with non-eng role cred -> ENFORCE
             _write_file(root / "capsule" / "lfa_role", "corpagent-lean-bot\n")
             malformed_sudo = resolve_actor_policy(
                 env={"SUDO_UID": "bad-uid"},
@@ -670,7 +646,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertEqual(malformed_sudo.state_gate_mode,
                              StateGateMode.ENFORCE)
 
-            # Root with co-present human `$TMPDIR/loas-alice` AND eng role cred
             _write_file(root / "tmp" / "loas-alice", "planted")
             _write_file(
                 root / "home" / ".gitcookies",
@@ -682,7 +657,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertFalse(root_eng.can_mutate_remote)
             self.assertEqual(root_eng.state_gate_mode, StateGateMode.ENFORCE)
 
-            # Windows / missing `os.getuid` (`uid_provider -> (None, None)`)
             win_eng = resolve_actor_policy(env={},
                                            uid_provider=lambda: (None, None),
                                            probe_roots=roots)
@@ -733,7 +707,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
                                            state_gate_mode="enforce")
         self.assertEqual(from_str.state_gate_mode, StateGateMode.ENFORCE)
 
-        # Relaxation and conflicting override attempts MUST raise UsageError.
         with self.assertRaises(UsageError):
             human.with_overrides(can_mutate_remote=True)
         with self.assertRaises(UsageError):
@@ -749,7 +722,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
         with self.assertRaises(UsageError):
             human.with_overrides(state_gate_mode="BOGUS")
 
-        # Exact type checks and frozen dataclass enforcement.
         p = human.principal
         with self.assertRaises(TypeError):
             ActorPolicy("human", False, StateGateMode.ADVISORY,
@@ -816,7 +788,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
         agent = ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
         self.assertTrue(agent.can_review_gerrit)
 
-        # Narrowing two distinct unlocked HUMAN policies keeps interactive review enabled.
         human_other = ActorPolicy.for_testing()
         self.assertTrue(resolve_repo_actor_policy(human, human_other).can_review_gerrit)
         self.assertFalse(resolve_repo_actor_policy(human, human_other).remote_mutation_disabled)
@@ -862,7 +833,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             human.require_remote_mutation("chat ping")
         self.assertEqual(auth_cm.exception.error_code, ERROR_CODE_POLICY_DENIED)
 
-        # Under ADVISORY, bypass env vars & flags are permitted.
         bypass_env = {
             ENV_SKIP_REVIEW_SWARM: "1",
             ENV_ALLOW_REVIEW_FINDINGS: "1",
@@ -876,7 +846,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
         )
         human.validate_no_gate_bypass(env=bypass_env, skip_review_swarm=True)
 
-        # Under ENFORCE, falsy SKIP/ALLOW values are fine; any active fails.
         enforced = human.with_overrides(enforce_formal_state_gate=True)
         safe_env = {
             ENV_SKIP_REVIEW_SWARM: "0",
@@ -950,7 +919,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
                 frozenset({"groupagent-emu", "corpagent-eng-ci"}),
             )
 
-            # Ambiguous UID MUST lock ENFORCE from `loas-groupagent-*` cred.
             amb = resolve_actor_policy(
                 env={ENV_LOAS2_CORP_CREDENTIALS: str(env_eng)},
                 uid_provider=lambda: (0, "root"),
@@ -971,7 +939,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertIn("groupagent-emu", ev.role_principals)
             self.assertFalse(ev.has_active_role_cred("groupagent-emu"))
 
-            # Matching lfa_role without active LOAS2/SSO/gitcookies fails closed.
             pol = resolve_actor_policy(
                 env={},
                 uid_provider=lambda: (2000, "groupagent-emu"),
@@ -980,7 +947,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertFalse(pol.can_mutate_remote)
             self.assertEqual(pol.state_gate_mode, StateGateMode.ENFORCE)
 
-            # Adding an active transport cred enables remote mutation.
             _write_file(
                 root / "var_run_ccache" / "sso-groupagent-emu" / "ticket.bound",
                 "t",
@@ -1009,7 +975,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             ev = probe_credentials(roots=roots, env={})
             self.assertEqual(ev.gitcookies_principals, ("groupagent-ok",))
 
-            # Windows-style USERPROFILE / TEMP fallback.
             win_roots = CredentialProbeRoots.default(env={
                 "USERPROFILE": str(root / "winhome"),
                 "TEMP": str(root / "wintemp"),
@@ -1018,7 +983,6 @@ class ActorPolicyLatticeTest(unittest.TestCase):
             self.assertEqual(win_roots.gitcookies_path,
                              root / "winhome" / ".gitcookies")
 
-            # Unguarded `is_dir()` raising PermissionError must not crash probe.
             from unittest.mock import patch
 
             _write_file(root / "run_credentials_cache" / "loas-alice" / "f",

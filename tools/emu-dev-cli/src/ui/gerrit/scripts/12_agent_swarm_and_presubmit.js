@@ -455,7 +455,6 @@
     if (diffScrollEl._hasCodeSelectionListeners) return;
     diffScrollEl._hasCodeSelectionListeners = true;
 
-    // Gutter drag selection start
     diffScrollEl.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
       const lnEl = (event.target && event.target.closest) ? event.target.closest(".ln") : null;
@@ -1645,7 +1644,6 @@
       });
       syncSwarmIndicatorsOnly();
     } catch (_err) {
-      // Ignore transient network hiccups during local status polling
     }
   }
 
@@ -4002,7 +4000,6 @@
         : "";
       rowsHtml = `${appRowsHtml}${naToggleRowHtml}${naRowsHtml}`;
     } else {
-      // Fallback to Code-Review + Presubmit-Verified
       const crSat = isClCrSatisfied(c);
       const pv = getClPresubmitDisplay(c);
       const pvScore = Number(c.presubmit_score || 0);
@@ -4313,4 +4310,3 @@
     window.renderPgSrAuditContent = renderPgSrAuditContent;
     window.renderPgSrAuditCardHtml = renderPgSrAuditCardHtml;
   }
-

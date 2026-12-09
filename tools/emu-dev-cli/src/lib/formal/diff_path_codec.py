@@ -171,9 +171,6 @@ def _sanitize_path(raw: str, *, allow_dev_null: bool) -> str:
             error_code="INVALID_DIFF_PATH",
             remediation="Remove NUL/newline bytes from the diff header path.",
         )
-    # Reject literal backslashes inside decoded diff paths so a POSIX filename
-    # containing `\` cannot collide with a directory separator `/` after
-    # cross-platform path normalization (`validate_relative_repo_path`).
     if "\\" in raw:
         raise FormalGateError(
             f"Diff path contains literal backslash {raw!r}.",
@@ -307,7 +304,6 @@ def parse_diff_git_header_info(line: str) -> tuple[str, str, bool]:
                 "Quote the full path token or omit raw quotes.")
         return _pair_prefixed(old_tok, tail)
     if rest.endswith('"') and ' "' in rest:
-        # Take the first ' "' boundary so `a/x "b/y" "b/z"` fails trailing text.
         split_idx = rest.find(' "')
         old_raw = rest[:split_idx]
         if '"' in old_raw:

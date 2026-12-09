@@ -795,7 +795,6 @@ class FakeGitService(GitService):
         cmd_tuple = ("git", *(str(a) for a in args))
         self.recorded_commands.append(cmd_tuple)
 
-        # Allow explicit queued/prefix overrides in self.process_runner if configured.
         if self.process_runner.has_override_for(cmd_tuple):
             return self.process_runner.run(
                 cmd_tuple, cwd=cwd, env=env, timeout_sec=timeout_sec, check=check

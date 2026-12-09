@@ -285,7 +285,6 @@ def _collect_refs_with_index(
         elif "." in sym:
             head, _, tail = sym.partition(".")
             last = sym.rsplit(".", 1)[-1]
-            # Generalized dot notation (`x.method`) uses a lowercase base.
             if head and head[0].islower() and last in by_suffix:
                 found.update(by_suffix[last])
             elif head and head[0].islower() and tail in by_suffix:

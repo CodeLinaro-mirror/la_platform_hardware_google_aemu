@@ -33,7 +33,6 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
-# Ensure src/ is in sys.path
 SRC_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"
 )
@@ -178,16 +177,13 @@ class InstallerTest(unittest.TestCase):
                     source_dir=str(fake_src),
                 )
 
-            # Check that release binary exists
             release_bin_name = "emu-dev-cli.exe" if platform.system().lower() == "windows" else "emu-dev-cli"
             installed_release_bin = fake_release_dir / release_bin_name
             self.assertTrue(installed_release_bin.exists())
 
-            # Check that python files were copied to lib/
             installed_main = fake_release_dir / "lib" / "__main__.py"
             self.assertTrue(installed_main.exists())
 
-            # Verify that HTML templates (e.g. templates/gerrit_ui_polygerrit.html) are also copied
             (fake_src / "templates").mkdir(parents=True, exist_ok=True)
             (fake_src / "templates" / "gerrit_ui_polygerrit.html").write_text(
                 "<!DOCTYPE html><title>测试_🚀_é</title>\n", encoding="utf-8"
@@ -208,7 +204,6 @@ class InstallerTest(unittest.TestCase):
             self.assertTrue(installed_tpl.is_file())
             self.assertIn("测试_🚀_é", installed_tpl.read_text(encoding="utf-8"))
 
-            # Check that launcher wrapper destination exists
             self.assertTrue(dest_launcher.exists())
             self.assertTrue((fake_release_dir / "version.json").is_file())
 
@@ -275,7 +270,6 @@ class InstallerTest(unittest.TestCase):
                 verbose=False,
             )
 
-            # Should complete with successful exit code 0
             with patch(
                 "commands.update_cmd.get_release_package_directory",
                 return_value=str(tmp_path / "release"),
@@ -283,14 +277,12 @@ class InstallerTest(unittest.TestCase):
                 res = run_update_cmd(args)
             self.assertEqual(res.exit_code, 0)
 
-            # Verify Bazel build was executed
             mock_subproc.assert_called_once()
             call_cmd = mock_subproc.call_args[0][0]
             self.assertEqual(call_cmd[0], "bazel")
             self.assertEqual(call_cmd[1], "build")
             self.assertIn(BAZEL_TARGET, call_cmd)
 
-            # Verify resolve and install were invoked
             mock_resolve.assert_called_once_with(
                 str(tmp_path), BAZEL_TARGET, "emu-dev-cli"
             )
@@ -350,7 +342,6 @@ class InstallerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir).resolve()
 
-            # Create a template file in hardware/google/aemu/agents/AGENTS.md
             template_agents_dir = root / "hardware" / "google" / "aemu" / "agents"
             template_agents_dir.mkdir(parents=True, exist_ok=True)
             legacy_agents_content = "# Legacy AEMU Agentic Workflow\n"
@@ -358,11 +349,9 @@ class InstallerTest(unittest.TestCase):
                 legacy_agents_content, encoding="utf-8"
             )
 
-            # Create matching root AGENTS.md
             root_agents_md = root / "AGENTS.md"
             root_agents_md.write_text(legacy_agents_content, encoding="utf-8")
 
-            # Create a legacy .gemini/agents/evolver.md matching a known template
             template_gemini_agents = template_agents_dir / ".gemini" / "agents"
             template_gemini_agents.mkdir(parents=True, exist_ok=True)
             legacy_evolver_content = "# Role: Evolution Engine\n"
@@ -375,19 +364,16 @@ class InstallerTest(unittest.TestCase):
             matching_evolver = gemini_dir / "agents" / "evolver.md"
             matching_evolver.write_text(legacy_evolver_content, encoding="utf-8")
 
-            # Create a user-customized file in .gemini/agents/my_custom_agent.md
             custom_agent = gemini_dir / "agents" / "my_custom_agent.md"
             custom_agent.write_text("# User Custom Agent - DO NOT DELETE\n", encoding="utf-8")
 
             res = cleanup_legacy_workspace_files(root)
 
-            # Matching legacy files should be removed
             self.assertFalse(root_agents_md.exists())
             self.assertFalse(matching_evolver.exists())
             self.assertIn("AGENTS.md", res["removed_files"])
             self.assertIn(".gemini/agents/evolver.md", res["removed_files"])
 
-            # Custom file must be preserved
             self.assertTrue(custom_agent.exists())
             self.assertIn(".gemini/agents/my_custom_agent.md", res["kept_files"])
 
@@ -2647,7 +2633,6 @@ class InstallerTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir).resolve()
-            # 1. CPython 3.11 post-scandir FileNotFoundError and writable-dir os.unlink.
             rc._force_remove_readonly(
                 os.rmdir,
                 str(root / "already_gone"),
@@ -2666,7 +2651,6 @@ class InstallerTest(unittest.TestCase):
             if not can_create_symlinks():
                 return
 
-            # 2. src -> dst -> target symlink chain must not clobber dst/src.
             target_file = root / "real_target.txt"
             target_file.write_text("keep_me", encoding="utf-8")
             dst_link = root / "mid_link"
@@ -2678,7 +2662,6 @@ class InstallerTest(unittest.TestCase):
             self.assertTrue(dst_link.is_symlink())
             self.assertEqual(src_link.read_text(encoding="utf-8"), "keep_me")
 
-            # 3. copy_src_to_release_lib when release_lib_dir is a symlink to src_dir.
             repo_root = root / "repo"
             src_dir = repo_root / "src"
             src_dir.mkdir(parents=True)
@@ -2706,7 +2689,6 @@ class InstallerTest(unittest.TestCase):
             self.assertTrue((src_dir / "mod.py").is_file())
             self.assertFalse((src_dir / "workflows").exists())
 
-            # 4. Windows directory symlink passed to os.unlink in _force_remove_readonly.
             win_target = root / "win_dir_target"
             win_target.mkdir()
             win_dir_link = root / "win_dir_link"

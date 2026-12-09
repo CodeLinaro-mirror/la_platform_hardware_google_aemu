@@ -40,7 +40,6 @@ from core.shell_lexer_util import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Immutable table of single-character ANSI-C `$'...'` escape replacements.
 _ANSI_SIMPLE_ESCAPES: Final[Mapping[str, str]] = MappingProxyType({
     '"': '"',
     "'": "'",
@@ -92,7 +91,6 @@ def _decode_unicode_escape(
     if end == pos:
         return (pos, "\\" + esc_char)
     codepoint = int(inner[pos:end], 16)
-    # Reject lone UTF-16 surrogates and values above Unicode max (0x10FFFF).
     if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
         collector.add(
             "invalid_unicode_escape",
@@ -119,8 +117,6 @@ def _frame_ansi_c_inner(source: str, body_start: int) -> tuple[int, str, bool]:
         if ch == "'":
             return (pos + 1, source[body_start:pos], False)
         if ch == "\\":
-            # Every `\\.` pair consumes two raw chars during framing; a lone
-            # trailing backslash stops at EOF and triggers unterminated quote.
             pos += 2 if pos + 1 < length else 1
             continue
         pos += 1
@@ -159,7 +155,6 @@ def _decode_ansi_c_body(
             limit = min(length, pos + 2)
             while oct_end < limit and inner[oct_end] in _OCT_DIGITS:
                 oct_end += 1
-            # Bash truncates 3-digit octal literals (e.g. `\401`) to one byte.
             out.append(chr(int(esc + inner[pos:oct_end], 8) & 0xFF))
             pos = oct_end
         elif esc == "x":
@@ -187,18 +182,14 @@ def _decode_ansi_c_body(
             ctrl = inner[pos]
             pos += 1
             if ctrl == "\\":
-                # Bash `ansicstr`: `\c\\` collapses to `\x1c` while `\c\'`
-                # yields `\x1c'` (so skip a second `\` only, never `'`).
                 if pos < length and inner[pos] == "\\":
                     pos += 1
                 out.append("\x1c")
             elif ctrl == "?":
                 out.append("\x7f")
             elif "a" <= ctrl <= "z":
-                # ASCII-only fold: avoids `ord('ß'.upper())` -> `TypeError`.
                 out.append(chr((ord(ctrl) - 32) ^ 0x40))
             elif ord(ctrl) < 0x80:
-                # POSIX/Bash TOCTRL flips bit 6 (e.g. `\c@` -> `\x00`).
                 out.append(chr(ord(ctrl) ^ 0x40))
             else:
                 out.append("\\c" + ctrl)

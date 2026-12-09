@@ -204,7 +204,6 @@ class CommitPathAnalysisUnitTest(unittest.TestCase):
                     msg=expr,
                 )
 
-        # Benign comparisons must not false-positive on `HOME`.
         for benign in (
                 "echo $(( HOME == 1 ))",
                 "echo $(( HOME != 1 ))",
@@ -258,7 +257,6 @@ class CommitPathAnalysisUnitTest(unittest.TestCase):
                     msg=benign,
                 )
 
-        # `IFS` arithmetic and `[[ ... ]]` checks.
         for ifs_expr in (
                 "[[ 0 -eq ++IFS ]]",
                 "trap 'IFS=:' DEBUG",
@@ -319,7 +317,6 @@ class CommitPathAnalysisUnitTest(unittest.TestCase):
         self.assertEqual(base_var_name("ARR[0]"), "ARR")
         self.assertIsNone(expand_home_tilde_or_none("~+/a", False))
         self.assertIsNone(expand_home_tilde_or_none("~/a", True))
-        # When `os.path.expanduser` returns an unexpanded `~/...`, return None.
         with mock.patch("os.path.expanduser", side_effect=lambda p: p):
             self.assertIsNone(expand_home_tilde_or_none("~/msg.txt", False))
             self.assertIsNone(
@@ -339,7 +336,6 @@ class CommitPathAnalysisUnitTest(unittest.TestCase):
         self.assertGreaterEqual(len(wrapper_prefix_tokens(sc_env.segments[0])),
                                 1)
 
-        # Non-ASCII UTF-8 `HOME` and `~/...` path resolution.
         with tempfile.TemporaryDirectory() as td:
             utf8_home = Path(td).resolve() / "täst_中文_🚀"
             expected = str(utf8_home / "msg_日本語.txt")
@@ -426,8 +422,6 @@ class CommitPathAnalysisUnitTest(unittest.TestCase):
                                          expected_gd,
                                          msg=cmd)
 
-                # Quoted `env "GIT_DIR=~/repo/.git"`, `declare +f`, and
-                # `command`/`builtin` wrappers preserve literal `~/...`.
                 for quoted_cmd in (
                         'env "GIT_DIR=~/repo/.git" git commit -m ok',
                         'export GIT_DIR=~/repo/.git; '
@@ -476,7 +470,6 @@ class CommitPathAnalysisUnitTest(unittest.TestCase):
         self.assertIn("rel", err_w)
         self.assertIn("explicit absolute path", err_w)
 
-        # Synthetic tainted `cd /d` with `env -C` relative fails closed.
         sc = scan_normalized_shell_segments(
             "cd /d /root && env -C sub git commit -m ok", initial_cwd="/tmp")
         assert sc.lex_result is not None and sc.scope_map is not None

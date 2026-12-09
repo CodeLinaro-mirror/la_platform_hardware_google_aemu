@@ -100,8 +100,6 @@ from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 MAX_SWARM_CONCURRENCY: int = 8
 COMMIT_AUDITOR_NAME: str = "commit-and-bug-auditor"
 
-# The duplication auditor's library list comes from the canonical catalog, so the prompt
-# never recommends a label or header that goldfish does not have.
 _REUSABLE_LIBS_PROMPT_LIST: str = ", ".join(
     f"`{entry['namespace']}` in `{entry['bazel_target']}` `{entry['header']}`"
     for entry in REUSABLE_LIBS_CATALOG

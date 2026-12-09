@@ -645,8 +645,6 @@ class StackPreUploadCommandTest(unittest.TestCase):
                 )
                 collector = TargetCollector(fake.git, checkout)
 
-                # Mutate remote after construction to prove commit/working-tree targets
-                # reuse the single dialect resolution captured in TargetCollector.__init__.
                 cfg.write_text(
                     base_cfg
                     + '\n[remote "goog"]\n'
@@ -831,7 +829,6 @@ class PreUploadCliTest(unittest.TestCase):
         self.assertNotIn("markdown_table", payload)
         checks = {f["check"] for f in payload["targets"][0]["findings"]}
         self.assertEqual(checks, {"commit-message", "library-reuse"})
-
 
 
 class TargetCollectorAndPreUploadIntegrationTest(unittest.TestCase):

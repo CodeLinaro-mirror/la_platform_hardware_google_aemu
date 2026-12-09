@@ -45,7 +45,6 @@ steps:
     prompt: |
       Audit '{target}' in '{repo}' (bug: '{bug-number}'). Stage all `.tla` and `.cfg` files strictly in '{formal-dir}' (`~/.cache/emu-dev-cli/formal/`); never commit or leave stray `.tla`/`.cfg` files inside '{repo}'.
       Map every state variable, action, lock/lease, and invariant to production `file:line` anchors. Use one parameterized `.tla` with `INVARIANT TypeOK` first, explicit `UNCHANGED` on every action, terminal stutter actions for deadlock checking, plus `Buggy.cfg`, `Fixed.cfg`, and a reachability witness `Reach.cfg`.
-    # Required by WorkflowStepFactory: verifier_cmd: null maps to terminal PassiveStep (DONE).
     verifier_cmd: ["python3", "-c", "import sys; sys.exit(0)"]
 
   - step: 1
@@ -53,7 +52,6 @@ steps:
     prompt: |
       Run TLC inside '{formal-dir}' with `-XX:+UseParallelGC -XX:TieredStopAtLevel=1` (`tla2tools.jar`).
       Verify `Buggy.cfg` triggers the expected violation, `Fixed.cfg` exits 0 with `distinct_states > 1`, `depth > 1`, and no deadlock, and `Reach.cfg` proves the target state is reachable. Optionally dump a `.dot` action graph and render a zero-JS `.svg` statechart to '{diagram-file}'.
-    # Required by WorkflowStepFactory: verifier_cmd: null maps to terminal PassiveStep (DONE).
     verifier_cmd: ["python3", "-c", "import sys; sys.exit(0)"]
 
   - step: 2

@@ -81,7 +81,6 @@ def check_package_paths_uniqueness(
                 owners[norm] = pkg.package_id
     if allow_nested:
         return
-    # Ancestor-segment lookup avoids ASCII ordering traps (`'-'`/`'.'` < `'/'`).
     for child_p, child_pkg in sorted(owners.items()):
         parts = child_p.split("/")
         for depth in range(1, len(parts)):

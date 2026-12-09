@@ -687,7 +687,6 @@
         continue;
       }
 
-      // Heading (# .. ####)
       const hMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
       if (hMatch) {
         flushPara();
@@ -699,7 +698,6 @@
         continue;
       }
 
-      // Blockquote (> ...)
       if (/^\s*>\s?/.test(line)) {
         flushPara();
         flushList();
@@ -709,7 +707,6 @@
         flushQuote();
       }
 
-      // List (-, *, +, •, 1.)
       const listMatch = line.match(/^(\s*)([-*+•]|\d+\.)\s+(.+)$/);
       if (listMatch) {
         flushPara();
@@ -1600,7 +1597,6 @@
       }
     }
 
-    // Dispatch attention set modifications from reply dialog
     const attnCheckboxes = Array.from(document.querySelectorAll(".pg-reply-attn-cb"));
     const attnReasonInput = document.getElementById("pgReplyAttentionReasonInput");
     const customAttnReason = attnReasonInput ? attnReasonInput.value.trim() : "";
@@ -1891,7 +1887,6 @@
     const menuW = menuEl.offsetWidth || Math.min(344, vw - 16);
     const menuH = menuEl.offsetHeight || 190;
 
-    // Right-align when there is room inside diff-pane; left-align when toolbar wraps to the left edge.
     const minPaneLeft = Math.max(8, paneLeft + 8);
     let left = (btnRect.right - menuW >= minPaneLeft)
       ? (btnRect.right - menuW)
@@ -2232,7 +2227,6 @@
       });
       showToast(`Cancelled Problem & Alternatives analysis on ag/${num}.`);
     } catch (_err) {
-      // Best-effort cancellation
     }
   }
 
@@ -2293,7 +2287,6 @@
   }
 
   function renderAiAlternativeCardHtml(num, alt) {
-    /* aiAltCard-${num}-${altId} */
     const rawAltId = String(alt.id || "alt-1");
     const attachedItemsHtml = getInlineItemsForAiAlternative(num, rawAltId)
       .map(it => renderInlineCommentCardHtml(num, it))
@@ -3008,7 +3001,6 @@
         mergeTranscriptCodeQuestions(data.questions, { silentDom: false, suppressNotifications: false });
       }
     } catch (_err) {
-      // Ignore transient poll errors
     } finally {
       if (_inFlightQuestionPollSig === pollSig) {
         _inFlightQuestionPollSig = "";
@@ -3338,7 +3330,6 @@
   function renderAgentReplyMarkdownHtml(rawReply) {
     let text = String(rawReply || "").trim();
     if (!text) return "";
-    // If an earlier turn included multiple sections separated by ---, prefer the section answering the code question
     const answerSplit = text.match(/(?:^|\n)---\s*\n+([\s\S]*Answer to Your Sidecar Code Question[\s\S]*)$/i);
     if (answerSplit) {
       text = answerSplit[1].trim();
@@ -4536,14 +4527,12 @@
     const targetLine = badgeEl ? badgeEl.getAttribute("data-line") : null;
     const isBase = badgeEl ? badgeEl.getAttribute("data-side") === "left" : false;
 
-    // Uncollapse file if file diff block is collapsed
     if (num && safeFile && typeof isPgFileCollapsed === "function" && isPgFileCollapsed(num, null, safeFile)) {
       if (typeof uncollapsePgFileDiff === "function") {
         uncollapsePgFileDiff(num, safeFile);
       }
     }
 
-    // Uncollapse commit message panel if collapsed and file is /COMMIT_MSG
     if (safeFile === "/COMMIT_MSG" && typeof isCommitMsgCollapsed === "function" && isCommitMsgCollapsed(num)) {
       if (typeof uncollapseCommitMessage === "function") {
         uncollapseCommitMessage(num);
@@ -5726,7 +5715,6 @@
       return plainResult;
     }
 
-    // Fused single-pass fast path for lines without intraline ranges or trailing whitespace errors (>90% of diff lines)
     if (!hasIntraline && trailingStart < 0) {
       const fastHtml = renderFastSyntaxLineHtml(text, langId, scheme, lineNeedsDecorate, hasTab, hasBugRef, hasNonQuoteEscape, firstQuoteIdx);
       if (lineCacheKey) {
@@ -6040,4 +6028,3 @@
     }
     syncPgExpandAllButtonState(clNum, ps);
   }
-

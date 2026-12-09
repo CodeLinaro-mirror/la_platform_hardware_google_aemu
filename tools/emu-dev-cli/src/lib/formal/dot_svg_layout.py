@@ -27,7 +27,6 @@ from lib.formal.dot_svg_types import (DotGraph, DotNode, LayoutBox, SVG_XMLNS,
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Layout spacing defaults in pixels matching Boxflow/Graphviz SVG aesthetics.
 _HEADER_BASE_HEIGHT: Final[float] = 34.0
 _INIT_GUTTER_PX: Final[float] = 28.0
 _INIT_BADGE_HEIGHT: Final[float] = 14.0
@@ -206,7 +205,6 @@ def _render_edges(graph: DotGraph, boxes: Mapping[str, LayoutBox], rankdir: str,
                              (sx + spread + 16.0, src_b.cy), label_font,
                              extents)
             continue
-        # Undirected key separates opposing/parallel transitions symmetrically.
         pair_key = (min(edge.source, edge.target), max(edge.source,
                                                        edge.target))
         slot = pair_slots.get(pair_key, 0)

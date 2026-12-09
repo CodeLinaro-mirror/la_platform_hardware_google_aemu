@@ -65,7 +65,6 @@ class SkillManifest(NamedTuple):
         return self.fatal_problem is not None
 
 
-# Compatibility aliases for Plan Section 5.0.3 / P2 consumers.
 UpstreamEntry = SkillManifestEntry
 UpstreamManifest = SkillManifest
 

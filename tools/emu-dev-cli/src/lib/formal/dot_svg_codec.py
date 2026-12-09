@@ -413,9 +413,6 @@ def escape_mermaid_label(text: str, *, multiline: bool = True) -> str:
                                                 "\n").replace("\r", "\n")
     cleaned = _neutralize_mermaid_comments(cleaned.replace('"', "'"))
     if multiline:
-        # Boxflow splits literal `\n` substrings into `<tspan>` breaks; insert
-        # a space inside pre-existing literal `\n` tokens (e.g. TLA+ `/\next`)
-        # before encoding true line breaks as `\n`.
         safe = cleaned.replace("\\n", "\\ n").replace("\n", "\\n")
         return safe + " " if safe.endswith("\\") else safe
     return " / ".join(ln.strip() for ln in cleaned.split("\n") if ln.strip())

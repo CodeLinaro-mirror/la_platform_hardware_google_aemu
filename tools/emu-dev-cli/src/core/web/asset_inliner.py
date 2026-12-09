@@ -84,7 +84,6 @@ def _normalize_relative_asset_ref(
     if cleaned.startswith(("/", "\\", "~")):
         return None, "outside_roots"
 
-    # Drop optional query/fragment suffixes (e.g. `./diagram.svg#layer`).
     path_only = cleaned.split("#", 1)[0].split("?", 1)[0].strip()
     if not path_only:
         return None, "invalid_ref"
@@ -182,8 +181,6 @@ class MemoizedAssetInliner:
             Path(resolved_base) / rel_path, self._allowed_roots)
         if resolved is None:
             return None, None, "outside_roots"
-        # Re-check the suffix after dereferencing symlinks so a symlink named
-        # `foo.svg` pointing at `secret.txt` cannot masquerade as an image.
         target_mime = SUPPORTED_IMAGE_MIME_TYPES.get(resolved.suffix.lower())
         if target_mime is None:
             return resolved, None, "unsupported_extension"

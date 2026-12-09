@@ -77,7 +77,6 @@
         });
       }
     } catch (_err) {
-      // Non-blocking background sync failure; local state preserved
     }
   }
 
@@ -97,7 +96,6 @@
         });
       }
     } catch (_err) {
-      // Non-blocking background sync failure
     }
   }
 
@@ -731,7 +729,6 @@
 
     const visiblePaths = [];
 
-    // Magic file 1: /COMMIT_MSG
     const commitMsgStats = (typeof getPgFileCommentStats === "function") ? getPgFileCommentStats(num, "/COMMIT_MSG") : {};
     const isCommitMsgRev = revSet.has("/COMMIT_MSG");
     const showCommitMsg = !isFilterMissingActive &&
@@ -750,7 +747,6 @@
       visiblePaths.push("/COMMIT_MSG");
     }
 
-    // Magic file 2: /MERGE_LIST (if merge commit)
     const isMerge = (typeof isPgMergeCommit === "function") && isPgMergeCommit(c, bundle);
     if (isMerge) {
       const mergeListStats = (typeof getPgFileCommentStats === "function") ? getPgFileCommentStats(num, "/MERGE_LIST") : {};
@@ -871,7 +867,7 @@
           }
           return;
         }
-      } else { // prev-unreviewed
+      } else {
         let found = -1;
         for (let i = curIdx - 1; i >= 0; i--) {
           if (!revSet.has(visibleFiles[i])) {
@@ -1151,7 +1147,7 @@
             return false;
           }
         }
-      } else { // dir === "prev"
+      } else {
         if (curIdxInUnrev !== -1) {
           if (curIdxInUnrev <= 0) {
             const base = curFile.split("/").pop() || curFile;
@@ -1605,14 +1601,12 @@
     const allCollapsed = totalCount > 0 && collapsedCount === totalCount;
     const allExpanded = totalCount > 0 && expandedCount === totalCount;
 
-    // 1. Sync legacy/tab subcontrol toggle button
     const btn = document.getElementById(`btnToggleAllDiffs-${num}`);
     if (btn) {
       btn.textContent = allCollapsed ? "Expand All (Shift+I)" : "Collapse All (Shift+I)";
       btn.title = allCollapsed ? "Expand all file diffs (Shortcut: Shift+I)" : "Collapse all file diffs (Shortcut: Shift+I)";
     }
 
-    // 2. Sync dedicated Expand All buttons
     const expandBtns = document.querySelectorAll ? document.querySelectorAll(`#btnExpandAllFiles-${num}, #btnExpandAllHeader-${num}, .pg-btn-expand-all-files[data-cl="${num}"]`) : [];
     if (expandBtns && expandBtns.forEach) {
       expandBtns.forEach(b => {
@@ -1628,7 +1622,6 @@
       });
     }
 
-    // 3. Sync dedicated Collapse All buttons
     const collapseBtns = document.querySelectorAll ? document.querySelectorAll(`#btnCollapseAllFiles-${num}, #btnCollapseAllHeader-${num}, .pg-btn-collapse-all-files[data-cl="${num}"]`) : [];
     if (collapseBtns && collapseBtns.forEach) {
       collapseBtns.forEach(b => {
@@ -3052,7 +3045,6 @@
         flushUnifiedChunk();
       }
 
-      // If no code rows were found, include hunk headers as fallback anchors
       if (blockChunks.length === 0) {
         const hunks = Array.from(block.querySelectorAll(".code-line.code-hunk, .code-line[data-type='hunk']"));
         for (let hIdx = 0; hIdx < hunks.length; hIdx++) {
@@ -3072,7 +3064,6 @@
         }
       }
 
-      // Inline comments / threads unless chunksOnly
       if (!chunksOnly) {
         const commentEls = Array.from(block.querySelectorAll(
           ".diff-inline-comment:not(.collapsed):not(.pg-comment-hidden):not(.pg-author-hidden), " +
@@ -3099,13 +3090,14 @@
         }
       }
 
-      // Sort items in block by DOM appearance order
       blockChunks.sort((a, b) => {
         if (a.element === b.element) return 0;
         if (typeof a.element.compareDocumentPosition === "function") {
+          const DOCUMENT_POSITION_FOLLOWING = 4;
+          const DOCUMENT_POSITION_PRECEDING = 2;
           const pos = a.element.compareDocumentPosition(b.element);
-          if (pos & 4 /* Node.DOCUMENT_POSITION_FOLLOWING */) return -1;
-          if (pos & 2 /* Node.DOCUMENT_POSITION_PRECEDING */) return 1;
+          if (pos & DOCUMENT_POSITION_FOLLOWING) return -1;
+          if (pos & DOCUMENT_POSITION_PRECEDING) return 1;
         }
         return 0;
       });
@@ -3184,7 +3176,6 @@
     const target = allChunks[targetIdx];
     if (!target || !target.element) return;
 
-    // Auto-expand parent file block if collapsed
     const parentBlock = typeof target.element.closest === "function" ? target.element.closest(".pg-file-diff-block") : null;
     if (parentBlock && parentBlock.classList && parentBlock.classList.contains("is-collapsed")) {
       const blockCl = Number(parentBlock.getAttribute("data-cl") || target.clNum);
@@ -3200,12 +3191,10 @@
       if (toggleBtn) toggleBtn.textContent = "▼";
     }
 
-    // Scroll to target element
     if (typeof target.element.scrollIntoView === "function") {
       target.element.scrollIntoView({ behavior: "smooth", block: "center" });
     }
 
-    // Update active highlight classes
     const existingActives = document.querySelectorAll(".pg-chunk-active");
     for (let a = 0; a < existingActives.length; a++) {
       existingActives[a].classList.remove("pg-chunk-active");
@@ -3221,7 +3210,6 @@
       }, 1400);
     }
 
-    // Update active file in state & file list
     if (target.file) {
       if (typeof updatePgActiveFile === "function") {
         updatePgActiveFile(target.clNum, target.file);
@@ -3231,7 +3219,6 @@
       }
     }
 
-    // Compute progress toast
     if (typeof showToast === "function") {
       const fileChunks = allChunks.filter(c => c.file === target.file);
       const fileIdx = fileChunks.indexOf(target);
@@ -3254,7 +3241,6 @@
     const changeView = document.querySelector(".pg-change-view");
     if (!changeView) return;
 
-    // Find all unresolved comment elements in DOM
     const rawItems = Array.from(changeView.querySelectorAll(
       ".diff-inline-comment:not(.resolved):not(.agent-question):not(.draft-item), " +
       ".swarm-finding[data-thread-ui-id]"
@@ -3299,7 +3285,6 @@
 
     const targetEl = targetElements[targetIndex];
     if (targetEl) {
-      // Auto-expand parent file diff block if collapsed
       const parentBlock = targetEl.closest(".pg-file-diff-block");
       const blockCl = Number((parentBlock && parentBlock.getAttribute("data-cl")) || state.selectedClNumber || 0);
       if (parentBlock && parentBlock.classList.contains("is-collapsed")) {
@@ -3315,7 +3300,6 @@
         if (toggleBtn) toggleBtn.textContent = "▼";
       }
 
-      // Auto-expand comment if it was collapsed
       if (targetEl.classList.contains("collapsed")) {
         const inlineId = targetEl.getAttribute("data-inline-id") || (targetEl.id || "").replace(/^inlineItem-/, "");
         if (blockCl && inlineId && typeof toggleInlineItemCollapse === "function") {
@@ -4119,15 +4103,12 @@
     const robotComments = allComments.filter(isPgRobotComment);
     const nonRobot = allComments.filter(cm => !isPgRobotComment(cm));
 
-    // Staged drafts (saved inline drafts or open reply composer drafts)
     const drafts = (typeof getPendingDraftsForFile === "function")
       ? getPendingDraftsForFile(num, targetPath)
       : nonRobot.filter(cm => cm.kind === "draft");
 
-    // Agent Q&A threads
     const agentQuestions = nonRobot.filter(cm => cm.kind === "agent_question");
 
-    // Published human comments (exclude drafts and agent Q&A so counts are distinct)
     const publishedHuman = nonRobot.filter(cm => cm.kind !== "draft" && cm.kind !== "agent_question");
     const unresolvedComments = publishedHuman.filter(cm => cm.unresolved !== false);
     const resolvedComments = publishedHuman.filter(cm => cm.unresolved === false);
@@ -4163,29 +4144,24 @@
     const safeFile = escapeHtml(filePath).replace(/'/g, "&#39;");
     const badges = [];
 
-    // 1. Pending drafts badge
     if (stats.draftCount > 0) {
       const draftLabel = stats.draftCount === 1 ? "1 draft" : `${stats.draftCount} drafts`;
       badges.push(`<span class="pg-file-draft-badge pg-file-drafts-badge is-clickable" onclick="onPgFileDraftCommentsClick(event, ${num}, '${safeFile}')" title="${stats.draftCount} draft comment(s) in this file — click to jump to draft (Shift+D)" role="button" tabindex="0">📝 ${draftLabel}</span>`);
     }
 
-    // 2. Unresolved comments badge
     if (stats.unresolvedCount > 0) {
       badges.push(`<span class="pg-file-comments-badge is-clickable pg-file-unresolved-badge has-unresolved" onclick="onPgFileUnresolvedCommentsClick(event, ${num}, '${safeFile}')" title="${stats.unresolvedCount} unresolved comment(s) in this file — click to jump to first unresolved (Shift+E to toggle all)" role="button" tabindex="0">⚠️ ${stats.unresolvedCount} unresolved</span>`);
       if (stats.resolvedCount > 0) {
         badges.push(`<span class="pg-file-comments-badge is-clickable pg-file-resolved-pill" onclick="onPgFileCommentsClick(event, ${num}, '${safeFile}')" title="${stats.resolvedCount} resolved comment(s) in this file — click to jump" role="button" tabindex="0">✓ ${stats.resolvedCount}</span>`);
       }
     } else if (stats.resolvedCount > 0) {
-      // 3. All human comments are resolved
       badges.push(`<span class="pg-file-comments-badge is-clickable pg-file-resolved-badge all-resolved" onclick="onPgFileCommentsClick(event, ${num}, '${safeFile}')" title="${stats.resolvedCount} comment(s) in this file (all resolved) — click to jump" role="button" tabindex="0">✓ ${stats.resolvedCount} resolved</span>`);
     }
 
-    // 4. Robot comments badge
     if (stats.robotCount > 0) {
       badges.push(`<span class="pg-file-robot-badge is-clickable" onclick="onPgFileRobotCommentsClick(event, ${num}, '${safeFile}')" title="${stats.robotCount} robot comment(s) in this file — click to jump (Shift+W to toggle)" role="button" tabindex="0">🤖 ${stats.robotCount}</span>`);
     }
 
-    // 5. Shared Agent Q&A threads badge
     if (stats.qaCount > 0) {
       badges.push(`<span class="pg-file-comments-badge is-clickable pg-file-qa-badge" onclick="onPgFileCommentsClick(event, ${num}, '${safeFile}')" title="${stats.qaCount} Agent Q&amp;A thread(s) in this file — click to jump" role="button" tabindex="0">🤖 ${stats.qaCount} Q&amp;A</span>`);
     }
@@ -4215,7 +4191,6 @@
 
     const matched = [];
 
-    // 1. Check explicit checks on the file object or change bundle findings
     const fileObj = typeof fileObjOrPath === "object" ? fileObjOrPath : null;
     if (fileObj && Array.isArray(fileObj.checks)) {
       fileObj.checks.forEach(chk => {
@@ -4228,7 +4203,6 @@
       });
     }
 
-    // 2. Query targets from TreeHugger presubmit runs cache for this CL
     const entry = state.presubmitTargetsByCl && state.presubmitTargetsByCl[num];
     const targets = (entry && entry.data && Array.isArray(entry.data.targets)) ? entry.data.targets : [];
 
@@ -4244,7 +4218,6 @@
         const tName = String(t.name);
         const lowerTName = tName.toLowerCase();
 
-        // Exact file or affected_files list match
         if (t.file && String(t.file).toLowerCase() === lowerPath) {
           matched.push(t);
           return;
@@ -4254,13 +4227,11 @@
           return;
         }
 
-        // Stem matching (e.g. "gerrit_ui_test" matches "tools/emu-dev-cli/tests/gerrit_ui_test.py")
         if (stem.length >= 3 && (lowerTName.includes(stem) || stem.includes(lowerTName.replace(/^[^:]*:/, "")))) {
           matched.push(t);
           return;
         }
 
-        // Target package path matching (e.g. "//emulator/libs/file:..." matches "emulator/libs/file/...")
         const pkgMatch = lowerTName.match(/^\/{0,2}([\w\/\-\.]+):/);
         if (pkgMatch && pkgMatch[1]) {
           const pkg = pkgMatch[1].replace(/^@[\w\-\.]+\/\//, "");
@@ -4270,7 +4241,6 @@
           }
         }
 
-        // Direct directory prefix matching (e.g. "goldfish_presubmit" matches files starting with "goldfish/")
         if (slashParts.length > 1 && slashParts[0].length >= 3 && lowerTName.includes(slashParts[0])) {
           matched.push(t);
           return;
@@ -4867,7 +4837,6 @@
     }
   }
 
-  // --- PolyGerrit Diff File Jump Menu & Stepper Controls ---
 
   const _pgFileJumpMenuHtmlCache = new Map();
 
@@ -5403,7 +5372,6 @@
       : null;
     const scrollTopVal = scrollEl && scrollEl.scrollTop !== undefined ? Number(scrollEl.scrollTop || 0) : 0;
 
-    // Phase 1: Batch all DOM geometry reads before mutating classes or CSS variables.
     const viewSnapshots = changeViews.map(cv => {
       const changeHeader = cv.querySelector(".pg-change-header");
       const changeHeaderHeight = (changeHeader && changeHeader.offsetHeight) ? Number(changeHeader.offsetHeight) : 41;
@@ -5477,7 +5445,6 @@
       };
     });
 
-    // Phase 2: Apply all DOM style/class writes in a single non-reflowing pass.
     viewSnapshots.forEach(snap => {
       const {
         cv,
@@ -5523,4 +5490,3 @@
       updatePgActiveFile(num, filePath);
     }
   }
-

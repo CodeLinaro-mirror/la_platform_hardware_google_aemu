@@ -352,9 +352,6 @@ class ImportSpecifierResolver:
             if vendor_cand in go_dirs:
                 return (vendor_cand,)
         segs = cleaned.split("/")
-        # Require >= 2 trailing segments on domain-prefixed fallback paths so
-        # third-party imports like `github.com/pkg/errors` do not bind to an
-        # unrelated internal `errors/` leaf directory.
         if "." in segs[0] and len(segs) >= 3:
             cands = self._go_dirs_by_leaf.get(segs[-1], ())
             for start in range(1, len(segs) - 1):

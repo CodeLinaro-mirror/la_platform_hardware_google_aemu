@@ -113,7 +113,6 @@ class _StructAssembler:
         fn = self.take_pending_func()
         if fn is not None:
             self.func_stack.append(fn)
-        # A pipeline feeding a function definition doesn't pipe into its body.
         eff_pipe = in_pipe_stdin and fn is None
         if eff_pipe:
             self.pipe_scope_depth += 1
@@ -180,7 +179,6 @@ class _StructAssembler:
         self.pending_events.append(FrameEvent(FrameEventKind.EXIT_FUNC, fn))
 
     def _mark_scopes_had_command(self) -> None:
-        # Stop at the first scope already marked: amortized O(1) per command.
         for frame in reversed(self.scopes):
             if frame.had_command:
                 break
@@ -237,8 +235,6 @@ class _StructAssembler:
     def finish_cmd(self, sep_after: str) -> None:
         """Closes the active command span and records trailing separator."""
         if self.cur is None:
-            # Bare `time` (no trailing pipeline) still executes as a command in
-            # Bash/POSIX, printing `real/user/sys` 0.000s summary to stderr.
             if (len(self.pending_prefixes) == 1 and
                     self.pending_prefixes[0].unquoted_literal_value == "time"):
                 kw = self.pending_prefixes[0]
@@ -251,8 +247,6 @@ class _StructAssembler:
                 self.cur = None
                 self.sep_before = sep_after
                 return
-            # Preserve `|`, `|&`, `&&`, `||` (and prefix keywords) across blank
-            # newlines so `cmd1 |\ncmd2` keeps `piped_from_previous == True`.
             if (sep_after == "\n" and
                     self.sep_before in PIPELINE_AND_LIST_CONTINUATION_OPS):
                 return

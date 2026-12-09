@@ -151,7 +151,6 @@
 .code-table.scheme-github_high_contrast .tok-op { color: #ff7b72; }
 .pg-pref-theme-preview.scheme-github_high_contrast { background: #0d1117 !important; }
 
-/* Monokai Dark */
 .code-table.scheme-monokai,
 .pg-pref-theme-preview.scheme-monokai {
   background: #272822 !important;
@@ -193,7 +192,6 @@
 .code-table.scheme-monokai .tok-attr { color: #fd971f; font-weight: 500; }
 .code-table.scheme-monokai .tok-op { color: #f92672; }
 
-/* Solarized Dark */
 .code-table.scheme-solarized_dark,
 .pg-pref-theme-preview.scheme-solarized_dark {
   background: #002b36 !important;
@@ -235,7 +233,6 @@
 .code-table.scheme-solarized_dark .tok-attr { color: #b58900; font-weight: 500; }
 .code-table.scheme-solarized_dark .tok-op { color: #859900; }
 
-/* Solarized Light */
 .code-table.scheme-solarized_light,
 .pg-pref-theme-preview.scheme-solarized_light {
   background: #fdf6e3 !important;
@@ -277,7 +274,6 @@
 .code-table.scheme-solarized_light .tok-attr { color: #b58900; font-weight: 500; }
 .code-table.scheme-solarized_light .tok-op { color: #859900; }
 
-/* GitHub Light */
 .code-table.scheme-github_light,
 .pg-pref-theme-preview.scheme-github_light {
   background: #ffffff !important;
@@ -319,7 +315,6 @@
 .code-table.scheme-github_light .tok-attr { color: #0550ae; font-weight: 500; }
 .code-table.scheme-github_light .tok-op { color: #cf222e; }
 
-/* PolyGerrit Native Preview Chips */
 .pg-pref-theme-preview.scheme-polygerrit_native .chip-kw { color: #d2a8ff; font-weight: 600; }
 .pg-pref-theme-preview.scheme-polygerrit_native .chip-type { color: #79c0ff; }
 .pg-pref-theme-preview.scheme-polygerrit_native .chip-fn { color: #a5d6ff; }
@@ -329,7 +324,6 @@
 .pg-pref-theme-preview.scheme-polygerrit_native .chip-add { background: var(--pg-diff-add-intra, rgba(46, 160, 67, 0.44)); color: #e6edf3; }
 .pg-pref-theme-preview.scheme-polygerrit_native .chip-del { background: var(--pg-diff-del-intra, rgba(248, 81, 73, 0.44)); color: #e6edf3; }
 
-/* Syntax + Word Diff Preview Chips */
 .pg-pref-theme-preview.scheme-syntax_intraline .chip-kw { color: #d2a8ff; font-weight: 600; }
 .pg-pref-theme-preview.scheme-syntax_intraline .chip-type { color: #79c0ff; }
 .pg-pref-theme-preview.scheme-syntax_intraline .chip-fn { color: #a5d6ff; }
@@ -337,7 +331,6 @@
 .pg-pref-theme-preview.scheme-syntax_intraline .chip-num { color: #56d4dd; }
 .pg-pref-theme-preview.scheme-syntax_intraline .chip-cmt { color: #7d8899; font-style: italic; }
 
-/* Word Diff Only Preview Chips */
 .pg-pref-theme-preview.scheme-intraline_focus .chip-kw,
 .pg-pref-theme-preview.scheme-intraline_focus .chip-type,
 .pg-pref-theme-preview.scheme-intraline_focus .chip-fn,
@@ -345,7 +338,6 @@
 .pg-pref-theme-preview.scheme-intraline_focus .chip-num { color: #c9d1d9; }
 .pg-pref-theme-preview.scheme-intraline_focus .chip-cmt { color: #6e7681; font-style: italic; }
 
-/* Semantic Review Preview Chips */
 .pg-pref-theme-preview.scheme-semantic_review .chip-kw { color: #ffb86b; font-weight: 700; text-decoration: underline; }
 .pg-pref-theme-preview.scheme-semantic_review .chip-type { color: #ff80bf; font-weight: 700; }
 .pg-pref-theme-preview.scheme-semantic_review .chip-fn { color: #79c0ff; }
@@ -353,7 +345,6 @@
 .pg-pref-theme-preview.scheme-semantic_review .chip-num { color: #56d4dd; }
 .pg-pref-theme-preview.scheme-semantic_review .chip-cmt { color: #7d8899; font-style: italic; }
 
-/* Classic Gerrit Tint Preview Chips */
 .pg-pref-theme-preview.scheme-classic .chip-kw,
 .pg-pref-theme-preview.scheme-classic .chip-type,
 .pg-pref-theme-preview.scheme-classic .chip-fn,

@@ -38,9 +38,6 @@ PROHIBITED_GIT_PLUMBING_SUBCOMMANDS: Final[frozenset[str]] = frozenset({
     "send-pack",
 })
 
-# Environment variables capable of executing arbitrary commands, redirecting
-# repository/config discovery, or bypassing protocol checks. `GIT_PAGER` is
-# permitted solely when equal to `""` or `"cat"` (mirroring `core.pager`).
 UNSAFE_GIT_ENV_VARS: Final[frozenset[str]] = frozenset({
     "GIT_ALLOW_PROTOCOL",
     "GIT_ASKPASS",
@@ -60,10 +57,6 @@ UNSAFE_GIT_ENV_VARS: Final[frozenset[str]] = frozenset({
     "GIT_TEMPLATE_DIR",
 })
 
-# Closed two-part case-insensitive allowlist for `git -c` and `GIT_CONFIG_*`.
-# Deliberately excludes command/header injectors such as `http.extraheader`,
-# `diff.external`, `core.fsmonitor`, `core.sshCommand`, `credential.helper`,
-# `core.askPass`, `protocol.ext.allow`, `core.hooksPath`, `alias.*`, `remote.*`.
 SAFE_GIT_CONFIG_KEYS: Final[frozenset[str]] = frozenset({
     "core.abbrev",
     "core.quotepath",
@@ -213,7 +206,6 @@ def resolve_pure_path(
                   if raw_str else PureWindowsPath(base_str))
         anchor = joined.anchor
         rel_start = 1 if anchor else 0
-        # Drive-relative paths (`C:foo`) have `anchor='C:'` and `root=''`.
         collapsed = _collapse_dot_segments(joined.parts[rel_start:],
                                            anchored=bool(joined.root))
         if not collapsed:

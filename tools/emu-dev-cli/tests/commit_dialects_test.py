@@ -61,7 +61,6 @@ from lib.git_ref_snapshot import (
 )
 from testlib.git_repo import TempGitRepo
 
-# Hex-encoded restricted hardware codenames so test sources hold zero literals.
 _HEX_CODENAMES: tuple[str, ...] = (
     "6a696e6a75",
     "686165616e",
@@ -237,7 +236,6 @@ class PureMessageHelperTest(unittest.TestCase):
         msg = f"Body\r\n\r\nChange-Id: {_SAMPLE_CID}\r\nchange-id: {_ALT_CID}\r\n"
         self.assertEqual(extract_all_change_ids(msg), [_SAMPLE_CID, _ALT_CID])
         self.assertEqual(extract_change_id(msg), _SAMPLE_CID)
-        # Split-line and lowercase `i` prefixes must not be accepted.
         self.assertEqual(extract_all_change_ids(f"Change-Id:\n{_SAMPLE_CID}\n"),
                          [])
         lower_cid = "i" + _SAMPLE_CID[1:]
@@ -361,26 +359,21 @@ class PureMessageHelperTest(unittest.TestCase):
 
     def test_parse_commit_message_preserves_code_and_splits_mixed_footer(
         self,) -> None:
-        # Unseparated trailing known trailers split cleanly away from prose.
         mixed = parse_commit_message(
             "feat: Fix\n\nExplains why.\nBug: 1\nTest: unit\n")
         self.assertEqual(mixed.body_lines, ((3, "Explains why."),))
         self.assertEqual(mixed.footer_lines, ((4, "Bug: 1"), (5, "Test: unit")))
 
-        # Trailing indented code example stays inside body (not promoted).
         indented = parse_commit_message("Add helper\n\nExample:\n    " +
                                         "x" * 75 + "\n")
         self.assertEqual(indented.footer_lines, ())
         self.assertEqual(len(indented.body_lines), 2)
 
-        # Fenced block containing trailer-shaped text stays inside body.
         fenced = parse_commit_message(
             "Add helper\n\n```\nx=1\nBug: 1\nTest: u\n```\n")
         self.assertEqual(fenced.footer_lines, ())
         self.assertEqual(len(fenced.body_lines), 5)
 
-        # Preceding footer block separated from Change-Id by a blank line
-        # may include custom Gerrit trailers while prose Note: stays in body.
         split_custom = parse_commit_message(
             "feat: Title\n\nNote: Prose stays in body.\n\n"
             "Bug: 123\nLow-Coverage-Reason: TESTS_IN_FOLLOWUP\n"
@@ -411,7 +404,6 @@ class CommitValidationTest(unittest.TestCase):
                        "TEST: bazel test //tools/...\n"
                        f"Change-Id: {_SAMPLE_CID}\n")
                 self.assertEqual(validate_commit_message(msg), [])
-        # Caseless CJK and accented uppercase pass; optional Flag: is tolerated.
         for msg in (
                 "feat(ui): 测试_🚀_é 支持\n\nExplains why.\n\nBug: N/A\nTest: u\n",
                 "feat: Élan update\n\nBody.\n\nBug: None\nTest: unit\n",
@@ -545,7 +537,6 @@ class CommitValidationTest(unittest.TestCase):
         self.assertTrue(res.valid, res.error_messages)
         self.assertEqual(res.warnings, ())
 
-        # Space-separated consecutive tags pass capitalization and mood checks.
         spaced = "[Goldfish] [XR] Add hook\n\nBody.\n\nBug: 1\nTest: u\n"
         self.assertTrue(
             audit_commit_message(spaced, CommitDialect.STUDIO_BRACKET).valid)
@@ -561,7 +552,6 @@ class CommitValidationTest(unittest.TestCase):
             self.assertEqual([e.code for e in res_md.errors],
                              ["SUBJECT_FORMAT"])
 
-        # Flag: trailer rejected with tool-neutral remediation phrasing.
         flag_res = audit_commit_message(valid + "Flag: EXEMPT bugfix\n",
                                         CommitDialect.STUDIO_BRACKET)
         self.assertEqual(len(flag_res.errors), 1)
@@ -739,7 +729,6 @@ class CommitValidationTest(unittest.TestCase):
 
     def test_code_examples_ignore_trailers_and_custom_footer_blocks(
         self,) -> None:
-        # Fenced and 4-space indented code blocks must not trigger trailer bans.
         studio_with_examples = (
             "[AI Glasses] Add parser 测试_🚀_é\n\n"
             "Example config:\n\n"
@@ -752,7 +741,6 @@ class CommitValidationTest(unittest.TestCase):
                                    require_change_id=True)
         self.assertTrue(res.valid, res.error_messages)
 
-        # Banned codenames must still be caught inside fenced and indented blocks.
         secret = _hex_word(0)
         plat_fenced = (f"[Goldfish] Add host hook\n\n```\n{secret}\n```\n\n"
                        f"    {secret}\n\nBug: 1\nTest: atest\n")
@@ -800,7 +788,6 @@ class CommitValidationTest(unittest.TestCase):
             len(validate_commit_message(dup_ok,
                                         expected_change_id=_SAMPLE_CID)), 1)
 
-        # Fenced `Change-Id:` cannot satisfy `require_change_id` or cause dupe.
         fenced_only = ("feat: Add x\n\n"
                        f"```\nChange-Id: {_SAMPLE_CID}\n```\n\n"
                        "Bug: 1\nTest: u\n")
@@ -811,7 +798,6 @@ class CommitValidationTest(unittest.TestCase):
             validate_commit_message(fenced_plus_real, require_change_id=True),
             [])
 
-        # Multiple malformed Change-Ids report INVALID, not contradictory MISSING.
         two_bad = base + "Change-Id: bad1\nChange-Id: bad2\n"
         codes = [
             e.code for e in audit_commit_message(two_bad,
@@ -1077,7 +1063,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
                 self.assertEqual((res.dialect, res.source, res.rel_path),
                                  (CommitDialect.AEMU_SEMANTIC,
                                   "manifest_project", "hardware/google/aemu"))
-                # Explicit remote_name inside .repo must bypass manifest_project.
                 stg = resolve_commit_dialect(proj_dir, remote_name="staging")
                 self.assertEqual(
                     (stg.dialect, stg.source),
@@ -1087,7 +1072,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
                                               default=CommitDialect.GENERIC)
                 self.assertEqual((miss.dialect, miss.source),
                                  (CommitDialect.GENERIC, "default"))
-                # Linked worktree located outside `ws` resolves manifest project.
                 wt = repo.add_worktree(Path(tmp) / "linked_wt_studio-main")
                 res_wt = resolve_commit_dialect(wt)
                 self.assertEqual(
@@ -1200,7 +1184,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_commit_dialect("/bad\x00path")
 
-        # Empty/whitespace repo_root must not inspect ambient CWD.
         with tempfile.TemporaryDirectory() as tmp:
             aemu_cwd = Path(tmp) / "hardware" / "google" / "aemu"
             with TempGitRepo(aemu_cwd):
@@ -1245,7 +1228,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
             self.assertEqual(
                 validate_commit_message_file(
                     p_ok, dialect=CommitDialect.STUDIO_BRACKET), [])
-            # Path-suffix inference applies when `repo_root` is passed to file validator.
             self.assertEqual(
                 validate_commit_message_file(
                     p_ok, repo_root="/nonexistent/tools/base"), [])
@@ -1268,7 +1250,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
         self.assertEqual((by_path.dialect, by_path.source, by_path.is_fallback),
                          (CommitDialect.GENERIC, "path_suffix", False))
 
-        # Upstream-style lowercase subject > 50 chars without Bug:/Test: passes.
         upstream_msg = (
             "host/vulkan: support external sync fd in decoder ring 测试_🚀_é\n\n"
             f"Change-Id: {_SAMPLE_CID}\n")

@@ -98,8 +98,6 @@ def _parse_runs_per_test(raw: str) -> tuple[bool, int | None, str]:
 def _excludes_all_tests(selector: str) -> bool:
     if selector in _BAD_FILTERS:
         return True
-    # Split GTest/Bazel `<positive>-<negative>` selector on its first `-`.
-    # An exclusion clause of `*`, `.*`, `**`, or `*.*` filters out every test.
     if "-" not in selector:
         return False
     _, neg = selector.split("-", 1)
@@ -297,8 +295,6 @@ def _scan_segment(tokens: tuple[str, ...],
                     _vio(tok, rep, "Maven/Surefire rerun flag masks failures.",
                          "Remove rerunFailingTestsCount or set =0."))
             i += 1
-    # Re-scan --test_arg payloads together as one contiguous sequence so split
-    # flag/value pairs (`--test_arg=--gtest_filter --test_arg=-*`) are preserved.
     if collected_test_args:
         arg_tokens = tuple(t for t, _ in collected_test_args)
         for v in _scan_segment(arg_tokens,
@@ -307,8 +303,6 @@ def _scan_segment(tokens: tuple[str, ...],
                                after_sep_only=True):
             orig_idx = collected_test_args[v.token_index][1]
             out.append(_vio(v.flag, orig_idx, v.reason, v.remediation))
-    # Deferred so `--runs_per_test=N` before `--runs_per_test_detects_flakes`
-    # still triggers even when stress mode is enabled.
     if saw_detects:
         for r_idx, r_shown, r_cnt in stress:
             out.append(

@@ -24,7 +24,6 @@ from lib.formal.dot_svg_types import SVG_XMLNS, XLINK_XMLNS, escape_xml_text
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Register standard SVG/XLink namespace prefixes once at module load time.
 ET.register_namespace("", SVG_XMLNS)
 ET.register_namespace("xlink", XLINK_XMLNS)
 

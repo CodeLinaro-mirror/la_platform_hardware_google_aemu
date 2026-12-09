@@ -497,6 +497,5 @@ def dispatch_hook_event(
         updater = title_updater or TerminalTitleUpdater(base_dir=ledger_store.base_dir)
         updater.handle_event(normalized, payload, response=response)
     except Exception:
-        # Title updates are cosmetic; they must never break the hook's JSON response.
         pass
     return response

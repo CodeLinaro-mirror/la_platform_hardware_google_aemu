@@ -144,13 +144,10 @@ def strip_comment_and_scan_quotes(
                 return QuoteStripResult(error=err)
             just_closed_quote = False
             unquoted.append((i, ch))
-            # After a quoted mapping key or comma, the next value can be quoted.
             at_node_start = ch in (":", ",")
             after_flow_or_alias = ch in ("}", "]")
             i += 1
             continue
-        # Open a quoted scalar strictly at node start; mid-scalar `'`/`"` are
-        # literal plain-scalar characters per YAML 1.2 §7.3.3.
         if at_node_start and ch in ("'", '"'):
             in_quote = ch
             at_node_start = False

@@ -190,8 +190,6 @@ def read_uncached_blob_text(
         raise CommitFileProviderError(
             f"Unable to read blob {obj_spec!r}: {err}",
             error_code="CAT_FILE_FAILED")
-    # Query blob OID only when newline translation or U+FFFD replacement
-    # could diverge from the raw Git blob bytes.
     blob_oid: str | None = None
     needs_oid = ("\ufffd" in res.stdout or
                  (expected_bytes is not None and

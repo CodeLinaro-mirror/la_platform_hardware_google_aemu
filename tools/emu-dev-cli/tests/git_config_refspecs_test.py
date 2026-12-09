@@ -66,7 +66,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
         self.assertEqual(strip_refs_heads("refs/tags/v1"), "refs/tags/v1")
 
     def test_url_rewrite_longest_prefix_first_wins_and_identity(self) -> None:
-        # Distinct bases ensure shortest-prefix / first-match mutants fail!
         rules = (
             UrlRewriteRule("rpc://generic.example/", "https://code.example/"),
             UrlRewriteRule("rpc://specific.example/",
@@ -82,7 +81,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
         self.assertFalse(matched)
         self.assertEqual(rewritten, "https://unchanged.example/repo")
 
-        # Identity pushInsteadOf stops before falling through to insteadOf!
         cfg = parse_git_config_text('[url "https://same.example/"]\n'
                                     '\tpushInsteadOf = https://same.example/\n'
                                     '[url "rpc://fallback.example/"]\n'
@@ -138,7 +136,7 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
             inc = root / "extra.cfg"
             inc.write_text(
                 '[core]\n\torder = from-include\n'
-                '[include]\n\tpath = main.cfg\n'  # cycle safely skipped
+                '[include]\n\tpath = main.cfg\n'
                 '[remote "inc"]\n\turl = https://inc.example/repo\n',
                 encoding="utf-8")
             main_cfg = root / "main.cfg"
@@ -154,7 +152,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
 
             loaded = load_git_config(main_cfg, worktree_config_path=wt_cfg)
             self.assertIn("inc", loaded.remotes)
-            # In-order expansion preserves Git's last-wins precedence!
             self.assertEqual(loaded.get("core", "order"), "after-include")
             self.assertEqual(
                 loaded.get_all("core", "order"),
@@ -162,7 +159,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
             self.assertEqual(loaded.push_default, "current")
             self.assertTrue(loaded.extensions_worktree_config)
 
-            # Respects max_include_depth, max_files, and max_bytes caps.
             shallow = load_git_config(main_cfg, max_include_depth=0)
             self.assertNotIn("inc", shallow.remotes)
             capped_files = load_git_config(main_cfg, max_files=1)
@@ -171,7 +167,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
                 load_git_config(main_cfg, max_bytes=10)
             self.assertEqual(err_bytes.exception.error_code, "CONFIG_TOO_LARGE")
 
-            # Existing unreadable primary config fails closed (CONFIG_READ_ERROR).
             def _fail_main(self_path: Path, *args, **kwargs):
                 if self_path == main_cfg.resolve():
                     raise PermissionError("denied")
@@ -188,7 +183,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
                 load_git_config(root)
             self.assertEqual(err_dir.exception.error_code, "CONFIG_READ_ERROR")
 
-            # OSError while reading include is fail-silent matching git.
             def _fail_inc(self_path: Path, *args, **kwargs):
                 if self_path == inc.resolve():
                     raise OSError("unreadable")
@@ -281,7 +275,6 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
                         is_self_remote_spec(ok_spec,
                                             worktree_root=wt,
                                             gitdir=gd))
-            # Relative non-dot path without a base returns False cleanly.
             self.assertFalse(is_self_remote_spec("../other"))
 
         self.assertEqual(
@@ -346,14 +339,12 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
             canonicalize_remote("goog", cfg, is_push=False).canonical_url,
             "rpc://googleplex-android/platform/aemu")
 
-        # Explicit pushurl MUST NOT be rewritten with pushInsteadOf!
         exp_push = canonicalize_remote("explicit_push", cfg, is_push=True)
         self.assertEqual(exp_push.canonical_url,
                          "https://read.example/explicit/p")
         self.assertEqual(
             canonicalize_remote("empty_url", cfg).canonical_url, "")
 
-        # URL matching through insteadOf / pushInsteadOf
         r2 = canonicalize_remote("rpc://googleplex-android/platform/aemu.git/",
                                  cfg)
         self.assertEqual(r2.name, "goog")
@@ -368,7 +359,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertIsNone(
             canonicalize_remote("https://unknown.example/r", cfg).name)
 
-        # remote.pushDefault & origin fallback
         cfg_pd = parse_git_config_text(
             '[remote "origin"]\n\turl = https://orig.example/y\n'
             '[remote "up"]\n\turl = https://up.example/z\n'
@@ -381,7 +371,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
             canonicalize_remote(None, parse_git_config_text(""))
         self.assertEqual(no_rem.exception.error_code, "REMOTE_NOT_CONFIGURED")
 
-        # Rejects non-final self-remote entry in multi-valued url & pushurl.
         for bad in (".", ".git", "sub/..", "mixed", "badpush", "aliasdot",
                     "evil://self"):
             with self.subTest(bad=bad):
@@ -427,7 +416,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertTrue(p1.is_gerrit_for)
         self.assertIs(parse_gerrit_for_ref, parse_target_branch_ref)
 
-        # Non-refs/for/ branch containing '%' is NOT stripped as push options!
         p_pct = parse_target_branch_ref("refs/heads/feat%100")
         self.assertEqual(p_pct.target_branch, "feat%100")
         self.assertEqual(p_pct.push_options, ())
@@ -478,8 +466,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertEqual(specs[4].dst_ref, "refs/tags/v1")
         self.assertIsNone(specs[4].canonical_target_branch)
         self.assertTrue(specs[5].is_matching)
-        # Per git push contract, colonless HEAD targets refs/heads/feat
-        # (NOT branch.feat.merge = refs/heads/main even under upstream!).
         self.assertEqual(specs[6].dst_ref, "refs/heads/feat")
         self.assertEqual(specs[6].canonical_target_branch, "feat")
         self.assertEqual(specs[7].dst_ref, "refs/heads/dev")
@@ -503,7 +489,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
 
     def test_expand_push_refspecs_omitted_modes_and_raw_url_guard(self) -> None:
         base = '[remote "origin"]\n\turl = https://host.example/repo\n'
-        # Named remote uses `remote.<name>.push`; matched raw URL must not.
         cfg_rpush = parse_git_config_text(
             base + '\tpush = HEAD:refs/for/studio-main\n'
             '[branch "feat"]\n\tremote = origin\n\tmerge = refs/heads/feat\n')
@@ -519,7 +504,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertEqual(rp_url[0].expansion_source, "push_default_simple")
         self.assertEqual(rp_url[0].dst_ref, "refs/heads/feat")
 
-        # push.default validation
         with self.assertRaises(GitRefSnapshotError) as bad_pd:
             expand_push_refspecs(
                 parse_git_config_text(base + "[push]\n\tdefault = bogus\n"),
@@ -547,7 +531,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
             head_branch="feat")
         self.assertEqual(cur[0].expansion_source, "push_default_current")
 
-        # Self-remote alias on branch.<name>.remote rejected.
         cfg_dot = parse_git_config_text(base +
                                         '[branch "feat"]\n\tremote = .git\n'
                                         '\tmerge = refs/heads/feat\n')
@@ -557,7 +540,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
                                  remote_spec="origin")
         self.assertEqual(dot_err.exception.error_code, "SELF_REMOTE_REJECTED")
 
-        # upstream: central OK, missing merge fails, triangular fails!
         cfg_up = parse_git_config_text(
             base + '[remote "fork"]\n\turl = https://fork.example/repo\n'
             '[branch "feat"]\n\tremote = origin\n\tmerge = refs/heads/main\n'
@@ -577,7 +559,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertEqual(no_merge.exception.error_code,
                          "MISSING_UPSTREAM_CONFIG")
 
-        # simple: missing upstream, mismatch, exact ok, autoSetupRemote, raw URL
         with self.assertRaises(GitRefSnapshotError) as m_err:
             expand_push_refspecs(parse_git_config_text(base),
                                  head_branch="feat")
@@ -601,7 +582,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         _, ok_a = expand_push_refspecs(cfg_auto, head_branch="feat")
         self.assertEqual(ok_a[0].dst_ref, "refs/heads/feat")
 
-        # Unmatched raw URL treated as triangular under push.default=simple.
         _, ok_raw = expand_push_refspecs(
             parse_git_config_text(base),
             head_branch="feat",
@@ -629,7 +609,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
                 canonicalize_remote("loop", cfg_empty, worktree_root=ws)
             self.assertEqual(self_err.exception.error_code,
                              "SELF_REMOTE_REJECTED")
-            # Named remote matching a local symlink name still uses remote config.
             cfg_named = parse_git_config_text(
                 '[remote "loop"]\n\turl = https://gerrit.example/a/repo\n')
             resolved = canonicalize_remote("loop", cfg_named, worktree_root=ws)
@@ -638,14 +617,11 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
     def test_default_origin_triangular_and_merge_qualification(self) -> None:
         remotes = ('[remote "origin"]\n\turl = https://a.example/repo\n'
                    '[remote "fork"]\n\turl = https://b.example/repo\n')
-        # Untracked branch pushed to non-origin defaults fetch remote to origin
-        # -> triangular under push.default=simple (allowed, pushes head_branch).
         _, simp = expand_push_refspecs(
             parse_git_config_text(remotes),
             remote_spec="fork",
             head_branch="feat")
         self.assertEqual(simp[0].dst_ref, "refs/heads/feat")
-        # Under push.default=upstream, pushing to fork is triangular -> error!
         up_cfg = parse_git_config_text(
             remotes + "[push]\n\tdefault = upstream\n"
             '[branch "feat"]\n\tmerge = refs/heads/feat\n')
@@ -653,7 +629,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
             expand_push_refspecs(up_cfg, remote_spec="fork", head_branch="feat")
         self.assertEqual(t_err.exception.error_code, "TRIANGULAR_UPSTREAM_ERROR")
 
-        # Shorthand merge under upstream gets qualified to refs/heads/<name>.
         short_up = parse_git_config_text(
             remotes + "[push]\n\tdefault = upstream\n"
             '[branch "feat"]\n\tmerge = other\n')
@@ -662,7 +637,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertEqual(exp_short[0].dst_ref, "refs/heads/other")
         self.assertEqual(exp_short[0].canonical_target_branch, "other")
 
-        # Non-branch refs/* merge yields canonical_target_branch=None.
         tag_up = parse_git_config_text(
             remotes + "[push]\n\tdefault = upstream\n"
             '[branch "feat"]\n\tmerge = refs/tags/v1\n')
@@ -671,7 +645,6 @@ class RemoteResolverAndPushRefspecsTest(unittest.TestCase):
         self.assertEqual(exp_tag[0].dst_ref, "refs/tags/v1")
         self.assertIsNone(exp_tag[0].canonical_target_branch)
 
-        # push.default=simple requires fully qualified refs/heads/<head_branch>.
         unqual = parse_git_config_text(
             remotes + '[branch "feat"]\n\tremote = origin\n\tmerge = feat\n')
         with self.assertRaises(GitRefSnapshotError) as s_err:

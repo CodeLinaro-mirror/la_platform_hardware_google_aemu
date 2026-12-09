@@ -103,12 +103,10 @@ def _extract_rename_symbols(diagnostic: TidyDiagnostic) -> Tuple[str, str]:
     old_name = ""
     new_name = ""
 
-    # Pattern 1: invalid case style for <kind> 'foo'
     m_old = re.search(r"invalid case style for [^']*'([^']+)'", msg)
     if m_old:
         old_name = m_old.group(1).strip()
     else:
-        # Pattern 2: any single quoted word before 'to' or in message
         quotes = re.findall(r"'([^']+)'", msg)
         if quotes:
             old_name = quotes[0].strip()
@@ -119,7 +117,6 @@ def _extract_rename_symbols(diagnostic: TidyDiagnostic) -> Tuple[str, str]:
     if to_match:
         new_name = to_match.group(1).strip()
 
-    # If new_name not in message, retrieve from clang-tidy replacement
     if not new_name:
         for r in diagnostic.replacements:
             if r.replacement_text:

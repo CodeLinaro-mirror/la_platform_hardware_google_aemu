@@ -91,8 +91,6 @@ def match_fd_prefix(
                                          posix,
                                          allow_crlf=allow_crlf)
         if op_pos < length and source[op_pos] in ("<", ">"):
-            # Do not treat `2<(cmd)` as a numeric fd redirect: `<(` is a
-            # process substitution operand, not a redirection operator.
             after_op = skip_line_continuations(source,
                                                op_pos + 1,
                                                posix,
@@ -127,7 +125,6 @@ def match_fd_prefix(
                                          posix,
                                          allow_crlf=allow_crlf)
         if op_pos < length and source[op_pos] in ("<", ">"):
-            # Exclude `{fd}<(cmd)` process substitution operands.
             after_op = skip_line_continuations(source,
                                                op_pos + 1,
                                                posix,

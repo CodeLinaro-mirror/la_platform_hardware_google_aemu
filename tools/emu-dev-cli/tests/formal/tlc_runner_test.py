@@ -280,7 +280,6 @@ class TlcRunnerSingleTest(unittest.TestCase):
         def handler(call: FakeProcessCall) -> ProcessResult:
             staged = _dump_dot_arg(call.args)
             self.assertIsNotNone(staged)
-            # Simulate real TLC2 auto-appending `.dot` when suffix missing.
             Path(f"{staged}.dot").write_text("digraph G {}", encoding="utf-8")
             return ProcessResult(args=call.args,
                                  returncode=TLC_EXIT_OK,
@@ -790,7 +789,6 @@ class TlcRunnerDifferentialTest(unittest.TestCase):
         from lib.formal.tlc_spec_analysis import analyze_differential_impact
         from lib.formal.tlc_verdict import verify_expected_violation
 
-        # 1. Cross-module LOCAL helper guard in decompose_next_disjuncts.
         base_mod = parse_tla_module(
             "---- MODULE Base ----\nVARIABLE x\n"
             "LOCAL Helper == x = 0\n"
@@ -822,7 +820,6 @@ class TlcRunnerDifferentialTest(unittest.TestCase):
         self.assertEqual(len(imp.fixed_disjuncts), 1)
         self.assertEqual(imp.fixed_disjuncts[0].body, "BaseNext")
 
-        # 2. Indented outer & nested MODULE headers / trailing prose blanking.
         indented = (
             "  ---- MODULE Outer ----\n"
             "  VARIABLE x\n"
@@ -839,7 +836,6 @@ class TlcRunnerDifferentialTest(unittest.TestCase):
         outer_mod = parse_tla_module(indented, source_name="Outer.tla")
         self.assertIn("Bar", outer_mod.operators)
 
-        # 3. Strict SPECIFICATION conjuncts reject inline guard/constraint.
         spec_mod = parse_tla_module(
             "---- MODULE Sp ----\nVARIABLE x\nInit == x = 0\nNext == x' = 1\n"
             "BadBox == Init /\\ [][Next /\\ x' <= 2]_x\n"
@@ -862,7 +858,6 @@ class TlcRunnerDifferentialTest(unittest.TestCase):
                 parse_tlc_cfg("SPECIFICATION GoodForall\n"), spec_mod.operators),
             ("Init", "Next"))
 
-        # 4. Initial-state PROPERTY violation sets has_counterexample_trace.
         prop_out = (
             "Error: Property P is violated by the initial state:\n"
             "x = 0\n"
@@ -878,7 +873,6 @@ class TlcRunnerDifferentialTest(unittest.TestCase):
                 target="P"),
             "P")
 
-        # 5. Parse/runtime error surface retains SANY/error lines.
         sany_parsed = parse_tlc_output(
             "***Parse Error***\nError: Could not parse module.\n",
             "", returncode=150)
@@ -888,7 +882,6 @@ class TlcRunnerDifferentialTest(unittest.TestCase):
                 target="Safe", label="SANY")
         self.assertIn("Parse Error", str(ctx_err.exception))
 
-        # 6. Cross-platform UTF-8 / non-ASCII paths, literals, comments.
         u_src = (
             "---- MODULE UniSpec ----\n"
             "(* 注释 测试_🚀_é *)\n"

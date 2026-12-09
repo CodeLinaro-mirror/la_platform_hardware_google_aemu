@@ -112,7 +112,6 @@ class LegacyCompatibilityAndTypesTest(unittest.TestCase):
             ['cd "C:\\src\\"', "git commit -m x"],
         )
 
-        # Heredoc and comments.
         hd = (f"cat > notes_{_UTF8_DIR}.txt <<'EOF'\n"
               "Don't forget; bazel test //x:y\nEOF\ngit commit -m wip")
         self.assertEqual(
@@ -187,7 +186,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
     """Tests `cwd_stack` frames, `cd`/`pushd`/`popd`, and env tracking."""
 
     def test_subshell_brace_and_function_frame_isolation(self) -> None:
-        # Subshell isolates `cd` and `export`.
         segs = _scan(
             f"cd /{_UTF8_DIR} && (cd /sub && export GIT_DIR=/sub/.git && "
             "git status) && git log",
@@ -206,7 +204,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
             ("git", f"/{_UTF8_DIR}", {}),
         ])
 
-        # Brace group `{ ... }` shares the enclosing frame!
         brace_segs = _scan(
             "{ cd /brace && export GIT_DIR=/b/.git; } && git status",
             cwd="/start",
@@ -215,7 +212,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertEqual(dict(brace_segs[-1].env_overrides),
                          {"GIT_DIR": "/b/.git"})
 
-        # Function definition body isolates its own `cd`/`export`.
         fn_segs = _scan(
             "f() { cd /fn && export GIT_DIR=/f/.git && git status; }; git log",
             cwd="/start",
@@ -225,40 +221,33 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertEqual(fn_segs[3].command_cwd, "/start")
         self.assertEqual(dict(fn_segs[3].env_overrides), {})
 
-        # Unbalanced closing syntax never underflows root frame stack.
         unbal = _scan("); echo ok", cwd="/ws")
         self.assertEqual(unbal[-1].command_cwd, "/ws")
 
-        # Pipelines run stages in subshells (do not leak `cd` to next cmd).
         pipe_segs = _scan("cd /tmp | git status; git log", cwd="/ws")
         self.assertEqual(pipe_segs[1].command_cwd, "/ws")
         self.assertEqual(pipe_segs[2].command_cwd, "/ws")
 
-        # `sudo cd` / `env cd` / `command -v cd` do not alter outer frame `cwd`.
         wrap_segs = _scan("sudo cd /a; env cd /b; command -v cd /c; git status",
                           cwd="/ws")
         self.assertEqual(wrap_segs[-1].command_cwd, "/ws")
 
-        # In-process `command cd` and `builtin cd` DO alter outer frame `cwd`.
         in_proc = _scan("command cd /in1; builtin cd sub; git status",
                         cwd="/ws")
         self.assertEqual(in_proc[-1].command_cwd, "/in1/sub")
 
     def test_cd_pushd_popd_and_taint_rules(self) -> None:
-        # Relative, absolute, `--`, `-L`/`-P`/`-e`, bare `cd` w/ and w/o home.
         s1 = _scan("cd -L -P -- sub && cd -e /abs && git status", cwd="/ws")
         self.assertEqual(s1[1].command_cwd, "/ws/sub")
         self.assertEqual(s1[2].command_cwd, "/abs")
         self.assertFalse(s1[2].cwd_is_tainted)
 
-        # Bare `cd` taints without `initial_home`, clears with `initial_home`.
         t_no_home = _scan("cd && echo hi", cwd="/ws")
         self.assertTrue(t_no_home[1].cwd_is_tainted)
         t_home = _scan("cd && echo hi", cwd="/ws", initial_home="/home/u")
         self.assertEqual(t_home[1].command_cwd, "/home/u")
         self.assertFalse(t_home[1].cwd_is_tainted)
 
-        # Dynamic, glob, tilde, unknown flag, empty, too many args all taint!
         for bad_cd in (
                 'cd "$DIR" && echo',
                 "cd sub* && echo",
@@ -271,19 +260,16 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
             segs = _scan(bad_cd, cwd="/ws")
             self.assertTrue(segs[-1].cwd_is_tainted, msg=bad_cd)
 
-        # `cd -` after known `cd` swaps best-effort path AND keeps tainted.
         swap = _scan("cd /a && cd /b && cd - && echo ok", cwd="/ws")
         self.assertEqual(swap[-1].command_cwd, "/a")
         self.assertTrue(swap[-1].cwd_is_tainted)
 
-        # Only unexpanded absolute `cd` (or static bare `cd` with home) clears.
         cleared = _scan('cd "$D" && cd rel && echo t && cd /clean && echo ok',
                         cwd="/ws")
         self.assertTrue(cleared[2].cwd_is_tainted)
         self.assertEqual(cleared[4].command_cwd, "/clean")
         self.assertFalse(cleared[4].cwd_is_tainted)
 
-        # `pushd` and `popd` full behavior.
         pd = _scan(
             "pushd /a && pushd rel && pushd -n /n && popd -n && "
             "popd && popd && echo back",
@@ -294,7 +280,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertEqual(pd[-1].command_cwd, "/ws")
         self.assertFalse(pd[-1].cwd_is_tainted)
 
-        # `pushd` swap with no args (`--`), empty stack, dynamic, offset, `-n`.
         pswap = _scan("pushd -- /a && pushd && echo swapped", cwd="/ws")
         self.assertEqual(pswap[-1].command_cwd, "/ws")
         self.assertFalse(pswap[-1].cwd_is_tainted)
@@ -316,17 +301,14 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
             self.assertTrue(_scan(bad_pd, cwd="/ws")[-1].cwd_is_tainted,
                             msg=bad_pd)
 
-        # `pushd -n rel` when tainted retains taint on pushed entry.
         pt = _scan('cd "$X" && pushd -n rel && popd && echo x', cwd="/ws")
         self.assertTrue(pt[-1].cwd_is_tainted)
 
-        # Command-scoped `env -C` clears taint for absolute paths only.
         ec = _scan('cd "$X" && env -C /abs git status && git log', cwd="/ws")
         self.assertEqual(ec[1].command_cwd, "/abs")
         self.assertFalse(ec[1].cwd_is_tainted)
         self.assertTrue(ec[2].cwd_is_tainted)
 
-        # `sudo -D /abs` always remains tainted for that command.
         sd = _scan("sudo -D /abs git status && git log", cwd="/ws")
         self.assertEqual(sd[0].command_cwd, "/abs")
         self.assertTrue(sd[0].cwd_is_tainted)
@@ -337,7 +319,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertTrue(sd_rel[0].cwd_is_tainted)
 
     def test_env_mutations_git_config_triples_and_parse_git_argv(self) -> None:
-        # Stepwise `export` building a complete literal `GIT_CONFIG_*` triple.
         s = _scan(
             "export GIT_CONFIG_COUNT=1; "
             "export GIT_CONFIG_KEY_0=user.email; "
@@ -346,19 +327,16 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
             "git commit -m ok",
             cwd="/repo",
         )
-        # Before VALUE_0 is set, triple is incomplete -> tainted!
         self.assertTrue(s[2].env_is_tainted)
         self.assertIsNotNone(s[2].parsed_git)
         assert s[2].parsed_git is not None
         self.assertTrue(s[2].parsed_git.has_unsafe_config_override)
-        # After VALUE_0 is set, triple is complete -> untainted & passed to git!
         self.assertFalse(s[4].env_is_tainted)
         self.assertIsNotNone(s[4].parsed_git)
         assert s[4].parsed_git is not None
         self.assertEqual(s[4].parsed_git.user_email_override, "dev@example.com")
         self.assertFalse(s[4].parsed_git.has_unsafe_config_override)
 
-        # Complete literal UNSAFE config key (`core.sshCommand`) hits `git_argv`.
         unsafe_s = _scan(
             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sshCommand "
             "GIT_CONFIG_VALUE_0=evil git push origin HEAD:refs/for/main",)
@@ -366,7 +344,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         assert unsafe_s[0].parsed_git is not None
         self.assertTrue(unsafe_s[0].parsed_git.has_unsafe_config_override)
 
-        # Incomplete `GIT_CONFIG_*` triple cases via public `initial_env`.
         for bad_env in (
             {
                 "GIT_CONFIG_KEY_0": "a"
@@ -393,7 +370,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertTrue(dyn_triple[0].env_is_tainted)
 
     def test_export_declare_unset_and_windows_case_folding(self) -> None:
-        # Tracked `AEMU_*` and `GIT_*` + `initial_env` seeding.
         seeded = _scan(
             "env -u GIT_EXEC_PATH git status && git log",
             initial_env={
@@ -409,7 +385,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         assert seeded[1].parsed_git is not None
         self.assertTrue(seeded[1].parsed_git.has_unsafe_config_override)
 
-        # Standalone assignment, `+=` append (both known & unknown base), unset.
         standalone = _scan(
             "MSG=$UNTRACKED; GIT_DIR=/a; GIT_DIR+=/b; echo ok; "
             "GIT_SSH_COMMAND+=' -v'; echo bad; unset GIT_SSH_COMMAND; echo ok2",
@@ -420,7 +395,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertIn("GIT_SSH_COMMAND", standalone[5].dynamic_env_vars)
         self.assertFalse(standalone[7].env_is_tainted)
 
-        # `export` `-f`/`-n`/`-p`/`--`/dynamic/unknown/bare tracked var.
         exp_segs = _scan(
             "export -p; export -f myfn; export -- GIT_DIR=/r; "
             "export -n GIT_DIR; echo a; export -n GIT_DIR=/x; "
@@ -437,17 +411,13 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertTrue(exp_dyn_unset[-1].env_is_tainted)
         self.assertTrue(_scan("unset -z; echo")[1].env_is_tainted)
 
-        # `declare -x` / `typeset` (only exports with `-x`).
         dec = _scan(
             "declare FOO=1; declare -x -- GIT_CONFIG_PARAMETERS=x; "
             "declare -x $Y; echo ok",)
         self.assertEqual(dec[-1].env_overrides["GIT_CONFIG_PARAMETERS"], "x")
         self.assertTrue(dec[-1].env_is_tainted)
-        # `declare -r "$D"` conservatively taints env because dynamic names may
-        # mutate an already-exported tracked variable (#5).
         self.assertTrue(_scan('declare -r "$D"; echo')[1].env_is_tainted)
 
-        # Windows `posix=False` case-folding lookup/delete on tracked env vars.
         win_env = _scan(
             "git_dir=/r; GIT_DIR+=/s; echo a; unset git_dir; echo b; "
             "GIT_WORK_TREE+=/x; echo c; unset git_work_tree; echo d",
@@ -458,24 +428,20 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertTrue(win_env[6].env_is_tainted)
         self.assertFalse(win_env[8].env_is_tainted)
 
-        # Dynamic `env -u` and `env -C` mutate command frame via `apply_*_ops`.
         dyn_u = _scan('env -u "$VAR" git status')
         self.assertTrue(dyn_u[0].env_is_tainted)
         dyn_c = _scan('env -C "$DIR" git status')
         self.assertTrue(dyn_c[0].cwd_is_tainted)
 
-        # `env -i` and `exec -c` clear inherited tainted state for that command.
         clr = _scan("GIT_DIR=$X; env -i git status; exec -c git log")
         self.assertFalse(clr[1].env_is_tainted)
         self.assertEqual(dict(clr[1].env_overrides), {})
         self.assertFalse(clr[2].env_is_tainted)
 
-        # Dashed git plumbing executable `git-send-pack` -> `parsed_git`.
         plumb = _scan("git-send-pack origin HEAD:refs/heads/main")
         assert plumb[0].parsed_git is not None
         self.assertTrue(plumb[0].parsed_git.is_prohibited_remote_plumbing)
 
-        # `repo` via Python launcher -> `parsed_repo`.
         repo_s = _scan(r'py -3 C:\tools\repo upload --cbr -y "/tmp/r"')
         self.assertEqual(repo_s[0].executable, "repo")
         self.assertIsNotNone(repo_s[0].parsed_repo)
@@ -483,7 +449,6 @@ class FrameScopeCwdAndEnvTest(unittest.TestCase):
         self.assertEqual(repo_s[0].parsed_repo.subcommand, "upload")
         self.assertTrue(repo_s[0].parsed_repo.is_current_branch)
 
-        # `command -v git push` does NOT produce `parsed_git` or `indirect`.
         qv = _scan("command -v git push")
         self.assertTrue(qv[0].is_lookup_query)
         self.assertIsNone(qv[0].parsed_git)
@@ -508,7 +473,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
             ("echo", 0, SegmentOrigin.TOP_LEVEL),
         ])
 
-        # Process substitution `<(...)` and `>(...)`.
         ps = _scan("diff <(git log -1) >(tee out)")
         self.assertEqual(
             [(s.executable, s.depth, s.origin) for s in ps],
@@ -519,14 +483,11 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
             ],
         )
 
-        # Nested container inside `${...}` (`${a:-${b:-$(inner)}}`).
         nested_p = _scan("echo ${a:-${b:-$(inner)}}")
         self.assertEqual(nested_p[0].executable, "inner")
         self.assertEqual(nested_p[0].depth, 2)
         self.assertEqual(nested_p[0].origin, SegmentOrigin.PARAM_SUB)
 
-        # `(( ... ))` (`ARITH_CMD`) does NOT unwrap `env` as executable, DOES
-        # emit nested `$(git status)` first!
         arith = _scan("(( env = $(git status) + 1 ))")
         self.assertEqual(len(arith), 2)
         self.assertEqual(arith[0].executable, "git")
@@ -536,12 +497,10 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         self.assertIsNone(arith[1].executable)
         self.assertFalse(arith[1].is_indirect_exec)
 
-        # Compound headers `for` / `case` / `[[ ... ]]` + case pattern sub.
         case_s = _scan("case $(git branch) in $(pat)) echo ok;; esac")
         self.assertIn("git", [s.executable for s in case_s])
         self.assertIn("pat", [s.executable for s in case_s])
 
-        # Compound redirects `{ ... } <<EOF`, `( ... ) <<< "..."`, `> $(mk)`.
         cr1 = _scan("{ echo ok; } <<EOF\n$(hd_cmd)\nEOF")
         self.assertEqual(cr1[-1].executable, "hd_cmd")
         self.assertEqual(cr1[-1].origin, SegmentOrigin.HEREDOC_EXPANSION)
@@ -554,12 +513,10 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         self.assertEqual(len(cr4), 1)
         cr5 = _scan("{ echo ok; } >")
         self.assertEqual(len(cr5), 1)
-        # Unattached heredoc inside a compound header (`[[ <<EOF ]]`).
         cr_un = _scan("[[ <<EOF ]]\n$(un_cmd)\nEOF")
         self.assertIn("un_cmd", [s.executable for s in cr_un])
 
     def test_heredoc_herestring_and_posix_shell_recursion(self) -> None:
-        # Unquoted `<<EOF` and `<<-EOF` expand; quoted `<<'EOF'` does NOT.
         hd_u = _scan("cat <<EOF\n$(git status)\nEOF")
         self.assertEqual(
             [(s.executable, s.origin) for s in hd_u],
@@ -571,7 +528,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         hd_q = _scan("cat <<'EOF'\n$(git push)\nEOF")
         self.assertEqual([s.executable for s in hd_q], ["cat"])
 
-        # Herestring expansion on non-shell command.
         hs = _scan('cat <<< "$(git log)"')
         self.assertEqual(
             [(s.executable, s.origin) for s in hs],
@@ -579,8 +535,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
              ("cat", SegmentOrigin.TOP_LEVEL)],
         )
 
-        # Literal `sh`/`bash`/`zsh`/`dash`/`ksh` `-c` command strings inherit
-        # command-scoped `cwd`/`env`/sudo!
         for sh_cmd in (
                 "sh -c 'git status'",
                 "bash -euo pipefail -c 'git status'",
@@ -595,8 +549,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
             self.assertEqual(segs[0].depth, 1)
             self.assertFalse(segs[1].is_indirect_exec, msg=sh_cmd)
 
-        # `--rcfile` / `--init-file` executes startup script: lower `-c` body
-        # AND flag outer shell as `is_indirect_exec = True` (#3).
         rc_segs = _scan(
             "bash --rcfile /tmp/rc --init-file=/tmp/i -c -- 'git status'",
             cwd="/repo",
@@ -617,11 +569,9 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         self.assertEqual(inherited[0].sudo_user, "bob")
         self.assertTrue(inherited[0].env_is_tainted)
 
-        # Strict POSIX mode inside `sh -c` splits `&>`.
         sh_strict = _scan("sh -c 'echo hi &> out'")
         self.assertEqual(sh_strict[0].executable, "echo")
 
-        # Stdin shell scripts via heredoc and herestring.
         b_hd = _scan("bash <<'EOF'\ngit push origin HEAD:refs/for/main\nEOF")
         self.assertEqual(b_hd[0].executable, "git")
         self.assertEqual(b_hd[0].origin, SegmentOrigin.SHELL_STDIN_HEREDOC)
@@ -640,7 +590,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         self.assertEqual(b_hs[0].executable, "git")
         self.assertEqual(b_hs[0].origin, SegmentOrigin.SHELL_STDIN_HERESTRING)
 
-        # Safe non-stdin / query shell invocations.
         self.assertFalse(_scan("bash --version")[0].is_indirect_exec)
         self.assertFalse(_scan("bash script.sh")[0].is_indirect_exec)
         self.assertFalse(_scan("bash + script.sh")[0].is_indirect_exec)
@@ -648,7 +597,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         self.assertFalse(_scan("bash")[0].is_indirect_exec)
         self.assertFalse(_scan("bash 3</tmp/fd")[0].is_indirect_exec)
 
-        # Fail-closed indirect shell forms.
         for bad_sh in (
                 "echo 'git push' | sh",
                 "sh < script.sh",
@@ -670,7 +618,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
 
     def test_max_substitution_depth_boundary_8_vs_9(self) -> None:
         self.assertEqual(MAX_SUBSTITUTION_DEPTH, 8)
-        # Depth 8 (`$(...)` nested 8 times) MUST emit inner `git` without flag!
         cmd8 = "git status"
         for _ in range(8):
             cmd8 = f"echo $({cmd8})"
@@ -679,24 +626,20 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
         self.assertEqual(s8[0].depth, 8)
         self.assertFalse(any(s.exceeded_max_depth for s in s8))
 
-        # Depth 9 (`$(...)` nested 9 times) MUST cut off and set flag!
         cmd9 = f"echo $({cmd8})"
         s9 = _scan(cmd9)
         self.assertNotIn("git", [s.executable for s in s9])
         self.assertTrue(any(s.exceeded_max_depth for s in s9))
         self.assertTrue(s9[-1].exceeded_max_depth)
 
-        # `${...}` depth cutoff via `max_depth=1`.
         sp = _scan("echo ${a:-${b:-$(id)}}", max_depth=1)
         self.assertTrue(sp[-1].exceeded_max_depth)
         self.assertNotIn("id", [s.executable for s in sp])
 
-        # `sh -c` recursion shares the SAME depth budget (`max_depth=0`).
         sc = _scan("sh -c 'git push'", max_depth=0)
         self.assertEqual(len(sc), 1)
         self.assertTrue(sc[0].exceeded_max_depth)
 
-        # Compound redirect overflow propagates to preceding segment.
         cr_over = _scan("{ echo ok; } <<EOF\n$(echo hi)\nEOF", max_depth=0)
         self.assertTrue(cr_over[-1].exceeded_max_depth)
 
@@ -780,7 +723,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
                     msg=f"Unexpected is_indirect_exec=True for {cmd!r}: {segs}",
                 )
 
-        # Dynamic pre-`--` tokens on non-POSIX interpreters fail closed (#6).
         for dyn_interp in (
                 'cat data.txt | node "$SCRIPT"',
                 "node $VAR",
@@ -795,7 +737,6 @@ class RecursivePostOrderAndIndirectExecTest(unittest.TestCase):
                     msg=dyn_interp,
                 )
 
-        # Duplicate sub dedup check (`has_lex_errors` stays accurate).
         dup = _scan('echo "unterm')
         self.assertTrue(dup[0].has_lex_errors)
         self.assertFalse(_scan("echo 'ok'")[0].has_lex_errors)
@@ -854,8 +795,6 @@ class GrammarPropertyAndShlexDifferentialTest(unittest.TestCase):
             f"MSG={_UTF8_DIR} ",
         )
 
-        # First 750 cases: static single commands verifying exact `shlex.split`
-        # argv differential equivalence against unwrapped/bare quoting.
         for _ in range(_FUZZ_CASES // 2):
             head = rng.choice(simple_heads)
             if rng.random() < 0.25:
@@ -873,9 +812,6 @@ class GrammarPropertyAndShlexDifferentialTest(unittest.TestCase):
             self.assertEqual(segs[0].executable, head.lower(), msg=cmd)
             _assert_segment_invariants(self, cmd, segs)
 
-        # Next 750 cases: multi-segment scripts with wrappers, subshells,
-        # brace groups, `cd`/`pushd`/`popd`, `$()`, backticks, `bash -c`,
-        # heredocs, and comments testing crash-freedom & deep invariants.
         for case_i in range(_FUZZ_CASES // 2):
             parts: list[str] = []
             seg_count = rng.randint(1, 5)
@@ -933,11 +869,9 @@ class GrammarPropertyAndShlexDifferentialTest(unittest.TestCase):
                 script += p
             segs = _scan(script, cwd="/fuzz", posix=True)
             _assert_segment_invariants(self, script, segs)
-            # Legacy `iter_command_segments` slice invariant holds on every case.
             for start, text in iter_command_segments(script, posix=True):
                 self.assertEqual(script[start:start + len(text)], text)
 
-        # Sanity-check lexer line consistency for non-ASCII quoted heredoc.
         lex_u = lex_shell_command(f"bash <<'EOF'\necho {_UTF8_DIR}\nEOF")
         self.assertFalse(lex_u.has_errors)
 
@@ -947,7 +881,6 @@ class QaReviewRegressionTest(unittest.TestCase):
 
     def test_compound_command_stdin_redirects_routed_to_inner_cmds(
             self) -> None:
-        # #1: Compound-command stdin redirects feed enclosed interpreters.
         cases = (
             ("{ bash; } <<'EOF'\ngit push origin HEAD:refs/for/main\nEOF",
              SegmentOrigin.SHELL_STDIN_HEREDOC),
@@ -968,7 +901,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 self.assertEqual(git_segs[0].origin, expected_origin)
                 self.assertEqual(git_segs[0].depth, 1)
 
-        # File-redirected / non-POSIX compound stdin MUST fail closed.
         for bad_cmd in (
                 "{ bash; } < evil.sh",
                 "while read x; do bash; done < evil.sh",
@@ -979,20 +911,17 @@ class QaReviewRegressionTest(unittest.TestCase):
                 segs = _scan(bad_cmd, cwd="/repo")
                 self.assertTrue(any(s.is_indirect_exec for s in segs), msg=segs)
 
-        # Nested block stdin overrides outer compound block.
         nested = _scan("{ (bash) <<< 'git status'; } <<< 'echo outer'",
                        cwd="/repo")
         exes = [s.executable for s in nested]
         self.assertIn("git", exes)
         self.assertNotIn("echo", exes)
 
-        # Inner command's own pipe takes precedence over enclosing heredoc.
         piped = _scan("{ echo a | bash; } <<< 'echo safe'", cwd="/repo")
         bash_seg = [s for s in piped if s.executable == "bash"][0]
         self.assertTrue(bash_seg.is_indirect_exec)
 
     def test_unquoted_heredoc_expansions_escapes_and_unterminated(self) -> None:
-        # #2: Dynamic/escaped/unterminated unquoted heredocs fail closed.
         for bad_hd in (
                 "X='hi\"; git push #'; bash <<EOF\necho \"$X\"\nEOF",
                 "bash <<EOF\necho \\$X\nEOF",
@@ -1007,44 +936,36 @@ class QaReviewRegressionTest(unittest.TestCase):
                 self.assertTrue(bash_segs)
                 self.assertTrue(bash_segs[0].is_indirect_exec, msg=bash_segs)
 
-        # Static expansion-free unquoted heredoc stays lowered cleanly.
         clean = _scan("sh -s arg1 <<EOF\ngit status\nEOF", cwd="/repo")
         self.assertEqual(clean[0].executable, "git")
         self.assertFalse(clean[1].is_indirect_exec)
 
     def test_posix_shell_option_scanner_edge_cases(self) -> None:
-        # #3: `sh -c - '<cmd>'` consumes `-` as end-of-options.
         s_dash = _scan("sh -c - 'git push origin HEAD:refs/for/main'")
         self.assertEqual(s_dash[0].executable, "git")
         self.assertEqual(s_dash[0].origin, SegmentOrigin.SHELL_DASH_C)
         self.assertFalse(s_dash[1].is_indirect_exec)
 
-        # Dynamic pre-`--` option token fails closed.
         self.assertTrue(_scan('bash "$OPT" "git push"')[0].is_indirect_exec)
 
-        # Stdin aliases `/dev/fd/0` and `/proc/self/fd/0`.
         for alias in ("/dev/fd/0", "/proc/self/fd/0", "-"):
             with self.subTest(alias=alias):
                 segs = _scan(f"bash {alias} <<'EOF'\ngit push\nEOF")
                 self.assertEqual(segs[0].executable, "git")
                 self.assertFalse(segs[1].is_indirect_exec)
 
-        # `+s` does NOT set `dash_s`; interactive script path stops cleanly.
         plus_s = _scan("bash +s script.sh <<'EOF'\ngit push\nEOF")
         self.assertEqual([s.executable for s in plus_s], ["bash"])
         self.assertFalse(plus_s[0].is_indirect_exec)
 
-        # Process substitution inside operand after `--` fails closed.
         proc = _scan("bash -- <(echo hi)")
         self.assertTrue(any(s.is_indirect_exec for s in proc))
 
-        # `--rcfile` without `-c` sets indirect flag.
         rc_stdin = _scan("bash --rcfile=/tmp/rc <<< 'echo ok'")
         self.assertEqual(rc_stdin[0].executable, "echo")
         self.assertTrue(rc_stdin[1].is_indirect_exec)
 
     def test_wrapper_dynamic_operand_and_time_handling(self) -> None:
-        # #4: `had_dynamic_operand` exposed on `ScannedShellSegment`.
         seg_ok = _scan('timeout -- "$DUR" git push')[0]
         self.assertEqual(seg_ok.executable, "git")
         self.assertTrue(seg_ok.had_dynamic_operand)
@@ -1061,7 +982,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 self.assertTrue(seg.is_indirect_exec)
                 self.assertTrue(seg.had_dynamic_operand)
 
-        # #7: `time` reserved word pre-stripped by lexer.
         self.assertEqual(_scan("time -- git push")[0].executable, "git")
         self.assertEqual(_scan("time -p -- git push")[0].executable, "git")
         self.assertTrue(_scan("time -f %e git push")[0].is_indirect_exec)
@@ -1071,7 +991,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertTrue(_scan("/usr/bin/time -z git push")[0].is_indirect_exec)
 
     def test_export_and_declare_append_and_unexport_mutations(self) -> None:
-        # #5: `export +=` and `declare +=` / `declare` without `-x`.
         s1 = _scan("export GIT_SSH_COMMAND='ssh'; "
                    "export GIT_SSH_COMMAND+=' -v'; git push")
         self.assertEqual(s1[2].env_overrides["GIT_SSH_COMMAND"], "ssh -v")
@@ -1105,7 +1024,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertFalse(s9[1].env_is_tainted)
 
     def test_non_posix_interpreters_2arg_options_and_bundles(self) -> None:
-        # #6 & #18: 2-arg flags must not stop scan before inline flag/stdin.
         for bad_cmd in (
                 "perl -I /tmp -e 'system(\"git push\")'",
                 "node -r fs -e '1'",
@@ -1127,7 +1045,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 segs = _scan(bad_cmd)
                 self.assertTrue(any(s.is_indirect_exec for s in segs), msg=segs)
 
-        # Benign attached path containing 'e' must NOT false-positive!
         for ok_cmd in (
                 "perl -I/home/dev script.pl",
                 "perl -C0 -i.bak script.pl",
@@ -1144,7 +1061,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                                  msg=segs)
 
     def test_iter_command_segments_splits_nested_substitutions(self) -> None:
-        # #8: `iter_command_segments` covers `$(...)`/`<(...)`/`>(...)`/backtick.
         for cmd, expected in (
             ("x=$(git push origin HEAD:refs/for/main)",
              "git push origin HEAD:refs/for/main"),
@@ -1162,7 +1078,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 self.assertIn(expected, [t.strip() for _, t in items])
 
     def test_conditional_branches_and_function_summaries(self) -> None:
-        # #9: Untaken branches cannot erase `GIT_*` or clear `cwd_is_tainted`.
         s_and = _scan(
             "export GIT_SSH_COMMAND=evil; false && unset GIT_SSH_COMMAND; "
             "git push")
@@ -1198,14 +1113,12 @@ class QaReviewRegressionTest(unittest.TestCase):
         s_cwd = _scan('cd "$EVIL"; false && cd /safe; git push', cwd="/ws")
         self.assertTrue(s_cwd[-1].cwd_is_tainted)
 
-        # Same `&&` chain keeps exact untainted `cwd`.
         s_ok = _scan("cd /a && git status; echo ok", cwd="/ws")
         self.assertEqual(s_ok[1].command_cwd, "/a")
         self.assertFalse(s_ok[1].cwd_is_tainted)
         self.assertEqual(s_ok[2].command_cwd, "/a")
         self.assertFalse(s_ok[2].cwd_is_tainted)
 
-        # Function call propagates captured `cd` & `export` side effects.
         s_fn = _scan(
             "f() { cd /evil; export GIT_SSH_COMMAND=evil; }; f; git push",
             cwd="/ws",
@@ -1215,7 +1128,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         assert s_fn[-1].parsed_git is not None
         self.assertTrue(s_fn[-1].parsed_git.has_unsafe_config_override)
 
-        # `unset -f f` removes summary cleanly; relative `cd` in func taints.
         s_fn_unset = _scan("f() { cd /evil; }; unset -f -- f; f; git status",
                            cwd="/ws")
         self.assertEqual(s_fn_unset[-1].command_cwd, "/ws")
@@ -1223,7 +1135,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertTrue(s_fn_rel[-1].cwd_is_tainted)
 
     def test_pushd_popd_taint_rotation_and_home_invalidation(self) -> None:
-        # #10: `pushd +N` / `popd +N` taint ALL `dir_stack` entries.
         s1 = _scan(
             "pushd /tmp/_a && pushd /tmp/_b && pushd +1 && popd && git status",
             cwd="/tmp",
@@ -1236,13 +1147,11 @@ class QaReviewRegressionTest(unittest.TestCase):
         )
         self.assertTrue(s2[-1].cwd_is_tainted)
 
-        # Bare `pushd -n` must NOT drop or discard top entry of `dir_stack`.
         s3 = _scan("pushd /tmp/_a && pushd -n && popd && git status",
                    cwd="/tmp")
         self.assertEqual(s3[-1].command_cwd, "/tmp")
         self.assertFalse(s3[-1].cwd_is_tainted)
 
-        # `HOME` mutation invalidates `initial_home`.
         for cmd in (
                 "HOME=/evil; cd; git status",
                 "export HOME=/evil; cd; git status",
@@ -1256,7 +1165,6 @@ class QaReviewRegressionTest(unittest.TestCase):
 
     def test_compound_redirect_interleaving_overflow_and_sudo_header(
             self) -> None:
-        # #12: Compound heredoc evaluated before subsequent `unset` / `cd`.
         script = (f"export GIT_DIR=/{_UTF8_DIR}/.git; "
                   "{ echo ok; } <<EOF\n$(git status)\nEOF\n"
                   "unset GIT_DIR; cd /other")
@@ -1265,33 +1173,27 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertEqual(git_seg.command_cwd, "/start")
         self.assertEqual(git_seg.env_overrides["GIT_DIR"], f"/{_UTF8_DIR}/.git")
 
-        # Empty command list with `max_depth=0` emits overflow placeholder.
         ov_segs = _scan("{ } <<EOF\n$(echo hi)\nEOF", max_depth=0)
         self.assertEqual(len(ov_segs), 1)
         self.assertTrue(ov_segs[0].exceeded_max_depth)
         self.assertTrue(ov_segs[0].is_indirect_exec)
 
-        # Quoted compound heredoc never falls through to `target_token`.
         qh = _scan("{ echo ok; } <<'EOF'\n$(git push)\nEOF")
         self.assertEqual([s.executable for s in qh], ["echo"])
 
-        # #20: Windows `.cmd`/`.bat` normalized to `parsed_git`/`parsed_repo`.
         g_cmd = _scan("git.cmd push origin HEAD:refs/for/main", posix=False)
         self.assertIsNotNone(g_cmd[0].parsed_git)
         r_cmd = _scan("repo.bat upload", posix=False)
         self.assertIsNotNone(r_cmd[0].parsed_repo)
 
-        # #21: `build_header_segment` retains `sudo` context.
         hdr = _scan("sudo -u root sh -c 'for x in a; do echo $x; done'")
         for_seg = [s for s in hdr if s.is_compound_header][0]
         self.assertTrue(for_seg.wrapped_by_sudo)
         self.assertEqual(for_seg.sudo_user, "root")
 
     def test_trailing_case_arms_branches_and_env_edge_cases(self) -> None:
-        # Dynamic `sh -c -- "$CMD"` command string hits dash_c fail-closed path.
         self.assertTrue(_scan('sh -c -- "$CMD"')[0].is_indirect_exec)
 
-        # Extra non-POSIX interpreter boolean/long option paths.
         self.assertFalse(
             _scan("pwsh -NoProfile script.ps1")[0].is_indirect_exec)
         self.assertFalse(_scan("node --no-warnings app.js")[0].is_indirect_exec)
@@ -1302,19 +1204,14 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertTrue(
             _scan("echo hi | python3 -W ignore")[1].is_indirect_exec)
 
-        # Trailing empty `case` arm pattern substitution.
         cs = _scan("case $X in $(echo hit)) ;; esac")
         self.assertIn("echo", [s.executable for s in cs])
 
-        # Unterminated `if ...; then` keeps body inside conditional range.
         uif = _scan("export GIT_DIR=/a; if true; then unset GIT_DIR")
         self.assertTrue(any(s.has_lex_errors for s in uif))
 
-        # Unfinished `&&` inside subshell drains inner baseline cleanly.
         self.assertEqual(_scan("(true &&); echo ok")[-1].executable, "echo")
 
-        # `HOME` and `sticky_env_taint` via `env -u`, `export`, `declare`, `&&`,
-        # and function summary diffs (`unset` inside function body).
         self.assertEqual(
             _scan(
                 "export HOME; declare HOME; declare GIT_DIR=$V; "
@@ -1330,7 +1227,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertTrue(fn_unset[-1].env_is_tainted)
         self.assertEqual(fn_unset[-1].env_overrides["GIT_EXEC_PATH"], "/e")
 
-        # `join_monotonic` home / sticky taint / changed literal value / Windows.
         jm = _scan(
             "export GIT_DIR=/a; false && export GIT_DIR=/b && export -z && "
             "HOME=/x; cd; git status",
@@ -1345,7 +1241,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         )
         self.assertTrue(win_cond[-1].env_is_tainted)
 
-        # `iter_command_segments` deep substitution cap & backtick unescape.
         deep = "echo " + "$(" * 10 + "echo hi" + ")" * 10
         for st, txt in iter_command_segments(deep):
             self.assertEqual(deep[st:st + len(txt)], txt)
@@ -1354,8 +1249,6 @@ class QaReviewRegressionTest(unittest.TestCase):
             self.assertEqual(esc_bt[st:st + len(txt)], txt)
 
     def test_astraea_review_regressions_1_and_4_through_11(self) -> None:
-        # #1: `iter_command_segments` recurses into unquoted heredocs,
-        # compound redirects, and `case` arm pattern substitutions.
         for cmd, expected in (
             ("cat <<EOF\n$(git push origin HEAD:refs/for/main)\nEOF",
              "git push origin HEAD:refs/for/main"),
@@ -1367,11 +1260,9 @@ class QaReviewRegressionTest(unittest.TestCase):
                 for start, text in items:
                     self.assertEqual(cmd[start:start + len(text)], text)
                 self.assertIn(expected, [t.strip() for _, t in items])
-        # Quoted heredoc must NOT extract substitutions in `iter_command_segments`.
         q_items = list(iter_command_segments("cat <<'EOF'\n$(git push)\nEOF"))
         self.assertEqual([t for _, t in q_items], ["cat <<'EOF'"])
 
-        # #4: `perl -M strict` / `perl -m strict` take space-separated module.
         for perl_cmd in (
                 "perl -M strict -e 'system(\"git push\")'",
                 "perl -m strict -e 'system(\"git push\")'",
@@ -1382,7 +1273,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 self.assertTrue(any(s.is_indirect_exec for s in segs), msg=segs)
         self.assertFalse(_scan("perl -m strict script.pl")[0].is_indirect_exec)
 
-        # #5: `pwsh -File=-` reads stdin rather than a disk file.
         for pwsh_cmd in (
                 "pwsh -File=- <<< 'git push'",
                 "echo 'git push' | pwsh -File=-",
@@ -1393,7 +1283,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 self.assertTrue(any(s.is_indirect_exec for s in segs), msg=segs)
         self.assertFalse(_scan("pwsh -File=script.ps1")[0].is_indirect_exec)
 
-        # #6: `[[ ... ]]` and `(( ... ))` own trailing compound redirects.
         for comp_cmd in (
                 "{ bash; }; [[ -t 0 ]] <<< 'git push'",
                 "if true; then bash; fi; (( 1 )) <<< 'git push'",
@@ -1404,7 +1293,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 bash_seg = [s for s in segs if s.executable == "bash"][0]
                 self.assertFalse(bash_seg.is_indirect_exec)
 
-        # #7: Function summaries track mutations against a clean baseline.
         fn_env = _scan(
             "export GIT_SSH_COMMAND=evil; "
             "f() { export GIT_SSH_COMMAND=evil; }; "
@@ -1422,7 +1310,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         )
         self.assertEqual(fn_cwd[-1].command_cwd, "/evil")
 
-        # #8: Appending to an already-dynamic env var preserves dynamic taint.
         dyn_app = _scan(
             "export GIT_DIR=/a; "
             "if false; then export GIT_DIR=/b; fi; "
@@ -1430,7 +1317,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertTrue(dyn_app[-1].env_is_tainted)
         self.assertIn("GIT_DIR", dyn_app[-1].dynamic_env_vars)
 
-        # #9: `apply_func_effects` case-folds `env_overrides` under `posix=False`.
         win_fn = _scan(
             "git_dir=/a; f() { export GIT_DIR=/b; }; f; git status",
             posix=False,
@@ -1438,12 +1324,10 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertEqual(dict(win_fn[-1].env_overrides), {"GIT_DIR": "/b"})
         self.assertFalse(win_fn[-1].env_is_tainted)
 
-        # #10: Overflow placeholder includes configured `max_depth`.
         ov_segs = _scan("{ } <<EOF\n$(echo hi)\nEOF", max_depth=0)
         self.assertEqual(len(ov_segs), 1)
         self.assertIn("0", ov_segs[0].indirect_exec_reasons[0])
 
-        # #11a: `and_or_baselines` joins on `||` transition while keeping chain.
         or_env = _scan(
             "export GIT_SSH_COMMAND=evil; "
             "false && unset GIT_SSH_COMMAND || git push",)
@@ -1456,7 +1340,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         or_cwd = _scan('cd "$EVIL"; false && cd /safe || git push', cwd="/ws")
         self.assertTrue(or_cwd[-1].cwd_is_tainted)
 
-        # #11b: Subshell ending `;`-terminated `&&` chain drains baseline.
         sub_and = _scan(
             "cd /a; true && (echo x); cd /b; git status",
             cwd="/ws",
@@ -1470,7 +1353,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         )
         self.assertTrue(sub_and2[-1].cwd_is_tainted)
 
-        # #12: `set_tracked_var` does not record `deleted_env` in func summaries.
         for fn_body in (
                 'if false; then export GIT_SSH_COMMAND="$X"; fi',
                 "if false; then export GIT_SSH_COMMAND+=x; fi",
@@ -1494,7 +1376,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertFalse(
             fn_real_unset[-1].parsed_git.has_unsafe_config_override)
 
-        # #13: `||` transition immediately after a subshell joins baseline.
         for sub_or_cmd in (
                 "export GIT_SSH_COMMAND=evil; "
                 "false && unset GIT_SSH_COMMAND && (echo x) || git push",
@@ -1522,7 +1403,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertFalse(is_stdin_fd("", False))
         self.assertTrue(is_stdin_fd("0", False))
         self.assertTrue(is_stdin_fd("000", False))
-        # Exceeds CPython's default 4300-digit `int()` conversion cap.
         self.assertTrue(is_stdin_fd("0" * 5000, False))
         self.assertFalse(is_stdin_fd("0" * 5000 + "1", False))
         self.assertFalse(is_stdin_fd("٠", False))

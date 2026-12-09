@@ -13,9 +13,6 @@ from core.context import ExecutionContext
 from lib import source_config as _source_config
 from lib.output import print_result
 
-# TODO(b/485291270): Remove compatibility re-exports below once the remaining
-# Layer-4 callers (`commands/*` and `workflows/ui/server.py`) migrate to
-# `lib.source_config`.
 DEFAULT_BRANCHES = _source_config.DEFAULT_BRANCHES
 CONFIG_FILE_PATH = _source_config.DEFAULT_CONFIG_PATH
 DEFAULT_CODESEARCH_URLS = _source_config.DEFAULT_CODESEARCH_URLS
@@ -36,7 +33,6 @@ def _display_config_path(*,
                                                 home_dir=home_dir))
 
 
-# TODO(b/485291270): Compatibility shims forwarding to `lib.source_config`.
 def load_config(
     strict: bool = False,
     *,

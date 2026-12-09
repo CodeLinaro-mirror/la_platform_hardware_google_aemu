@@ -210,7 +210,6 @@ class CommitMessageFileTest(unittest.TestCase):
         self.assertFalse(allowed)
 
     def test_blocks_message_file_written_by_the_same_command(self) -> None:
-        # A stale valid file must not be verified when the command overwrites it first.
         for command in (
             f'MSG="{self.valid}"; echo "fixed stuff" > "$MSG" && git commit -F "$MSG"',
             f"cat > {self.valid} <<'EOF'\nfixed stuff\nEOF\ngit commit -F {self.valid}",
@@ -296,8 +295,6 @@ class DiagnosticsFalsePositiveTest(unittest.TestCase):
         self.assertIsNone(diagnose_command_failure("bazel build //emulator/x:y", log))
 
     def test_long_tokens_and_blank_lines_are_scanned_in_linear_time(self) -> None:
-        # Both inputs took several seconds with the previous backtracking patterns,
-        # close to the 10s PostToolUse hook timeout.
         started = time.monotonic()
         self.assertIsNone(
             diagnose_command_failure("bazel build //x:y", "a" * 40000 + " No such file or directory")

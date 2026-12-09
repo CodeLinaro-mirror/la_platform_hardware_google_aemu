@@ -113,8 +113,6 @@ def _read_bounded_regular_file(
     tgt: Path, label: str, max_bytes: int
 ) -> tuple[bytes | None, str | None]:
     """Safely reads up to `max_bytes` from a non-symlink regular file."""
-    # O_NOFOLLOW closes lstat/open symlink races; O_NONBLOCK prevents FIFO
-    # hangs; O_BINARY disables Windows CRT text-mode CRLF/Ctrl-Z mangling.
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)

@@ -69,7 +69,6 @@ def _bootstrap_emu_dev_cli_path() -> Path | None:
     if CONFIGURED_SRC_DIR and not CONFIGURED_SRC_DIR.startswith("__"):
         candidates.append(Path(CONFIGURED_SRC_DIR))
 
-    # Relative to source tree (`tools/emu-dev-cli/harness/plugin/sidecars/aemu_gerrit_ui/server.py`)
     here = Path(__file__).resolve()
     if len(here.parents) >= 5:
         candidates.append(here.parents[4] / "src")

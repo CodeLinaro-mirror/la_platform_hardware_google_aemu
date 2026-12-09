@@ -74,7 +74,6 @@ CONFIG_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--type",
 })
 
-# Disjoint `git branch` long-option partitions preventing order sensitivity.
 _BRANCH_BARE_BOOL_FLAGS: Final[frozenset[str]] = frozenset({
     "--all",
     "--ignore-case",
@@ -156,7 +155,6 @@ def _consume_commit_long_flag(
         step = 2 if not has_eq and idx + 1 < len(args) else 1
         return (step, False)
     if has_eq:
-        # Optional-value options accept `=<value>`; bool options reject it.
         return (1, resolved not in COMMIT_OPTIONAL_VALUE_LONG_FLAGS)
     if resolved == "--dry-run":
         res.is_dry_run = True
@@ -202,7 +200,6 @@ def parse_commit_subcmd(args: Sequence[str]) -> Stage2Result:
             elif ch == "h":
                 res.is_help_or_query = True
             elif ch not in COMMIT_SHORT_BOOL_CHARS:
-                # Unrecognized short flags abort `git commit` before help.
                 saw_invalid_opt = True
         idx += step
     if saw_invalid_opt:

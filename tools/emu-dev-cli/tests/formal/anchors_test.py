@@ -252,8 +252,6 @@ class PureZeroIoAndPrimitivesTest(unittest.TestCase):
         self.assertEqual(custom.remediation, "Regenerate diff.")
         self.assertIn("Next step: Regenerate diff.", custom.format_human())
 
-        # When core.errors defines canonical FormalGateError (ag/43973652),
-        # anchor_primitives must import and re-export that exact class.
         had_attr = hasattr(core_errors, "FormalGateError")
         orig_cls = getattr(core_errors, "FormalGateError", None)
         if had_attr:
@@ -272,7 +270,6 @@ class PureZeroIoAndPrimitivesTest(unittest.TestCase):
         finally:
             delattr(core_errors, "FormalGateError")
             reloaded = importlib.reload(anchor_primitives)
-            # Keep pre-existing imported symbol identity intact across modules.
             reloaded.FormalGateError = orig_anchor_cls
 
     def test_primitive_validators_and_split_blob_lines(self) -> None:
@@ -335,7 +332,6 @@ class PureZeroIoAndPrimitivesTest(unittest.TestCase):
         self.assertEqual(split_blob_lines("a\r\nb\r\n"), ("a", "b"))
         self.assertEqual(split_blob_lines("a\n\n"), ("a", ""))
         self.assertEqual(split_blob_lines("a"), ("a",))
-        # Must NOT split on Unicode line/paragraph/form-feed separators.
         unicode_line = "x\u2028y\u2029z\x0cw\x85v\nline2\n"
         self.assertEqual(split_blob_lines(unicode_line),
                          ("x\u2028y\u2029z\x0cw\x85v", "line2"))
@@ -590,7 +586,7 @@ class AnchorTypesAndImmutabilityTest(unittest.TestCase):
 
         raw = {"a.py": d_exempt}
         cov1 = ReceiptCoverageMap(dispositions=raw)
-        raw["z.py"] = d_deg  # Caller mutation must not leak.
+        raw["z.py"] = d_deg
         self.assertEqual(len(cov1), 1)
         self.assertIn("a.py", cov1)
         self.assertEqual(list(cov1), ["a.py"])
@@ -632,10 +628,8 @@ class AnchorTypesAndImmutabilityTest(unittest.TestCase):
             ReceiptCoverageMap({"wrong.py": d_exempt})
         with self.assertRaises(ValueError):
             ReceiptCoverageMap({"a.py": "nope"})  # type: ignore[dict-item]
-        # Reject colliding keys normalizing to the same POSIX path (#10).
         with self.assertRaisesRegex(ValueError, "Duplicate normalized key"):
             ReceiptCoverageMap({"a.py": d_exempt, "./a.py": d_exempt})
-        # Normalized lookup on __contains__ and get (#10) and structural hash (#16).
         self.assertIn("./a.py", cov1)
         self.assertEqual(cov1.get("./a.py"), d_exempt)
         self.assertNotIn(123, cov1)  # type: ignore[operator]
@@ -645,7 +639,6 @@ class AnchorTypesAndImmutabilityTest(unittest.TestCase):
         self.assertIsInstance(hash(cov1), int)
         self.assertEqual(hash(cov1),
                          hash(ReceiptCoverageMap({"./a.py": d_exempt})))
-        # Reject None coercion to literal "None" (#9) and bad tuple elements (#23).
         with self.assertRaises(ValueError):
             FileCoverageDisposition(
                 "a.py",
@@ -755,7 +748,6 @@ class DiffPathCodecTest(unittest.TestCase):
         self.assertEqual(
             unquote_git_diff_path(r'"a/bell\a\b\f\v.py"', strip_prefix="a/"),
             "bell\x07\x08\x0c\x0b.py")
-        # Literal leading/trailing spaces inside unquoted/quoted paths are preserved (#12).
         self.assertEqual(
             unquote_git_diff_path("a/ lead space.py \t2026-11-20",
                                   strip_prefix="a/"), " lead space.py ")
@@ -764,8 +756,6 @@ class DiffPathCodecTest(unittest.TestCase):
                                   strip_prefix="a/",
                                   strip_trailing_timestamp=False),
             "keep.py\tliteral")
-        # Raw C-escape decoder yields the literal backslash token (`\\` -> `\`),
-        # while unquote_git_diff_path rejects literal `\` fail-closed (#12).
         self.assertEqual(decode_quoted_git_token(r'"a/sub\\item.py"', 0),
                          ("a/sub\\item.py", 16))
         with self.assertRaises(FormalGateError) as bs_ctx:
@@ -810,7 +800,6 @@ class DiffPathCodecTest(unittest.TestCase):
                          ("x.py", "x.py"))
         self.assertEqual(parse_diff_git_header_info("diff --git a/x.py b/x.py"),
                          ("x.py", "x.py", False))
-        # --no-prefix preserves literal top-level `b/` directory (#8).
         self.assertEqual(
             parse_diff_git_header_info("diff --git b/auth.py b/auth.py"),
             ("b/auth.py", "b/auth.py", True))
@@ -859,7 +848,6 @@ class DiffPathCodecTest(unittest.TestCase):
         self.assertEqual(
             parse_binary_differ_line("Binary files a/x.bin and b/x.bin differ"),
             ("x.bin", "x.bin"))
-        # Unquoted paths containing literal ' and ' (#8).
         self.assertEqual(
             parse_binary_differ_line(
                 "Binary files a/foo and bar.bin and b/foo and bar.bin differ"),
@@ -1180,7 +1168,6 @@ class UnifiedDiffParserTest(unittest.TestCase):
              "+++ b/sample.py\n@@ -1,2 +1,2 @@\n-old\n\\bogus\n+new\n tail\n",
              "MALFORMED_DIFF_HUNK"),
             ("random garbage text\n", "MALFORMED_DIFF_HEADER"),
-            # Cross-check diff --git paths/modes against ---/+++ and Binary (#5).
             ("diff --git a/ring1.py b/ring1.py\n--- a/docs.md\n"
              "+++ b/docs.md\n@@ -1 +1 @@\n-a\n+b\n", "MALFORMED_DIFF_HEADER"),
             ("diff --git a/ring1.py b/ring1.py\n--- a/ring1.py\n"
@@ -1209,7 +1196,6 @@ class UnifiedDiffParserTest(unittest.TestCase):
              "MALFORMED_DIFF_HEADER"),
             ("diff --git a/x.py b/y.py\nrename from x.py\nrename to y.py\n"
              "copy from x.py\ncopy to y.py\n", "MALFORMED_DIFF_HEADER"),
-            # Contradictory / duplicate rename or copy headers (#3).
             ("diff --git a/real.py b/real.py\n"
              "rename from fake_old.py\nrename to fake_new.py\n",
              "MALFORMED_DIFF_HEADER"),
@@ -1230,7 +1216,6 @@ class UnifiedDiffParserTest(unittest.TestCase):
             ("diff --git a/dir b/old.py b/new.py\n"
              "rename from dir b/old.py\nrename from dir b/old.py\n"
              "rename to new.py\n", "MALFORMED_DIFF_HEADER"),
-            # Contradictory new/deleted file mode with rename/copy (#4).
             ("diff --git a/x.py b/y.py\nnew file mode 100644\n"
              "rename from x.py\nrename to y.py\n", "MALFORMED_DIFF_HEADER"),
             ("diff --git a/x.py b/y.py\ndeleted file mode 100644\n"
@@ -1239,17 +1224,14 @@ class UnifiedDiffParserTest(unittest.TestCase):
              "copy from x.py\ncopy to y.py\n", "MALFORMED_DIFF_HEADER"),
             ("diff --git a/x.py b/y.py\ndeleted file mode 100644\n"
              "copy from x.py\ncopy to y.py\n", "MALFORMED_DIFF_HEADER"),
-            # Unresolved / tampered ambiguous `diff --git` headers (#8).
             ("diff --git a/dir b/old.py b/new.py\n", "AMBIGUOUS_DIFF_HEADER"),
             ("diff --git a/dir b/old.py b/new.py\n"
              "rename from spoof.py\nrename to new.py\n",
              "MALFORMED_DIFF_HEADER"),
-            # Empty / malformed GIT binary patch stanza (#6).
             ("diff --git a/b.bin b/b.bin\nGIT binary patch\n",
              "MALFORMED_DIFF_HEADER"),
             ("diff --git a/b.bin b/b.bin\nGIT binary patch\n"
              "not a valid base85 stanza\n", "MALFORMED_DIFF_HEADER"),
-            # Non-ASCII digits inside hunk/similarity headers (#26).
             ("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
              "@@ -\u0661 +\u0661 @@\n-a\n+b\n", "MALFORMED_HUNK_HEADER"),
             ("diff --git a/x.py b/y.py\nsimilarity index \u0669\u0669%\n",
@@ -1293,7 +1275,6 @@ class UnifiedDiffParserTest(unittest.TestCase):
                                      "MALFORMED_DIFF_HUNK")
 
     def test_git_binary_patch_followed_by_bare_diff_and_ambiguity(self) -> None:
-        # Concatenated bare diff after GIT binary patch must NOT be dropped (#6).
         patch = ("diff --git a/blob.bin b/blob.bin\n"
                  "GIT binary patch\n"
                  "literal 0\n"
@@ -1308,11 +1289,9 @@ class UnifiedDiffParserTest(unittest.TestCase):
         self.assertEqual(sorted(parsed.keys()), ["blob.bin", "ring1.py"])
         self.assertTrue(parsed["blob.bin"].is_binary)
         self.assertEqual(parsed["ring1.py"].sorted_post_added_lines, (1,))
-        # Returned mapping must be immutable MappingProxyType (#28).
         with self.assertRaises(TypeError):
             parsed["injected.py"] = parsed["ring1.py"]  # type: ignore[index]
 
-        # Real `git diff -M` rename containing ' b/' resolves cleanly (#8).
         ambig_rename = ("diff --git a/dir b/old.py b/new.py\n"
                         "similarity index 100%\n"
                         "rename from dir b/old.py\n"
@@ -1321,7 +1300,6 @@ class UnifiedDiffParserTest(unittest.TestCase):
         self.assertEqual(ren["new.py"].old_path, "dir b/old.py")
         self.assertEqual(ren["new.py"].new_path, "new.py")
 
-        # --no-prefix diff keeps real top-level `b/` directory intact (#8).
         nopfx = ("diff --git b/auth.py b/auth.py\n"
                  "--- b/auth.py\n"
                  "+++ b/auth.py\n"
@@ -1332,7 +1310,6 @@ class UnifiedDiffParserTest(unittest.TestCase):
         self.assertIn("b/auth.py", np_map)
         self.assertEqual(np_map["b/auth.py"].old_path, "b/auth.py")
 
-        # --no-prefix binary files under top-level `a/` and `b/` (#5).
         nopfx_bin = ('diff --git "a/caf\\303\\251.bin" "a/caf\\303\\251.bin"\n'
                      'Binary files "a/caf\\303\\251.bin" and '
                      '"a/caf\\303\\251.bin" differ\n'
@@ -1408,7 +1385,6 @@ class SpanRemapperTest(unittest.TestCase):
                          (7, 8))  # type: ignore[union-attr]
         self.assertEqual(r1.line_delta, 4)
 
-        # Reverse unwrap: 5 wrapped lines collapse back to single line 2.
         rev_pairs = [(c, o) for o, c in pairs]
         back = remap_anchor_spans_between_blobs(
             wrapped,
@@ -1460,7 +1436,6 @@ class SpanRemapperTest(unittest.TestCase):
                     )  # type: ignore[arg-type]
                 self.assertEqual(ctx.exception.error_code, code)
 
-        # Non-monotonic allowed when explicitly disabled.
         ok = remap_anchor_spans_between_blobs("a\nb\n",
                                               "a\nb\n",
                                               [SymbolAnchor("m.py", "a", 1, 1)],
@@ -1499,14 +1474,12 @@ class SpanRemapperTest(unittest.TestCase):
         self.assertEqual(r_up.status, "mapped_shifted")
         self.assertEqual(r_up.line_delta, -2)
 
-        # Edit strictly below `anc_mid`'s enclosing span leaves anchor identical.
         tail_edit = "a\nb\nc\nd\ne\n# trailer\n"
         r_same = remap_anchor_spans_between_blobs(base, tail_edit, [anc_mid])[0]
         self.assertEqual(r_same.status, "mapped_identical")
         self.assertEqual(r_same.line_delta, 0)
 
     def test_sequence_matcher_detects_enclosing_span_mutations(self) -> None:
-        # QA #2: mutation inside enclosing span MUST yield status="modified".
         origin = ("def foo():\n"
                   "    check()\n"
                   "    state = 1\n"
@@ -1570,7 +1543,6 @@ class SpanRemapperTest(unittest.TestCase):
         self.assertFalse(r_mut.is_valid)
         self.assertIsNotNone(r_mut.remapped_anchor)
 
-        # Combine delete/replace AND interior insertion in a single anchor.
         mix_anc = SymbolAnchor("f.py",
                                "a",
                                2,
@@ -1614,7 +1586,6 @@ class SpanRemapperTest(unittest.TestCase):
         ])[0]
         self.assertEqual(r_enc_oob.status, "unmapped_out_of_bounds")
 
-        # Large file determinism (>200 repeating brace lines: autojunk=False).
         big_o = "\n".join(["}"] * 260 + ["target_state_fn()"]) + "\n"
         big_c = "\n".join(["// pad", "// pad2"] + ["}"] * 260 +
                           ["target_state_fn()"]) + "\n"
@@ -1639,7 +1610,6 @@ class SpanRemapperTest(unittest.TestCase):
             stateful_hunks=(stale_h,),
             anchors=(a_pre, a_post),
         )
-        # Keep anchors & hunks intact when texts omitted (`UNSET`).
         same_disp, empty_out = remap_disposition_anchors(disp)
         self.assertIsNotNone(same_disp)
         self.assertEqual(empty_out, ())
@@ -1659,11 +1629,9 @@ class SpanRemapperTest(unittest.TestCase):
                          3)  # type: ignore[union-attr]
         self.assertEqual(moved_disp.post_anchors[0].start_line,
                          4)  # type: ignore[union-attr]
-        # Stale origin stateful_hunks dropped when candidate_stateful_hunks omitted (#3).
         self.assertEqual(moved_disp.stateful_hunks,
                          ())  # type: ignore[union-attr]
 
-        # Caller can supply refreshed candidate_stateful_hunks.
         with_cand_h, _ = remap_disposition_anchors(
             disp,
             origin_post_text="h\ndef new_step(): pass\n",
@@ -1681,7 +1649,6 @@ class SpanRemapperTest(unittest.TestCase):
         self.assertIsNone(failed_disp)
         self.assertEqual(fail_out[0].status, "deleted")
 
-        # Half-supplied pairs (`UNSET` on one side) must fail closed (#3).
         with self.assertRaises(FormalGateError) as inc_ctx:
             remap_disposition_anchors(disp, origin_post_text="a\n")
         self.assertEqual(inc_ctx.exception.error_code, "INCOMPLETE_REMAP_INPUT")
@@ -1689,7 +1656,6 @@ class SpanRemapperTest(unittest.TestCase):
             remap_disposition_anchors(disp, candidate_pre_text="a\n")
         self.assertEqual(inc_pre.exception.error_code, "INCOMPLETE_REMAP_INPUT")
 
-        # Explicit None for deleted/missing candidate or origin fails closed (#3).
         del_disp, del_out = remap_disposition_anchors(
             disp,
             origin_post_text="h\ndef new_step(): pass\n",
@@ -1705,7 +1671,6 @@ class SpanRemapperTest(unittest.TestCase):
         self.assertIsNone(miss_disp)
         self.assertEqual(miss_out[0].status, "unmapped_out_of_bounds")
 
-        # Non-string blob text rejected (#3).
         with self.assertRaises(FormalGateError) as blob_ctx:
             remap_disposition_anchors(
                 disp,
@@ -1714,7 +1679,6 @@ class SpanRemapperTest(unittest.TestCase):
             )
         self.assertEqual(blob_ctx.exception.error_code, "INVALID_BLOB_TEXT")
 
-        # Disposition with post anchor only skips empty pre_anchors cleanly.
         post_only = FileCoverageDisposition(file_path="new.py",
                                             disposition_kind="anchored_proof",
                                             proof_mode="state_transition_proof",
@@ -1726,7 +1690,6 @@ class SpanRemapperTest(unittest.TestCase):
         )
         self.assertIsNotNone(p_disp)
         self.assertEqual(len(p_out), 1)
-        # No pre anchors with supplied pre pair still clears stale hunks without error.
         skip_pre, skip_out = remap_disposition_anchors(
             post_only,
             origin_pre_text="x\n",
@@ -1809,7 +1772,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         a0 = SymbolAnchor("sm.py", "handle_foo", 1, 4)
         checker = StateAnchorChecker()
 
-        # Hunk 0 anchored MUST NOT mask unanchored Ring-1 Hunk 1.
         gap = FileCoverageDisposition("sm.py",
                                       "anchored_proof",
                                       "state_transition_proof",
@@ -1821,7 +1783,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                          ["UNCOVERED_HUNK"])
         self.assertEqual(res_gap.violations[0].hunk_index, 1)
 
-        # Ring-1 exemption is forbidden even when stage2_verified=True.
         ex_r1 = ApprovedHunkExemption("sm.py",
                                       1,
                                       reason="logging only",
@@ -1837,7 +1798,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertFalse(res_r1.passed)
         self.assertEqual(res_r1.violations[0].code, "RING1_EXEMPTION_FORBIDDEN")
 
-        # Exemption with ring="ring1" targeting a ring2 hunk is also rejected.
         ex_bad_tag = ApprovedHunkExemption("sm.py",
                                            1,
                                            reason="bad",
@@ -1853,7 +1813,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual(res_tag.violations[0].code,
                          "RING1_EXEMPTION_FORBIDDEN")
 
-        # Unverified Stage-2 exemption is rejected.
         ex_unv = ApprovedHunkExemption("sm.py",
                                        1,
                                        reason="pending",
@@ -1868,7 +1827,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                     exemptions=(ex_unv,)))
         self.assertEqual(res_unv.violations[0].code, "UNVERIFIED_EXEMPTION")
 
-        # Valid Ring-2 Stage-2 exemption passes alongside anchored Ring-1 hunk.
         ex_ok = ApprovedHunkExemption("sm.py",
                                       1,
                                       reason="comment/log line",
@@ -1901,11 +1859,9 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertTrue(
             StateAnchorChecker(
                 allow_enclosing_span=True).check_file_disposition(disp).passed)
-        # Strict direct line mode fails when 18 is outside direct [10, 12].
         strict_full = StateAnchorChecker(allow_enclosing_span=False,
                                          require_full_line_coverage=True)
         self.assertFalse(strict_full.check_file_disposition(disp).passed)
-        # With enclosing span enabled + full line coverage, [10, 20] covers all.
         res_enc = StateAnchorChecker(
             allow_enclosing_span=True,
             require_full_line_coverage=True).check_file_disposition(disp)
@@ -1930,7 +1886,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                     StateAnchorChecker(**bad_cfg)  # type: ignore[arg-type]
 
     def test_blob_text_resolver_keys_missing_and_source_error(self) -> None:
-        # Unnormalized key `./sm.py` must be matched to catch invalid anchor (#7).
         cov = ReceiptCoverageMap({
             "sm.py":
                 FileCoverageDisposition(
@@ -1949,13 +1904,11 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual(res.aggregate_mode, "advisory_unverified")
         self.assertIn("ANCHOR_OUT_OF_BOUNDS", {v.code for v in res.violations})
 
-        # Absent key in non-None snapshot map fails closed (`ANCHOR_FILE_MISSING`).
         miss = StateAnchorChecker().check_coverage_map(
             cov, post_texts={"other.py": "x\n"})
         self.assertFalse(miss.passed)
         self.assertIn("ANCHOR_FILE_MISSING", {v.code for v in miss.violations})
 
-        # Colliding normalized keys fail closed across all map inputs (#10).
         diff_a = parse_unified_diff(
             "--- a/sm.py\n+++ b/sm.py\n@@ -1 +1 @@\n-a\n+b\n")["sm.py"]
         with self.assertRaisesRegex(ValueError, "Duplicate normalized key"):
@@ -1992,7 +1945,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                                         "./sm.py": ()
                                                     })
 
-        # Empty resolver raises FormalGateError (not AssertionError) on direct load (#18).
         empty_resolver = _BlobTextResolver(
             pre_texts=None,
             post_texts=None,
@@ -2005,7 +1957,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "MISSING_TEXT_SOURCE")
 
     def test_authoritative_diff_parity_blocks_receipt_spoofing(self) -> None:
-        # Diff has two hunks (#0 at line 1, #1 at line 10).
         two_hunk = parse_unified_diff(
             "diff --git a/sm.py b/sm.py\n"
             "--- a/sm.py\n"
@@ -2032,7 +1983,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         a0 = SymbolAnchor("sm.py", "fn0", 1, 1)
         checker = StateAnchorChecker()
 
-        # Dropping hunk #1 from receipt cannot hide it behind diffs_by_file (#1).
         drop_disp = FileCoverageDisposition("sm.py",
                                             "anchored_proof",
                                             "state_transition_proof",
@@ -2045,7 +1995,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                       {v.code for v in drop_res.violations})
         self.assertIn("UNCOVERED_HUNK", {v.code for v in drop_res.violations})
 
-        # Altered line bounds / extra receipt hunk rejected as DIFF_HUNK_MISMATCH.
         bad_h1 = StatefulHunkSpan("sm.py",
                                   1,
                                   old_start=10,
@@ -2063,7 +2012,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         t_res = checker.check_file_disposition(tamper, diff_span=two_hunk)
         self.assertIn("DIFF_HUNK_MISMATCH", {v.code for v in t_res.violations})
 
-        # Matching spans allow ring="ring2" annotation merge for exemption.
         valid_merge = FileCoverageDisposition(
             "sm.py",
             "anchored_proof",
@@ -2080,7 +2028,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertTrue(m_res.passed, m_res.violations)
         self.assertEqual(m_res.covered_hunks[("sm.py", 1)], "exempted")
 
-        # Spoofed `is_file_deletion=True` and wrong `old_path` rejected (#1).
         spoof_del = FileCoverageDisposition(
             "sm.py",
             "anchored_proof",
@@ -2095,7 +2042,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertIn("DELETION_FLAG_MISMATCH", codes)
         self.assertIn("OLD_PATH_MISMATCH", codes)
 
-        # Duplicate / mismatched hunk path in hunks_by_file against diff_span.
         bad_override = checker.check_file_disposition(
             FileCoverageDisposition("sm.py",
                                     "anchored_proof",
@@ -2111,7 +2057,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                          "HUNK_PATH_MISMATCH"}.issubset(ov_codes))
 
     def test_failed_coverage_map_forces_advisory_unverified_mode(self) -> None:
-        # Even a missing file with an empty map must not report stateless_fast_skip (#13).
         res = StateAnchorChecker().check_coverage_map(
             ReceiptCoverageMap(), required_files=("stateful.py",))
         self.assertFalse(res.passed)
@@ -2158,7 +2103,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual(ok.covered_hunks[("new.py", 0)],
                          "anchored_pre_and_post")
 
-        # Missing pre anchor -> fails with MISSING_EQUIVALENCE_PRE_ANCHOR.
         no_pre = checker.check_file_disposition(
             FileCoverageDisposition("new.py",
                                     "anchored_proof",
@@ -2169,7 +2113,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual([v.code for v in no_pre.violations],
                          ["MISSING_EQUIVALENCE_PRE_ANCHOR"])
 
-        # Missing post anchor -> fails with MISSING_EQUIVALENCE_POST_ANCHOR.
         no_post = checker.check_file_disposition(
             FileCoverageDisposition("new.py",
                                     "anchored_proof",
@@ -2180,7 +2123,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual([v.code for v in no_post.violations],
                          ["MISSING_EQUIVALENCE_POST_ANCHOR"])
 
-        # Wrong pre anchor path (`new.py` instead of `old.py`) rejected.
         wrong_pre = SymbolAnchor("new.py", "old_step", 1, 2, image_role="pre")
         bad_path = checker.check_file_disposition(
             FileCoverageDisposition("new.py",
@@ -2194,7 +2136,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertIn("MISSING_EQUIVALENCE_PRE_ANCHOR",
                       {v.code for v in bad_path.violations})
 
-        # Pure insertion inside an existing routine (`old_count=0, old_start=1`).
         h_ins = StatefulHunkSpan("new.py",
                                  0,
                                  old_path="old.py",
@@ -2212,7 +2153,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                     anchors=(a_pre, a_post)))
         self.assertTrue(ins_ok.passed, ins_ok.violations)
 
-        # Brand new file (`old_start=0`) cannot have pre-image equivalence.
         h_brand_new = StatefulHunkSpan("new.py",
                                        0,
                                        post_added_lines=(1,),
@@ -2229,7 +2169,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual([v.code for v in new_fail.violations],
                          ["MISSING_EQUIVALENCE_PRE_ANCHOR"])
 
-        # Pure deletion cannot pass equivalence without post image.
         h_del = StatefulHunkSpan("gone.py",
                                  0,
                                  old_path="gone.py",
@@ -2247,7 +2186,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual([v.code for v in del_fail.violations],
                          ["MISSING_EQUIVALENCE_POST_ANCHOR"])
 
-        # Surviving file pure-deletion hunk `-U0` top-of-file insertion (#11).
         h_bof_ins = StatefulHunkSpan("new.py",
                                      0,
                                      old_path="old.py",
@@ -2266,7 +2204,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                                 pre_text=pre_blob,
                                                 post_text=post_blob)
         self.assertTrue(bof_ok.passed, bof_ok.violations)
-        # Pre-existing empty 0-line file yields empty pre target -> fail closed.
         bof_empty_pre = checker.check_file_disposition(FileCoverageDisposition(
             "new.py",
             "anchored_proof",
@@ -2281,7 +2218,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
 
     def test_equivalence_proof_zero_hunk_pure_rename_requires_both_anchors(
             self) -> None:
-        # QA #27: zero-hunk equivalence_proof must have BOTH valid pre and post.
         a_pre = SymbolAnchor("old.py", "old_step", 1, 1, image_role="pre")
         a_post = SymbolAnchor("new.py", "old_step", 1, 1, image_role="post")
         checker = StateAnchorChecker()
@@ -2309,7 +2245,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                     anchors=(a_pre, a_post)))
         self.assertTrue(both.passed, both.violations)
 
-        # Zero-hunk equivalence_proof for a deleted file fails closed (#1).
         del_zero = checker.check_file_disposition(
             FileCoverageDisposition("gone.py",
                                     "anchored_proof",
@@ -2355,7 +2290,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                               image_role="post",
                               formal_symbol="new_step")
         checker = StateAnchorChecker()
-        # Surviving file pure-deletion of line 1 (`-1,1 +0,0`) clamps to line 1.
         h_rm_l1 = StatefulHunkSpan("new.py",
                                    0,
                                    old_path="old.py",
@@ -2375,7 +2309,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                                post_text=post_blob)
         self.assertTrue(ok_rm.passed, ok_rm.violations)
 
-        # Surviving file emptied to 0 lines fails equivalence post anchor.
         fail_empty = checker.check_file_disposition(FileCoverageDisposition(
             "new.py",
             "anchored_proof",
@@ -2388,7 +2321,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual([v.code for v in fail_empty.violations],
                          ["MISSING_EQUIVALENCE_POST_ANCHOR"])
 
-        # Context-only equivalence hunk (`old_count=1, new_count=1`, empty +/-).
         h_ctx = StatefulHunkSpan("new.py",
                                  0,
                                  old_path="old.py",
@@ -2406,7 +2338,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                 hunks=(h_ctx,),
             ).passed)
 
-        # Empty synthetic equivalence hunk (`0,0`).
         h_zero = StatefulHunkSpan("new.py", 0, old_path="old.py")
         fail_zero = checker.check_file_disposition(FileCoverageDisposition(
             "new.py",
@@ -2421,7 +2352,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
 
     def test_deletion_hunks_and_special_dispositions(self) -> None:
         checker = StateAnchorChecker()
-        # Whole-file deletion with pre-image anchor passes.
         h_del = StatefulHunkSpan("dead.py",
                                  0,
                                  old_path="dead.py",
@@ -2450,8 +2380,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual([v.code for v in fail_del.violations],
                          ["MISSING_PRE_ANCHOR_ON_DELETION"])
 
-        # Pure-deletion hunk in a surviving file accepts pre anchor OR strictly
-        # bracketing post anchor covering BOTH sides of the deletion gap (#4).
         h_surv_u0 = StatefulHunkSpan("live.py",
                                      0,
                                      pre_removed_lines=(5,),
@@ -2470,7 +2398,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                                           5,
                                                           image_role="pre"),)))
         self.assertTrue(res_pre.passed)
-        # Adjacent `-U0` deletion right AFTER `keep` [1, 3] is NOT bracketed -> FAIL.
         res_adj = checker.check_file_disposition(
             FileCoverageDisposition("live.py",
                                     "anchored_proof",
@@ -2484,7 +2411,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             post_text="def keep():\n    a = 1\n    b = 2\n    return a\n")
         self.assertEqual([v.code for v in res_adj.violations],
                          ["UNCOVERED_HUNK"])
-        # Whole-function deletion inside `wrap` [1, 6] (`4..5` strictly interior) PASSES.
         res_bracket_u0 = checker.check_file_disposition(
             FileCoverageDisposition("live.py",
                                     "anchored_proof",
@@ -2498,7 +2424,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             post_text="def wrap():\n    a = 1\n    b = 2\n    c = 3\n"
             "    d = 4\n    return d\n")
         self.assertTrue(res_bracket_u0.passed, res_bracket_u0.violations)
-        # BOF deletion (`@@ -1,10 +0,0 @@`) cannot be bracketed -> FAIL.
         h_bof = StatefulHunkSpan("live.py",
                                  0,
                                  pre_removed_lines=tuple(range(1, 11)),
@@ -2519,7 +2444,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             post_text="def next_fn():\n    a\n    b\n    c\n    d\n")
         self.assertEqual([v.code for v in res_bof.violations],
                          ["UNCOVERED_HUNK"])
-        # `-U3` context diff deleting line 6 inside `bar` [4, 6] (#4).
         post_u3 = "def foo():\n    return 1\n# sep\ndef bar():\n    x = 1\n    return x\n"
         h_u3 = StatefulHunkSpan("f.py",
                                 0,
@@ -2536,7 +2460,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             anchors=(SymbolAnchor("f.py", "bar", 4, 6, image_role="post"),)),
                                                    post_text=post_u3)
         self.assertTrue(res_u3_ok.passed, res_u3_ok.violations)
-        # Unrelated preceding `foo` [1, 3] must be REJECTED.
         res_u3_bad = checker.check_file_disposition(FileCoverageDisposition(
             "f.py",
             "anchored_proof",
@@ -2553,7 +2476,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                     stateful_hunks=(h_surv_u0,)))
         self.assertEqual(res_none.violations[0].code, "UNCOVERED_HUNK")
 
-        # Empty hunk and proof with 0 hunks / 0 anchors.
         res_empty_h = checker.check_file_disposition(
             FileCoverageDisposition("e.py",
                                     "anchored_proof",
@@ -2566,7 +2488,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                     "state_transition_proof"))
         self.assertEqual(res_empty_p.violations[0].code, "NO_ANCHORS_IN_PROOF")
 
-        # Binary diff cannot be anchored.
         bin_span = FileDiffLineSpans("b.bin",
                                      "b.bin",
                                      status="binary",
@@ -2592,7 +2513,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                               stage2_verified=True),),
         )
         self.assertTrue(checker.check_file_disposition(r2_ok).passed)
-        # Fail-closed default stage2_verified=False must reject (#25).
         r2_default_unverified = FileCoverageDisposition(
             "cfg.py",
             "approved_ring2_exemption",
@@ -2659,7 +2579,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             checker.check_file_disposition(deg_badmode).violations[0].code,
             "INVALID_DISPOSITION_MODE")
 
-        # Duplicate hunk index, mismatched hunk path, exemption issues, missing file.
         h_dup = StatefulHunkSpan("z.py", 0, post_added_lines=(1,))
         h_wrong = StatefulHunkSpan("other.py", 0, post_added_lines=(1,))
         disp_bad = FileCoverageDisposition(
@@ -2708,7 +2627,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
                                             commit_provider=prov,
                                             commit_sha="deadbeef")
         self.assertTrue(ok.passed, ok.violations)
-        # Cached: two anchors + post_count query only read blob once.
         self.assertEqual(len(prov.calls), 1)
 
         fail_prov = _FailingCommitFileProvider(fail_on_read=True)
@@ -2719,7 +2637,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual(ctx_err.exception.error_code, "BLOB_TOO_LARGE")
         self.assertEqual(ctx_err.exception.remediation, "Raise max_blob_bytes.")
 
-        # Pre-image `CommitFileProviderError` wraps SHALLOW_HISTORY_BOUNDARY (#24).
         pre_disp = FileCoverageDisposition(
             "dead.py",
             "anchored_proof",
@@ -2742,7 +2659,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
         self.assertEqual(pre_err.exception.remediation,
                          "Run git fetch --unshallow.")
 
-        # Wrong-path anchor fails fast BEFORE calling commit_provider (#18).
         spy_prov = _FailingCommitFileProvider(post_map={"a.py": "def fn():\n"})
         wrong_disp = FileCoverageDisposition(
             "a.py",
@@ -2806,7 +2722,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             _git("commit", "-m", "rename edit delete")
             sha_c2 = _git("rev-parse", "HEAD").strip()
 
-            # Force Git octal C-quoting on non-ASCII filenames.
             diff_c2 = _git("-c", "core.quotePath=true", "diff", "-M10%", "-U0",
                            f"{sha_c2}~1", sha_c2)
             diffs = parse_unified_diff(diff_c2)
@@ -2867,7 +2782,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             self.assertTrue(result.passed, result.violations)
             self.assertEqual(result.aggregate_mode, "state_transition_proof")
 
-            # Commit 3 shifts the Unicode function down by adding 2 comment lines.
             orig_uni = provider.read_post_image(sha_c2, uni_path)
             self.assertIsNotNone(orig_uni)
             (root / uni_path).write_text("# banner 1\n# banner 2\n" +
@@ -2886,7 +2800,6 @@ class StateAnchorCheckerTest(unittest.TestCase):
             self.assertIsNotNone(rem_anc)
             self.assertEqual((rem_anc.start_line, rem_anc.end_line),
                              (3, 4))  # type: ignore[union-attr]
-            # Verify remapped anchor matches symbol in commit 3 blob.
             self.assertEqual(verify_anchor_against_text(rem_anc, cand_uni),
                              ())  # type: ignore[arg-type]
 

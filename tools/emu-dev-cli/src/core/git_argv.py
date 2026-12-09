@@ -181,9 +181,6 @@ class _Stage1State:
         if norm is None or norm[1]:
             return
         canon = f"{norm[0]}.{norm[2]}"
-        # Intentionally retain prior `push.pushoption` values on empty resets
-        # (`-c push.pushoption=`) so a chained unsafe token (`submit`) stays
-        # visible rather than getting cleared (fail-closed policy audit).
         if canon == "push.pushoption" and raw_val:
             self.push_options.append(raw_val)
         elif canon == "user.email" and raw_val is not None:
@@ -363,8 +360,6 @@ def parse_git_argv(
             sub_args = tokens[idx + 1:]
             sub_args_idx = idx + 1
 
-    # `git.c` applies all `-C` directory changes before evaluating `--git-dir`
-    # or `GIT_DIR`, so relative paths resolve against the final `effective_cwd`.
     raw_gd = st.cli_git_dir if st.cli_git_dir is not None else env_res.git_dir
     git_dir_ov = (resolve_pure_path(st.effective_cwd, raw_gd)
                   if raw_gd is not None else None)

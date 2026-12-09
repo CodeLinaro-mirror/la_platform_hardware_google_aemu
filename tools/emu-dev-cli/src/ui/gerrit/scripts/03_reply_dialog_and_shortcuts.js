@@ -587,7 +587,6 @@
     if (!num) return _PG_EMPTY_ARRAY;
     let drafts = null;
 
-    // 1. Saved inline code comment drafts
     const items = state.inlineCommentsByCl && state.inlineCommentsByCl[num];
     if (items && items.length > 0) {
       for (let i = 0; i < items.length; i++) {
@@ -612,7 +611,6 @@
       }
     }
 
-    // 2. Open or saved reply composer drafts
     const openReplies = state.openReplyByItemId;
     if (hasAnyOwnProp(openReplies)) {
       for (const itemId in openReplies) {
@@ -642,7 +640,6 @@
       }
     }
 
-    // 3. Pending top-level reply dialog draft review message
     const topDraft = getPendingReplyDialogDraft(num);
     if (topDraft && topDraft.message && topDraft.message.trim()) {
       if (!drafts) drafts = [];
@@ -976,7 +973,6 @@
         if (!ok) return;
       }
     }
-    // Discard top-level reply draft review message as well
     deletePgReplyDraft(num);
     deletePgReplyDraft("batch");
     if (state.stagedVote) {
@@ -987,7 +983,6 @@
     syncPgReplyDraftDiscardButton();
     updatePgReplyDialogAutosaveBadge("saved");
 
-    // 1. Remove all inline draft items for this CL
     const items = state.inlineCommentsByCl[num] || [];
     const draftItems = items.filter(it => it && it.kind === "draft");
     draftItems.forEach(it => {
@@ -996,7 +991,6 @@
     });
     state.inlineCommentsByCl[num] = items.filter(it => !it || it.kind !== "draft");
 
-    // 2. Remove all open or saved reply composer drafts for this CL
     Object.keys(state.openReplyByItemId || {}).forEach(itemId => {
       const item = findInlineItemById(num, itemId);
       if (item) {
@@ -1005,7 +999,6 @@
       }
     });
 
-    // 3. Update DOM & state
     syncReplyDraftsSectionDom(num, []);
     updateReplyButtonDraftsBadge(num);
     syncPgDraftsSummaryChip(num);
@@ -1894,4 +1887,3 @@
       if (typeof diffEl.focus === "function") diffEl.focus();
     }
   }
-

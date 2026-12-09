@@ -80,7 +80,7 @@ def _decode_named_specifiers(
 ) -> tuple[list[ImportBinding], int] | None:
     """Decodes `{ spec, ... }` strictly enforcing commas and inline `type`."""
     m = len(clause)
-    i = start + 1  # Past opening `{`.
+    i = start + 1
     if i < m and clause[i].value == "}":
         return [], i + 1
     out: list[ImportBinding] = []
@@ -150,8 +150,6 @@ def _decode_ts_clause(
         i += 1
         if i == m:
             return out
-        # Require an explicit `,` separating default binding from `*`/`{...}`
-        # so `import defer * as ns` and `import source mod` fail closed.
         if stmt_type or clause[i].value != ",":
             return None
         i += 1
@@ -179,8 +177,6 @@ def _decode_ts_clause(
             return None
         out.extend(named)
         if not out:
-            # `import {} from 'mod'` evaluates `'mod'` at runtime per ECMA-262
-            # §16.2.2; `import type {} from 'mod'` is type-only.
             return [
                 ImportBinding(
                     module,
@@ -191,9 +187,6 @@ def _decode_ts_clause(
                     line=line,
                 )
             ]
-        # Under `tsc --verbatimModuleSyntax`, `import { type T } from './m'`
-        # keeps a runtime side-effect import `import './m'`, unlike
-        # `import type { T } from './m'` which is completely erased.
         if not stmt_type and not seen_default and all(
                 b.is_type_only for b in named):
             out.append(
@@ -230,8 +223,6 @@ def parse_ts_import_stmt(
             inner = max(0, inner - 1)
         elif inner == 0 and cur.kind == "ident" and cur.value == "from":
             break
-        # Abort immediately on a new `import` keyword or statement boundary so
-        # pathological `import x\n` streams cannot degrade into O(n^2) scans.
         elif inner == 0 and (cur.value in (";", "=") or
                              (cur.kind == "ident" and cur.value == "import")):
             return [], start, ln, False

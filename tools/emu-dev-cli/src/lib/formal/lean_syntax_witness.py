@@ -62,7 +62,6 @@ def extract_inductive_prop_head(type_expr: str) -> str:
         return ""
     if cur.startswith("∃") or _LEADING_EXISTS_RE.match(cur):
         return "Exists"
-    # Low-to-high precedence: `↔` < `∨` < `∧` < `¬` < `≠`/`=`.
     for ops, label in ((("↔", "<->"), "Iff"), (("∨", "\\/"), "Or"),
                        (("∧", "/\\"), "And")):
         if len(split_top_level_op(cur, ops)) > 1:

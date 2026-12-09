@@ -181,14 +181,11 @@ def resolve_manifest_commit_dialect(
     project_name = optional_nonblank_str(target_manifest.get("project_name"))
     if project_name is None:
         raw_proj = optional_nonblank_str(target_manifest.get("project"))
-        # `fetch_git_commit_target` stores bare folder basename in `project`.
         if raw_proj is not None and (
             target_manifest.get("target_type") != "git_commit" or "/" in raw_proj
         ):
             project_name = raw_proj
 
-    # Never leak the caller's shell CWD onto remote `gerrit_cl` manifests
-    # when no explicit repository directory was provided.
     repo_root = select_target_repo_path(
         target_manifest.get("repo_dir"),
         repo_dir,

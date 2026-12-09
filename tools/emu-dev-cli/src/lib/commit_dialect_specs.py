@@ -75,8 +75,6 @@ ORIGINAL_AUTHOR_LINE_PATTERN: Final[re.Pattern[str]] = re.compile(
 UNIVERSAL_FORBIDDEN_EQ_TRAILERS: Final[frozenset[str]] = frozenset(
     {"AGY", "CONV", "CONVERSATION", "TAG"})
 
-# Hex-encoded confidential device codenames checked under go/xr-banned-word.
-# Stored encoded so checked-in sources contain zero bare codename literals.
 _BANNED_CODENAME_HEX_TOKENS: Final[tuple[str,
                                          ...]] = ("6a696e6a75", "686165616e",
                                                   "68617272696574",

@@ -23,7 +23,6 @@ from lib.formal.normalizer_types import NormalizationFallbackReason
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Ring-1: state machines, persisted state, concurrency, staleness, wire codecs.
 _RING1_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
         "state_machine",
@@ -178,8 +177,6 @@ def _has_bitwise_left_shift(line: str) -> bool:
 
 def _has_bitwise_right_shift(line: str) -> bool:
     """Detects `>>` shift while ignoring nested generic/template closings."""
-    # `>>=` and `>>>` are matched by `_RING1_PATTERNS` (`wire_codec_cursor`);
-    # skip here so template-closing `>>` disambiguation stays unambiguous.
     if ">>" not in line or ">>=" in line or ">>>" in line:
         return False
     angle_depth = 0

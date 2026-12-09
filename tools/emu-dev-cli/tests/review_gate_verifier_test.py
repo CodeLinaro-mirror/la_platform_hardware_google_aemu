@@ -62,7 +62,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
                         "new file mode 100644\n"
                         "--- /dev/null\n+++ b/b/new.cc\n"
                         "@@ -0,0 +1,1 @@\n+unsafe_call();\n")
-        # Unrelated `new.cc` exists in parent, `b/new.cc` is newly added!
         prov = InMemoryCommitFileProvider(
             blobs={
                 "b/new.cc": "unsafe_call();\n",
@@ -82,7 +81,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
         self.assertFalse(check({"file": "", "line": 1}, {}))
         self.assertFalse(check({"file": "ren.cc", "line": True}, {}))
 
-        # Single-prefix fallback handles git-prefixed and leading-slash paths.
         check_ren = rgv.make_pre_existing_verifier(prov, "deadbeef",
                                                    {"ren.cc": "old.cc"}, None)
         if check_ren is None:
@@ -91,7 +89,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
         self.assertTrue(check_ren({"file": "/b/ren.cc", "line": 1}, {}))
         self.assertTrue(check_ren({"file": "./b/ren.cc", "line": 1}, {}))
 
-        # Provider post-image error fails closed.
         err_prov = InMemoryCommitFileProvider(
             pre_blobs={"old.cc": "legacy();\n"},
             post_error="CAT_FILE_TIMEOUT",
@@ -128,12 +125,9 @@ class ReviewGateVerifierTest(unittest.TestCase):
                                                diff_del_line)
         if check is None:
             self.fail("expected non-None pre-existing verifier callback")
-        # Pure deletion anchor at post line 2 MUST fail closed (must not match
-        # shifted neighbor `do_critical_work();`).
         self.assertFalse(check({"file": "guard.cc", "line": 2}, {}))
         self.assertFalse(
             check({"file": "guard.cc", "line": 2}, {"pre_image_line": 3}))
-        # Explicit `side: "PARENT"` always fails closed.
         self.assertFalse(
             check({"file": "guard.cc", "line": 2, "side": "PARENT"},
                   {"pre_image_line": 2,
@@ -195,13 +189,10 @@ class ReviewGateVerifierTest(unittest.TestCase):
         if check is None:
             self.fail("expected non-None verifier callback")
         ev = {"pre_image_line": 2, "pre_image_snippet": "  safe();"}
-        # Retired pre-rename `old.cc` (and git-prefixed `a/old.cc`) MUST fail closed
-        # instead of being treated as a whole-file deletion.
         self.assertFalse(check({"file": "old.cc", "line": 2}, ev))
         self.assertFalse(check({"file": "a/old.cc", "line": 2}, ev))
         self.assertFalse(check({"file": "new.cc", "line": 2}, ev))
 
-        # Explicit `old_path_by_file` override without diff also rejects `old.cc`.
         check_ov = rgv.make_pre_existing_verifier(
             prov, "deadbeef", {"new.cc": "old.cc"}, None
         )
@@ -276,15 +267,11 @@ class ReviewGateVerifierTest(unittest.TestCase):
         }]
         out = rgv.normalize_stage1_outputs(raw, {"a.cc": {10}, "ren.cc": {4}})
         findings = out[0]["findings"]
-        # Advisory blocking capped to warning, sorted after blocking.
         by_msg = {f["message"]: f for f in findings}
-        # Malformed lines must not raise or snap onto line 10 / line 4.
         self.assertEqual(by_msg["range line"]["line"], "10-12")
         self.assertIs(by_msg["bool line"]["line"], True)
         self.assertEqual(by_msg["float line"]["line"], 2.9)
-        # Explicit side="PARENT" must never snap onto post-image lines.
         self.assertEqual(by_msg["parent must not snap"]["line"], 2)
-        # Leading-slash git-prefixed `/b/ren.cc` resolves to `ren.cc` and snaps 2->4.
         self.assertEqual(by_msg["advisory near snap"]["file"], "ren.cc")
         self.assertEqual(by_msg["advisory near snap"]["line"], 4)
         self.assertEqual(by_msg["advisory near snap"]["severity"], "warning")
@@ -398,7 +385,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
             self.fail("expected callable verifier")
         self.assertFalse(v_stat({"file": "guard.cc", "line": 2}, {"pre_image_line": 3}))
 
-        # Retired old_path remains rejected even when old_path_by_file maps new->None.
         ren_diff = (
             "diff --git a/old.cc b/new.cc\n"
             "similarity index 90%\n"
@@ -426,7 +412,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
             )
         )
 
-        # Mount-prefixed finding still hits the deletion-anchor guard.
         sub_del = (
             "diff --git a/guard.cc b/guard.cc\n"
             "--- a/guard.cc\n"
@@ -450,7 +435,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
             )
         )
 
-        # Deterministic tie-break when snapping equidistant near-hunk line.
         snapped = rgv.normalize_stage1_outputs(
             [{"specialist": "control-flow-auditor",
               "findings": [{"file": "a.cc", "line": 5, "severity": "warning", "category": "logic"}]}],
@@ -477,11 +461,9 @@ class ReviewGateVerifierTest(unittest.TestCase):
         check = rgv.make_pre_existing_verifier(prov, "deadbeef", None, ren_diff)
         if check is None:
             self.fail("expected callable verifier")
-        # Floor division `//` in `old.py` must NOT be treated as a C++ comment.
         self.assertFalse(
             check({"file": "new.cc", "line": 1}, {"pre_image_line": 1})
         )
-        # Exact identical line across cross-extension rename still verifies.
         same_prov = InMemoryCommitFileProvider(
             blobs={"new.cc": "stride = total // 2\n"},
             pre_blobs={"old.py": "stride = total // 2\n"},
@@ -559,11 +541,9 @@ class ReviewGateVerifierTest(unittest.TestCase):
         )
         if check is None:
             self.fail("expected callable verifier")
-        # Copy source `src.cc` is still live and must NOT be treated as retired.
         self.assertTrue(
             check({"file": "src.cc", "line": 1}, {"pre_image_line": 1})
         )
-        # Copied destination validates line 2 against `src.cc` and stays False for new code.
         self.assertFalse(
             check({"file": "dst.cc", "line": 2}, {"pre_image_line": 2})
         )
@@ -574,8 +554,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
             "--- a/guard.cc\n+++ b/guard.cc\n"
             "@@ -1,1 +1,1 @@\n-safe();\n+new_bug();\n"
         )
-        # Unrelated root and goldfish `guard.cc` already contain `new_bug()`, while
-        # `hardware/google/aemu/guard.cc` freshly introduces it.
         prov_iso = InMemoryCommitFileProvider(
             blobs={
                 "guard.cc": "new_bug();\n",
@@ -596,7 +574,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
         self.assertFalse(
             v_iso({"file": "hardware/google/aemu/guard.cc", "line": 1}, {})
         )
-        # When `hardware/google/aemu/guard.cc` truly matches its own pre-image, passes.
         prov_same = InMemoryCommitFileProvider(
             blobs={
                 "guard.cc": "other();\n",
@@ -616,8 +593,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
             v_same({"file": "hardware/google/aemu/guard.cc", "line": 1}, {})
         )
 
-        # Unprefixed finding matching BOTH mount prefixes in superproject diff
-        # MUST fail closed instead of picking `goldfish` first.
         dual_diff = (
             "diff --git a/hardware/generic/goldfish/guard.cc "
             "b/hardware/generic/goldfish/guard.cc\n"
@@ -646,7 +621,6 @@ class ReviewGateVerifierTest(unittest.TestCase):
         if v_dual is None:
             self.fail("expected callable verifier")
         self.assertFalse(v_dual({"file": "guard.cc", "line": 1}, {}))
-        # Explicit mounted paths remain individually resolvable.
         self.assertTrue(
             v_dual(
                 {"file": "hardware/generic/goldfish/guard.cc", "line": 1}, {}

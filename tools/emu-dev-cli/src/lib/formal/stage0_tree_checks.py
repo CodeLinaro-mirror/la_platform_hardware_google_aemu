@@ -346,8 +346,6 @@ def check_cpp_file_stage0(
         collected_headers=collected_headers,
     )
 
-    # Skip closed-world symbol checks if any included header or the TU itself
-    # could not be read (e.g. BlobTooLargeError / OSError) to avoid false positives.
     all_headers_readable = all(val is not None for val in header_cache.values())
     if collected_headers and loaded_file is not None and all_headers_readable:
         findings.extend(

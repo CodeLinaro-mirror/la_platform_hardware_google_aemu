@@ -196,8 +196,6 @@ def resolve_goldfish_prefix(
         return ""
     if commit_file_provider.glob_nonempty_files(sha, f"{nested_em}/**"):
         return GOLDFISH_SUBPROJECT_PREFIX
-    # Empty-only goldfish trees (e.g. zero-byte stub headers) return no matches
-    # from `glob_nonempty_files`; inspect tree paths so Stage 0 still flags them.
     view = commit_file_provider.build_tree_snapshot_view(sha)
     if any(p.startswith("emulator/") for p in view.paths):
         return ""
@@ -257,9 +255,6 @@ def load_goldfish_headers(
         clean_inc = validate_relative_repo_path(inc_rel)
     except PathContainmentError:
         return (False, [])
-    # Match strictly on the literal `/include/<inc_rel>` suffix so glob
-    # metacharacters inside untrusted `#include` text (`*.h`, `?.h`, `[...]`)
-    # cannot match unrelated headers or trigger redundant wildcard expansion.
     suffix = f"/include/{clean_inc}"
     loaded: list[tuple[str, str]] = []
     if commit_file_provider is not None and sha is not None:

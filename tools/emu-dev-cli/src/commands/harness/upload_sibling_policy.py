@@ -33,9 +33,6 @@ from commands.harness.emu_cli_readonly_policy import (
     is_readonly_emu_cli_rem,
     unwrap_emu_cli_prefix,
 )
-# TODO(b/567559614): Migrate sibling callers (`upload_guardrails.py`,
-# `upload_segment_checks.py`, `commit_flag_parser.py`, `commit_stdin_redirects.py`,
-# `git_global_scan.py`) to direct imports and remove these compatibility re-exports.
 from commands.harness.emu_cli_readonly_policy import (  # noqa: F401
     contains_actor_policy_flag,
     strip_emu_cli_globals,
@@ -71,13 +68,10 @@ WRITE_REDIRECT_OPS: Final[frozenset[str]] = frozenset(
     {">", ">>", ">|", "&>", "&>>", "<>"})
 _SAFE_SINK_TARGETS: Final[frozenset[str]] = frozenset({"/dev/null"})
 _SAFE_PURE_BUILTINS: Final[frozenset[str]] = frozenset({":", "echo", "true"})
-# Pure read-only text search utility with zero write or command-exec flags;
-# preserves `tests/review_swarm_test.py` (`grep -C 3 ... ; repo upload`).
 _SAFE_READONLY_UTILS: Final[frozenset[str]] = frozenset({"grep"})
 _GLOB_CHARS: Final[frozenset[str]] = frozenset({"*", "?", "["})
 _WIN_ABS_RE: Final[re.Pattern[str]] = re.compile(r"\A(?:[A-Za-z]:[/\\]|\\\\)")
 
-# Executables guarded against `sudo` prefix execution.
 SUDO_PROTECTED_EXECUTABLES: Final[frozenset[str]] = (
     GERRIT_CLI_EXES
     | GERRILLA_EXES
@@ -131,10 +125,8 @@ def is_write_redirect(redir: ShellRedirect) -> bool:
     if tok is None or token_is_dynamic(tok):
         return True
     lit = tok.unquoted_literal_value or ""
-    # Use ASCII digit check so Unicode digits (e.g. `²`) stay write targets.
     if lit == "-" or (lit.isascii() and lit.isdigit()):
         return False
-    # GNU Bash only moves `N-` when unquoted; `>&"2-"` writes literal file `2-`.
     return not (not tok.is_quoted and lit.endswith("-") and len(lit) > 1 and
                 lit[:-1].isascii() and lit[:-1].isdigit())
 
@@ -295,7 +287,6 @@ def _is_readonly_emu_cli_segment(seg: ScannedShellSegment) -> bool:
     prefix = unwrap_emu_cli_prefix(args, seg.arg_tokens)
     if prefix.saw_actor_policy:
         return False
-    # Reject `--log-file` in the stripped prefix: it writes a log file on disk.
     if any(matches_long_flag_prefix(t, "--log-file", "--log")
            for t in args[:prefix.consumed_globals]):
         return False

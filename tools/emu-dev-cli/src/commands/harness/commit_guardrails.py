@@ -89,8 +89,6 @@ def _eval_stdin(
             "cannot verify persistent 'exec' stdin redirect for commit message "
             "stdin; pass a literal message with '-m' or file path to '-F'.")
     if body is None:
-        # Nested `git commit -F -` (`seg.depth > 0`) cannot inherit outer
-        # compound/shell stdin redirects from the top-level `scope_map`.
         if seg.depth > 0:
             return _deny(
                 "cannot verify enclosing stdin redirect for '-F -'; pass a "
@@ -144,8 +142,6 @@ def _eval_file_arg(
     *,
     has_abs_dash_c: bool,
 ) -> tuple[bool, str]:
-    # Fail closed if any discarded prior `-F` operand is dynamic, globbed, or
-    # brace-expanded because Bash expansion may inject extra argv options.
     for prior in flags.file_args[:-1]:
         if (prior.literal_path is None or prior.token.has_unquoted_glob or
                 has_unquoted_brace_expansion(prior.token)):
@@ -171,8 +167,6 @@ def _eval_file_arg(
             return (True, "Skipped Semantic Commit validation: could not "
                     f"resolve shell variables in commit message path "
                     f"'{raw_label}'")
-        # Any unquoted `~/` in the assignment was already expanded inside
-        # `resolve_file_var`; disable a second tilde pass here.
         expand_tilde = False
     if file_literal == "-":
         return _eval_stdin(seg_idx, seg, spec, trailers, ctx)
@@ -346,7 +340,6 @@ def _eval_segment(
     if is_no_edit_amend:
         return (True, "Allowed git commit --amend --no-edit")
     verdict: tuple[bool, str] | None = None
-    # Multi-line args without trailing comma let yapf pack them concisely.
     if flags.file_args:
         verdict = _eval_file_arg(seg_idx, seg, ctx, parsed.effective_cwd, spec,
                                  flags, trailers,
@@ -354,8 +347,6 @@ def _eval_segment(
         if not verdict[0]:
             return verdict
     if flags.messages:
-        # Match `git commit`: strip a single trailing newline/CRLF from each `-m`
-        # paragraph before joining them with a blank line (`\n\n`).
         paragraphs = [
             part[:-2] if part.endswith("\r\n") else
             (part[:-1] if part.endswith("\n") else part)

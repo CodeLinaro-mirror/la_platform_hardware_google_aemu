@@ -99,7 +99,6 @@ def run_install(argv=None):
         dest="force_yes",
         help="Skip interactive confirmation prompts.",
     )
-    # Deprecated flags accepted for backwards compatibility
     parser.add_argument(
         "--level",
         type=str,

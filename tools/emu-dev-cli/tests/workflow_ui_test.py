@@ -156,7 +156,6 @@ class WorkflowUITest(unittest.TestCase):
         self.assertEqual(sessions[1]["key_args"].get("bug-number"), "123456")
 
     def test_scan_all_sessions_sub_workflow_filtering(self):
-        # Parent workflow
         self._create_mock_session(
             workflow_name="parent-pipe",
             state_id="parent1",
@@ -168,7 +167,6 @@ class WorkflowUITest(unittest.TestCase):
                 ],
             },
         )
-        # Child sub-workflow
         self._create_mock_session(
             workflow_name="child-wf",
             state_id="child1",
@@ -178,13 +176,11 @@ class WorkflowUITest(unittest.TestCase):
             },
         )
 
-        # By default, child sub-workflows are excluded from the root session list
         top_level = scan_all_sessions(state_base_dir=self.state_dir, include_sub_workflows=False)
         self.assertEqual(len(top_level), 1)
         self.assertEqual(top_level[0]["state_id"], "parent1")
         self.assertEqual(top_level[0]["workflow_name"], "parent-pipe")
 
-        # When include_sub_workflows=True, both are returned
         all_sessions = scan_all_sessions(state_base_dir=self.state_dir, include_sub_workflows=True)
         self.assertEqual(len(all_sessions), 2)
 
@@ -270,7 +266,6 @@ class WorkflowUITest(unittest.TestCase):
         child_file = Path(self.temp_dir) / "child_joke.txt"
         child_file.write_text("Funny joke", encoding="utf-8")
 
-        # Create parent session
         self._create_mock_session(
             workflow_name="test-pipeline",
             state_id="parent_sess_100",
@@ -287,7 +282,6 @@ class WorkflowUITest(unittest.TestCase):
             },
         )
 
-        # Create child session
         self._create_mock_session(
             workflow_name="child-step-wf",
             state_id="child_sess_200",
@@ -299,7 +293,6 @@ class WorkflowUITest(unittest.TestCase):
             },
         )
 
-        # 1. Detail of child session should resolve parent
         child_detail = get_session_detail("child-step-wf", "child_sess_200", state_base_dir=self.state_dir)
         self.assertIsNotNone(child_detail)
         self.assertIsNotNone(child_detail.get("parent"))
@@ -308,7 +301,6 @@ class WorkflowUITest(unittest.TestCase):
         self.assertEqual(len(child_detail["artifacts"]), 1)
         self.assertEqual(child_detail["artifacts"][0]["filename"], "child_joke.txt")
 
-        # 2. Detail of parent session should aggregate child artifacts
         parent_detail = get_session_detail("test-pipeline", "parent_sess_100", state_base_dir=self.state_dir)
         self.assertIsNotNone(parent_detail)
         self.assertIsNone(parent_detail.get("parent"))
@@ -341,7 +333,6 @@ class WorkflowUITest(unittest.TestCase):
         self.assertTrue(res)
         self.assertFalse(f.is_file())
 
-        # Second call returns False because already deleted
         res2 = delete_session("test-wf", "del123", state_base_dir=self.state_dir)
         self.assertFalse(res2)
 
@@ -351,19 +342,15 @@ class WorkflowUITest(unittest.TestCase):
         self._create_mock_session("wf", "run1", state="RUNNING")
         self._create_mock_session("wf", "stop1", state="STOPPED")
 
-        # 1. Clear done
         res_done = clear_sessions("done", state_base_dir=self.state_dir)
         self.assertEqual(res_done["deleted"], 2)
 
-        # 2. Stop running
         res_stop = clear_sessions("stop_all_active", state_base_dir=self.state_dir)
         self.assertEqual(res_stop["updated"], 1)
 
-        # 3. Clear obsolete (stop1 + run1 which is now stopped)
         res_obs = clear_sessions("obsolete", state_base_dir=self.state_dir)
         self.assertEqual(res_obs["deleted"], 2)
 
-        # Nothing left
         sessions = scan_all_sessions(state_base_dir=self.state_dir)
         self.assertEqual(len(sessions), 0)
 
@@ -407,14 +394,12 @@ class WorkflowUITest(unittest.TestCase):
         json_auth = {"Content-Type": "application/json", **auth}
 
         try:
-            # 1. GET /api/sessions
             with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/sessions", headers=auth)) as resp:
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("sessions", data)
                 self.assertEqual(data["count"], 1)
 
-            # 2. POST /api/session/stop
             req = urllib.request.Request(
                 f"{base_url}/api/session/stop",
                 data=json.dumps({"workflow": "hello-world-example", "id": "http_sess"}).encode("utf-8"),
@@ -426,14 +411,12 @@ class WorkflowUITest(unittest.TestCase):
                 stop_res = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(stop_res["status"], "success")
 
-            # Verify session is now STOPPED
             detail_url = f"{base_url}/api/session?workflow=hello-world-example&id=http_sess"
             with urllib.request.urlopen(urllib.request.Request(detail_url, headers=auth)) as resp:
                 self.assertEqual(resp.status, 200)
                 detail = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(detail["state"], "STOPPED")
 
-            # 3. POST /api/session/delete
             req_del = urllib.request.Request(
                 f"{base_url}/api/session/delete",
                 data=json.dumps({"workflow": "hello-world-example", "id": "http_sess"}).encode("utf-8"),
@@ -445,7 +428,6 @@ class WorkflowUITest(unittest.TestCase):
                 del_res = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(del_res["status"], "success")
 
-            # 4. POST /api/sessions/clear
             self._create_mock_session("hello-world-example", "bulk_done", state="DONE")
             req_clear = urllib.request.Request(
                 f"{base_url}/api/sessions/clear",
@@ -523,7 +505,6 @@ class WorkflowUITest(unittest.TestCase):
                 "Run emulator with -gpu host and trigger snapshot save.",
             )
 
-            # Advance step 0 (reproduce-bug pass-through verifier succeeds -> advances to step 1: human_verify barrier)
             spec_path = detail["metadata"]["_workflow_spec_path"]
             old_stdout = sys.stdout
             sys.stdout = io.StringIO()
@@ -537,7 +518,6 @@ class WorkflowUITest(unittest.TestCase):
             self.assertEqual(detail_waiting["step"], 1)
             self.assertEqual(detail_waiting["steps"][1]["status"], "waiting_human")
 
-            # Approve the human barrier -> advances to step 2 (fix-bug)
             old_stdout = sys.stdout
             sys.stdout = io.StringIO()
             try:
@@ -666,8 +646,6 @@ class WorkflowUITest(unittest.TestCase):
             self.assertEqual(direct["steps"][1]["thinking"], "Let's run the reproduction test first.")
             self.assertEqual(direct["steps"][1]["tool_calls"][0]["name"], "run_command")
 
-            # 1. When no background process is alive and transcript ends at GENERIC tool output,
-            #    resolve_live_agent_status detects INTERRUPTED and updates the state file.
             by_sess = get_session_transcript(
                 workflow_name="custom-workflow",
                 state_id="conv_sess",
@@ -678,7 +656,6 @@ class WorkflowUITest(unittest.TestCase):
             self.assertIn("interrupted mid-turn", by_sess["agent_status_reason"])
             self.assertEqual(by_sess["total_steps"], 3)
 
-            # 2. When background agent is actively running, agent_status is RUNNING
             server_module._STARTING_AGENTS.add("conv_sess")
             try:
                 by_sess_running = get_session_transcript(
@@ -759,7 +736,6 @@ class WorkflowUITest(unittest.TestCase):
         fake_brain = fake_jetski_root / "brain"
         fake_brain.mkdir(parents=True, exist_ok=True)
 
-        # Create mock conversation_summaries.db
         db_path = fake_jetski_root / "conversation_summaries.db"
         conn = sqlite3.connect(str(db_path))
         conn.execute(
@@ -779,7 +755,6 @@ class WorkflowUITest(unittest.TestCase):
             )
             """
         )
-        # 1. Running conversation
         cid_running = "11111111-1111-1111-1111-111111111111"
         conn.execute(
             "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -797,7 +772,6 @@ class WorkflowUITest(unittest.TestCase):
                 0,
             ),
         )
-        # 2. Waiting for input conversation (turn finished with PLANNER_RESPONSE DONE and no tool calls)
         cid_waiting = "22222222-2222-2222-2222-222222222222"
         conn.execute(
             "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -815,7 +789,6 @@ class WorkflowUITest(unittest.TestCase):
                 0,
             ),
         )
-        # 3. Interrupted conversation (idle in DB, but transcript stopped mid-turn after GENERIC tool output)
         cid_interrupted = "33333333-3333-3333-3333-333333333333"
         conn.execute(
             "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -836,7 +809,6 @@ class WorkflowUITest(unittest.TestCase):
         conn.commit()
         conn.close()
 
-        # Write transcripts for cid_waiting and cid_interrupted
         w_logs = fake_brain / cid_waiting / ".system_generated" / "logs"
         w_logs.mkdir(parents=True, exist_ok=True)
         (w_logs / "transcript.jsonl").write_text(
@@ -877,7 +849,6 @@ class WorkflowUITest(unittest.TestCase):
             self.assertEqual(by_id[cid_waiting]["status"], "WAITING_INPUT")
             self.assertEqual(by_id[cid_interrupted]["status"], "INTERRUPTED")
 
-            # Test poke_conversation on standalone conversation
             captured_cmds = []
             poke_event = threading.Event()
 

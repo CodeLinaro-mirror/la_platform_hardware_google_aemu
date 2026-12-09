@@ -53,8 +53,6 @@ __PURE_ZERO_IO__: Final[bool] = True
 
 def _split_csv(raw: str) -> list[str]:
     """Splits a comma-delimited option value, keeping control chars intact."""
-    # Strip literal ASCII spaces only so control bytes (`\n`, `\r`, `\t`) stay
-    # visible to `PushOptionPolicy` control-character validation.
     if not raw.strip(" "):
         return [""] if not raw else [raw]
     return [item.strip(" ") for item in raw.split(",")]

@@ -40,8 +40,6 @@ __all__ = (
 
 def default_tools() -> tuple[ToolSpec, ...]:
     """Returns every tool the server offers, in tools/list order."""
-    # Imported inside `default_tools()` to keep `commands.mcp` free of
-    # module-import cycles with `commands.gerrit` -> `commands.harness`.
     from commands.crash.find_bug import CrashFindBugCommand
     from commands.crash.list_crashes import CrashListCrashesCommand
     from commands.crash.reproduce import CrashReproduceCommand
@@ -142,7 +140,6 @@ def default_tools() -> tuple[ToolSpec, ...]:
             ),
             command=GerritCommentsCommand,
             group=GerritCommand,
-            # These only shape the Markdown dossier, which JSON output does not include.
             hidden=frozenset({"context_lines", "output"}),
         ),
         ToolSpec(
@@ -155,7 +152,6 @@ def default_tools() -> tuple[ToolSpec, ...]:
             ),
             command=GerritReplyCommand,
             group=GerritCommand,
-            # `resolve` is always on, and the queue files belong to the address-review workflow.
             hidden=frozenset(
                 {"resolve", "stage_only", "queue_file", "from_queue"}
             ),
@@ -190,7 +186,6 @@ def default_tools() -> tuple[ToolSpec, ...]:
                 "downloads or launches the emulator."
             ),
             command=CrashReproduceCommand,
-            # Over MCP the command always returns the plan, so dry_run changes nothing.
             hidden=frozenset({"dry_run"}),
         ),
         ToolSpec(
@@ -202,7 +197,6 @@ def default_tools() -> tuple[ToolSpec, ...]:
                 "start emulators and run the benchmark suites first, which takes many minutes."
             ),
             command=PerfCompareCommand,
-            # JSON is the only output format over MCP.
             hidden=frozenset({"format"}),
             read_only=False,
         ),

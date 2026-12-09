@@ -123,7 +123,6 @@ def _iter_repo_files(root: Path = REPO_ROOT) -> set[str]:
 
 def _ancestor_inits(rel_path: str, py_index: frozenset[str]) -> list[str]:
     parts = rel_path.split("/")
-    # `src/` is a PEP 420 search root (Bazel creates stub __init__.py).
     start = 2 if parts and parts[0] == "src" else 1
     return [
         "/".join(parts[:i]) + "/__init__.py" for i in range(start, len(parts))
@@ -341,14 +340,12 @@ class DeferredSurfacesAndClosureTest(unittest.TestCase):
             deferred_guard_surfaces=(("tests/deferred_test.py",
                                       "src/install/creator.py"), ),
         )
-        # 1) creator absent + surface absent -> skip
         self.assertEqual(
             find_unmatched_manifest_globs(
                 ["src/core/git.py", "harness/plugin/skills/a.md"],
                 boundary=tiny),
             (),
         )
-        # 2) creator present + surface absent -> fail
         self.assertEqual(
             find_unmatched_manifest_globs(
                 [
@@ -359,7 +356,6 @@ class DeferredSurfacesAndClosureTest(unittest.TestCase):
             ),
             ("tests/deferred_test.py", ),
         )
-        # 3) surface matched -> pass
         self.assertEqual(
             find_unmatched_manifest_globs(
                 [
@@ -370,7 +366,6 @@ class DeferredSurfacesAndClosureTest(unittest.TestCase):
             ),
             (),
         )
-        # 4) non-deferred unmatched -> fail
         self.assertEqual(
             find_unmatched_manifest_globs(["src/core/git.py"], boundary=tiny),
             ("harness/plugin/skills/**", ),
@@ -863,7 +858,6 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
             )
 
     def test_strict_bool_and_omitted_severity_mode_monotonicity(self) -> None:
-        # #2: truthy strings / ints for required & enabled rejected everywhere.
         for bad_flag in ("false", "true", 0, 1, None):
             with self.assertRaises(FormalGateError, msg=repr(bad_flag)):
                 merge_monotonic_manifests(
@@ -885,8 +879,6 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                         }]
                     },
                 )
-        # #3: omitted severity defaults to blocking, omitted mode to
-        # state_transition_proof; mode monotonicity is separate from severity.
         omitted_base = {"obligations": [{"obligation_id": "s1"}]}
         ok_default = merge_monotonic_manifests(
             omitted_base,
@@ -1183,8 +1175,6 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
             _, valid_sha, manifest_rel, spec_rel = (
                 self._init_valid_manifest_repo(repo))
             provider = GitBlobCommitFileProvider(repo.path)
-            # Non-UTF-8 spec blob must fail closed without crashing on
-            # raise_on_error=False.
             repo.create_branch("bad_utf8",
                                start_point=valid_sha,
                                checkout=True)
@@ -1203,7 +1193,6 @@ class SpecHygieneAndMonotonicMergeTest(unittest.TestCase):
                                           repo.head_sha(),
                                           raise_on_error=True)
 
-            # Git symlink (120000) replacing spec or manifest must be rejected.
             repo.create_branch("sym_spec",
                                start_point=valid_sha,
                                checkout=True)

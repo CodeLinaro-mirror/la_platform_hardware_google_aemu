@@ -1,6 +1,3 @@
-# Amend Commit Workflow (YAML)
-# Guides amending the latest commit while preserving its Gerrit Change-Id.
-
 name: amend-commit
 description: Guide amending the latest commit while preserving its Gerrit Change-Id.
 
@@ -18,9 +15,6 @@ init:
     cmd: "python3 {workflow_dir}/../common/git_commit/verifier_cli.py --mode=setup-msg-files {current-msg-file} {proposed-msg-file}"
 
 steps:
-  # Keep the commit-dialect rules below in sync with
-  # workflows/create_commit/workflow.yaml and `lib.commit_dialects.DIALECT_SPECS`
-  # (defined in src/lib/commit_dialect_specs.py).
   - step: 0
     title: Draft Proposed Commit Message
     prompt: |

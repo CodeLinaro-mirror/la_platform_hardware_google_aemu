@@ -128,9 +128,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # Under AMBIGUOUS or explicitly locked HUMAN (AEMU_DISABLE_REMOTE_MUTATION=1),
-        # ALL mutating Gerrit CLIs and non-GET/HEAD REST calls are blocked even with
-        # --notify=OWNER.
         for pol in (locked_human, ambiguous_policy):
             for cmd in (
                 "gerrit vote 43134925 Code-Review=1",
@@ -144,9 +141,6 @@ class HarnessGuardrailTest(unittest.TestCase):
                 self.assertIsNotNone(verdict, msg=f"{pol.actor_kind}: {cmd}")
                 self.assertFalse(verdict[0], msg=cmd)  # type: ignore[index]
 
-        # Under verified interactive HUMAN (can_review_gerrit=True) and
-        # AUTONOMOUS_AGENT (can_mutate_remote=True), unsafe commands and missing
-        # notify=OWNER remain blocked while compliant review/reply calls pass.
         cases = (
             ("gerrit vote 43134925 Code-Review=1", False),
             ("gerrit comments publish 43134925", False),
@@ -366,7 +360,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             "}\n"
         )
 
-        # The raw reactor is allowed, and the applied edit's result carries the advice.
         pre, post = self._file_edit_hooks(
             conv_id, "write_file", {"Path": battery_cc, "Content": raw_reactor}
         )
@@ -379,7 +372,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertIn("emulator/plugin/grpc/AGENTS.md", advisory)
         self.assertNotIn("Blocked by", advisory)
 
-        # Several legacy sites in one edit yield one note with one line per pattern.
         pre, post = self._file_edit_hooks(
             conv_id,
             "edit_file",
@@ -405,7 +397,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertEqual(ledger["stats"]["code_advisories"], 2)
         self.assertEqual(ledger["stats"]["guardrails_blocked"], 0)
 
-        # Code that already uses grpc_utils, a failed edit, and grpc_utils itself get no advice.
         valid_header = (
             "template <typename Reactor = ::grpc::ServerWriteReactor<SystemState>>\n"
             "using SystemStateWriter = ::android::emulation::control::StateStreamWriter<\n"
@@ -462,7 +453,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertIn("'absl::MutexLock clip_lock(&clip_mutex_);'", advisory)
         self.assertIn("Prefer the reference form: 'absl::MutexLock clip_lock(clip_mutex_);'", advisory)
 
-        # A whole-file write over many legacy locks yields one line, not one per site.
         legacy_file = "".join(
             f"void F{i}() {{ absl::MutexLock lock(&mu_{i}); }}\n" for i in range(40)
         )
@@ -473,7 +463,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertEqual(advisory.count("\n  * "), 1)
         self.assertIn("'void F0() { absl::MutexLock lock(&mu_0); }' (+39 more)", advisory)
 
-        # gRPC and MutexLock advice on one edit share a single note.
         _, post = self._file_edit_hooks(
             conv_id,
             "edit_file",
@@ -528,8 +517,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         for case, content in no_advice.items():
             self.assertEqual(absl_mutex_lock_advisories(goldfish_cc, content), [], msg=case)
 
-        # emu-main-dev builds external/qemu and aemu against Abseil LTS 20240116, which
-        # has no `Mutex&` constructors, so the pointer form gets no advice there.
         for path in (
             "/work/emulator/external/qemu/android/android-emu/android/console.cpp",
             "/work/emulator/hardware/google/aemu/base/include/aemu/base/events/EventWaiter.h",
@@ -547,7 +534,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         (goldfish / "MODULE.bazel").write_text("# Placeholder.\n", encoding="utf-8")
         source = str(goldfish / "emulator" / "libs" / "lock.cc")
 
-        # goldfish emu-36-3-release and emu-36-4-release pin Abseil 20250512.1.
         (workspace / "MODULE.bazel").write_text(
             'bazel_dep(name = "abseil-cpp", version = "20250512.1")\n', encoding="utf-8"
         )
@@ -560,7 +546,6 @@ class HarnessGuardrailTest(unittest.TestCase):
 
     def test_pre_invocation_injects_grpc_playbook_context_when_working_in_grpc_plugin(self) -> None:
         conv_id = "conv-grpc-pre-inv"
-        # 1. Unrelated workspace/prompt returns empty dict when no workflow/emulator is active
         unrelated = dispatch_hook_event(
             HookEvent.PRE_INVOCATION.value,
             {
@@ -573,7 +558,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         )
         self.assertEqual(unrelated, {})
 
-        # 2. Prompt or activeFile under emulator/plugin/grpc injects gRPC playbook context
         grpc_inv = dispatch_hook_event(
             HookEvent.PRE_INVOCATION.value,
             {
@@ -606,8 +590,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # Under AMBIGUOUS or explicitly locked HUMAN, gerrit comments publish is
-        # denied before rewriting and never auto-injected with --notify=OWNER.
         for deny_pol in (locked_human, ambiguous_policy):
             denied_out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -624,8 +606,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             self.assertEqual(denied_out["decision"], HookDecision.DENY.value)
             self.assertNotIn("overwrite", denied_out)
 
-        # Under HUMAN and AUTONOMOUS_AGENT, post-guardrail rewrite injects
-        # --notify=OWNER.
         for allow_pol in (human_policy, auto_policy):
             gerrit_out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -1001,7 +981,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 1. PreToolUse blocks write_file on AGENTS.md with missing Bazel target
         deny_bad_target = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -1022,7 +1001,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertEqual(deny_bad_target["decision"], HookDecision.DENY.value)
         self.assertIn("deleted_target", deny_bad_target["reason"])
 
-        # 2. PreToolUse blocks edit_file on ARCHITECTURE.md that removes AGENTS.md link
         deny_strip_agents = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -1041,7 +1019,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertEqual(deny_strip_agents["decision"], HookDecision.DENY.value)
         self.assertIn("AGENTS.md", deny_strip_agents["reason"])
 
-        # 3. PreToolUse on git -C <goldfish> commit blocks when drift exists on disk
         (grpc_dir / "AGENTS.md").write_text(
             "# gRPC Playbook\n\nBroken link to [missing](deleted_header.h).\n",
             encoding="utf-8",
@@ -1054,7 +1031,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertIn("Documentation Drift Guardrail", verdict_blocked[1])  # type: ignore[index]
         self.assertIn("deleted_header.h", verdict_blocked[1])  # type: ignore[index]
 
-        # 4. Once drift is fixed, git -C <goldfish> commit is allowed
         (grpc_dir / "AGENTS.md").write_text(
             "# gRPC Playbook\n\n"
             "**Scope:** `hardware/generic/goldfish/emulator/plugin/grpc/**`\n"
@@ -1267,8 +1243,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertEqual(len(states), 37)
         active_statuses = {"INIT", "RUNNING", "RETRY", "WAITING_HUMAN", "STUCK"}
 
-        # Exercise every single one of the 37 reachable states against the real
-        # WorkflowStateStore, handle_pre_invocation_hook, and handle_stop_hook.
         with mock.patch.object(sb, "MAX_STOP_CONTINUATIONS", 1):
             for idx, state_tuple in enumerate(states):
                 ys, ystep, phase, cont, _dec, _seen_c, _pre_ok = state_tuple
@@ -1318,7 +1292,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                         )
                         self.assertNotIn(" run --state", stop_out["reason"])
                     else:
-                        # NoOrphanedRunningSession: RUNNING only stops at cap.
                         if ys == "RUNNING":
                             self.assertEqual(cont, 1, msg=f"state={state_tuple}")
                         self.assertEqual(
@@ -1327,7 +1300,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                             msg=f"state={state_tuple}",
                         )
                 else:
-                    # AccuratePreInvocationContext: active states inject exact step & --state=.
                     pre_out = dispatch_hook_event(
                         HookEvent.PRE_INVOCATION.value,
                         {"conversationId": conv_id},
@@ -1348,7 +1320,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                     else:
                         self.assertEqual(pre_out, {}, msg=f"state={state_tuple}")
 
-        # Reachability witness: NONE -> INIT -> RUNNING(1) -> CONTINUE -> RUNNING(2) -> DONE -> STOP.
         witness_conv = "conv-witness"
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
         wf_store.save_session_state(
@@ -1399,7 +1370,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         from commands.harness.constants import LedgerEventKind
         from commands.harness.session_binding import PreToolSnapshotStore
 
-        # 1. Multi-thread concurrent ledger updates never lose a single event.
         conv_thr = "conv-conc-threads"
         num_threads, per_thread = 6, 8
         errors: list[Exception] = []
@@ -1426,8 +1396,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             num_threads * per_thread,
         )
 
-        # 2. Real multi-process hook subprocesses updating the same ledger and
-        #    PreToolSnapshotStore concurrently never lose updates or tear JSON.
         conv_proc = "conv-conc-procs"
         num_procs, per_proc = 4, 5
         harness_dir = str(self.base_path / "harness")
@@ -1485,7 +1453,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
         cmd = "emu-dev-cli workflow create-commit init --repo ."
 
-        # PreToolUse allows and captures baseline snapshot.
         self.assertEqual(
             dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -1499,7 +1466,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             HookDecision.ALLOW.value,
         )
 
-        # Synchronous failure must NEVER create a PendingWorkflowLaunchLease.
         dispatch_hook_event(
             HookEvent.POST_TOOL.value,
             {
@@ -1513,7 +1479,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertEqual(self.ledger_store.load(conv)["pending_workflow_launches"], [])
 
-        # Now backgrounded WaitMsBeforeAsync before STATE-<id>.yaml exists creates lease.
         dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -1535,7 +1500,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertEqual(len(self.ledger_store.load(conv)["pending_workflow_launches"]), 1)
 
-        # Stop while pending lease is unexpired yields STOP without duplicate launch.
         self.assertEqual(
             dispatch_hook_event(
                 HookEvent.STOP.value,
@@ -1546,7 +1510,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             HookDecision.STOP.value,
         )
 
-        # Background process materializes STATE-bg1.yaml AND holds .run.lock.
         state_path = wf_store.save_session_state(
             "bg1",
             {"state": "RUNNING", "step": 1, "metadata": {}},
@@ -1554,8 +1517,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         with SessionExecutionLease(state_path, session_id="bg1") as lease:
             self.assertTrue(lease.acquired)
-            # Stop resolves & claims the pending lease, backfills conversation_id,
-            # sees is_runner_active=True, and yields STOP cleanly.
             self.assertEqual(
                 dispatch_hook_event(
                     HookEvent.STOP.value,
@@ -1569,8 +1530,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             self.assertIn("bg1", ledger_mid["bound_workflow_state_ids"])
             self.assertEqual(ledger_mid["pending_workflow_launches"], [])
 
-        # Once background runner exits while still RUNNING step 1:
-        # Stop #1 -> CONTINUE (1/3), then active background Stop preserves counter=1!
         c1 = dispatch_hook_event(
             HookEvent.STOP.value,
             {"conversationId": conv},
@@ -1588,14 +1547,12 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                 state_root=self.workflow_state_root,
             )
             self.assertEqual(bg_yield["decision"], HookDecision.STOP.value)
-            # Counter and watermark MUST be preserved (never reset to 0!).
             self.assertEqual(self.ledger_store.load(conv)["stop_continuations"], 1)
             self.assertEqual(
                 self.ledger_store.load(conv)["last_continued_watermark"],
                 {"state_id": "bg1", "step": 1},
             )
 
-        # Remaining stalled idle Stops cap deterministically at MAX_STOP_CONTINUATIONS=3.
         for expected in range(2, MAX_STOP_CONTINUATIONS + 1):
             res = dispatch_hook_event(
                 HookEvent.STOP.value,
@@ -1624,7 +1581,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         from workflows.core.state_store import WorkflowStateStore
 
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
-        # Seed two pre-existing address-review-local sessions for different CLs.
         target_path = wf_store.save_session_state(
             "rev_target",
             {"state": "DONE", "step": 2, "metadata": {"cl": "43965368"}},
@@ -1649,8 +1605,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             state_root=self.workflow_state_root,
         )
 
-        # Simulate coarse Linux VFS tick lag: rewrite YAML with DIFFERENT size
-        # while pinning st_mtime_ns IDENTICAL to pre-tool baseline!
         wf_store.save_session_state(
             "rev_target",
             {
@@ -1662,7 +1616,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             workflow_name="address-review-local",
         )
         os.utime(target_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
-        # Also mutate the unrelated CL session to confirm target_cl filtering.
         wf_store.save_session_state(
             "rev_other",
             {"state": "RUNNING", "step": 0, "metadata": {"cl": "99999999", "x": "1"}},
@@ -1670,8 +1623,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertTrue(other_path.is_file())
 
-        # PostToolUse receives truncated stdout (no state_id) -> fallback matches
-        # rev_target solely via (yaml_mtime_ns, yaml_size_bytes) delta + target_cl!
         dispatch_hook_event(
             HookEvent.POST_TOOL.value,
             {
@@ -1685,7 +1636,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertIn("rev_target", self.ledger_store.load(conv)["bound_workflow_state_ids"])
         self.assertNotIn("rev_other", self.ledger_store.load(conv)["bound_workflow_state_ids"])
 
-        # Multi-shape tool_response extraction binds directly from nested content.
         wf_store.save_session_state(
             "shape1",
             {"state": "RUNNING", "step": 1, "metadata": {}},
@@ -1708,7 +1658,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertIn("shape1", self.ledger_store.load("conv-shape")["bound_workflow_state_ids"])
 
-        # >= 7200s TTL retention + sibling session namespace isolation.
         snaps = PreToolSnapshotStore(base_dir=self.base_path / "harness")
         t0 = 1_700_000_000 * 1_000_000_000
         snaps.record(
@@ -1728,7 +1677,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertIsNotNone(got_a)
         assert got_a is not None
         self.assertEqual(got_a.pre_tool_state_ids, frozenset({"x"}))
-        # conv-ttl-b is completely unaffected by conv-ttl-a consuming.
         got_b = snaps.consume(
             "conv-ttl-b", {}, "emu-dev-cli workflow create-commit init",
             now_ns=t0 + 7199 * 1_000_000_000,
@@ -1744,13 +1692,11 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
 
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
 
-        # 1. Interactive terminal starts an unbound workflow outside Jetski.
         wf_store.save_session_state(
             "term_wf",
             {"state": "RUNNING", "step": 1, "metadata": {}},
             workflow_name="create-commit",
         )
-        # Empty conversation_id must NEVER wildcard-match unbound workflows!
         self.assertEqual(
             dispatch_hook_event(
                 HookEvent.PRE_INVOCATION.value,
@@ -1770,7 +1716,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             HookDecision.STOP.value,
         )
 
-        # 2. Read-only workflow/gerrit commands NEVER record snapshots or hijack.
         for ro_cmd in (
             "emu-dev-cli workflow list",
             "emu-dev-cli workflow ui --no-browser",
@@ -1801,7 +1746,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertEqual(self.ledger_store.load("conv-ro")["bound_workflow_state_ids"], [])
         self.assertEqual(self.ledger_store.load("conv-ro")["events"], [])
 
-        # 3. Denied PreToolUse never records or clobbers pending snapshots.
         snaps = PreToolSnapshotStore(base_dir=self.base_path / "harness")
         deny_out = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
@@ -1826,9 +1770,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             )
         )
 
-        # 4. Rewritten command registers dual keys (raw + effective); PostToolUse
-        #    echoing raw command still correlates, binds freshly created workflow
-        #    (never hijacking pre-existing term_wf!), and evicts BOTH keys.
         raw_cmd = "bazel test //a:b && emu-dev-cli workflow create-commit init"
         pre_rw = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
@@ -1862,9 +1803,7 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             self.ledger_store.load("conv-rw")["bound_workflow_state_ids"],
             ["fresh_rw"],
         )
-        # Rewritten alias key was atomically evicted too.
         self.assertIsNone(snaps.consume("conv-rw", {}, rewritten_cmd))
-        # Interactive-terminal term_wf was NOT hijacked.
         self.assertEqual(
             extract_workflow_summary(
                 self.workflow_state_root / "create-commit" / "STATE-term_wf.yaml"
@@ -1872,7 +1811,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             "",
         )
 
-        # 5. Turn-2 --state=<id> retains backfilled conversation_id when env vars unset.
         with mock.patch.dict(
             os.environ,
             {
@@ -1892,7 +1830,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             self.assertEqual(after["conversation_id"], "conv-rw")
             self.assertEqual(after["step"], 2)
 
-        # 6. Malformed and oversized YAML files fail closed cleanly without crashing.
         bad_dir = self.workflow_state_root / "create-commit"
         (bad_dir / "STATE-corrupt.yaml").write_text(":::[unclosed\n", encoding="utf-8")
         (bad_dir / "STATE-list.yaml").write_text("- item1\n- item2\n", encoding="utf-8")
@@ -1945,7 +1882,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             rw_out["overwrite"]["CommandLine"],
         )
 
-        # Secret redaction in PreToolUse denial + ledger event.
         secret_out = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -1967,7 +1903,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertNotIn("secret_body_tok", secret_out["reason"])
         self.assertNotIn("supersecret", secret_out["reason"])
 
-        # Mutating gerrit/critique subcommands blocked under HUMAN.
         for cmd in (
             "gerrit commit-message set --change=123 --message=hi",
             "critique mail --cl=123",
@@ -1983,7 +1918,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             )
             self.assertEqual(out["decision"], HookDecision.DENY.value, msg=cmd)
 
-        # Quoted/dynamic bypass vectors denied end-to-end via PreToolUse hook.
         for pol, bypass_cmd in (
             (human_policy, 'curl -X POST "https://$HOST/a/changes/1/submit"'),
             (human_policy, 'curl -b "@$COOKIE" https://android-review.googlesource.com/a/changes/1'),

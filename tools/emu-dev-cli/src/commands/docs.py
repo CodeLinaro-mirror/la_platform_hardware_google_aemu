@@ -39,7 +39,6 @@ from commands.source_directory import (
     get_source_directory,
 )
 
-# Named documentation & playbook targets
 DOC_TARGETS = {
     "cts-verifier-automation": (
         "emu-main-next",
@@ -97,26 +96,22 @@ def resolve_doc_file_path(branch, relative_path):
     2. All registered source directories and workspace roots
     3. Bundled release package docs/ directory or relative traversal from __file__
     """
-    # 1. Primary lookup: Check target branch's registered source directory
     src_dir = get_source_directory(branch)
     if src_dir:
         candidate = os.path.join(src_dir, relative_path)
         if os.path.exists(candidate):
             return candidate
 
-    # 2. Search across all registered source directories and workspace roots
     found_path = find_file_in_source_directories(relative_path)
     if found_path:
         return found_path
 
-    # 3. Fallback: Check relative directory structure from this script file location (__file__)
     curr = os.path.abspath(__file__)
     for _ in range(7):
         curr = os.path.dirname(curr)
         candidate = os.path.join(curr, relative_path)
         if os.path.exists(candidate):
             return candidate
-        # Also check if relative_path is inside tools/emu-dev-cli/docs/... and curr is release/lib or tools/emu-dev-cli
         marker = "tools/emu-dev-cli/"
         if marker in relative_path:
             sub_rel = relative_path.split(marker, 1)[1]
@@ -206,7 +201,6 @@ def _extract_package_brief(
     if doc_rel == ".":
         doc_rel = ""
 
-    # Locate BUILD.bazel in doc_dir or up to 2 ancestor directories within repo_root
     build_dir = doc_dir
     build_file = build_dir / "BUILD.bazel"
     if not build_file.is_file():
@@ -255,10 +249,8 @@ def _extract_package_brief(
         for root_dir, dirnames, filenames in os.walk(doc_dir):
             cur_dir = Path(root_dir)
             if not doc_rel:
-                # For repository-root docs, only inspect root-level source files
                 dirnames[:] = []
             elif cur_dir != doc_dir:
-                # Do not descend into child Bazel packages
                 if (cur_dir / "BUILD.bazel").is_file() or (
                     cur_dir / "BUILD"
                 ).is_file():
@@ -281,7 +273,6 @@ def _extract_package_brief(
                     file_stems.add(Path(fname).stem.lower())
 
     dir_stem = doc_dir.name.lower()
-    # Prioritize files and targets that match query terms and local directory stems
     if term_variant_groups or file_stems:
         pkg_files.sort(
             key=lambda f: (
