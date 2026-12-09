@@ -23,6 +23,7 @@ from .roster import (
     load_roster,
     resolve_roster_path,
 )
+from .setup_cmd import OttoSetupCommand
 from .status_cmd import OttoStatusCommand
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "OttoCommand",
     "OttoDoctorCommand",
     "OttoRoster",
+    "OttoSetupCommand",
     "OttoStatusCommand",
     "load_roster",
     "register_parser",

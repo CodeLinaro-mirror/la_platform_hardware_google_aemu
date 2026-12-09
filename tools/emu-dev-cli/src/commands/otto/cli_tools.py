@@ -42,6 +42,7 @@ DEFAULT_GCERTSTATUS_BIN = "/usr/bin/gcertstatus"
 DEFAULT_MARINA_BIN = "/google/bin/releases/jetski-devs/marina/marina"
 DEFAULT_GOB_CURL_BIN = "/usr/bin/gob-curl"
 DEFAULT_BASH_BIN = "/bin/bash"
+DEFAULT_BLAZE_BIN = "/usr/bin/blaze"
 
 SHORT_CLI_TIMEOUT_SEC = 30.0
 MEDIUM_CLI_TIMEOUT_SEC = 60.0
@@ -97,6 +98,7 @@ class OttoToolPaths:
     marina: str = DEFAULT_MARINA_BIN
     gob_curl: str = "gob-curl"
     bash: str = "bash"
+    blaze: str = DEFAULT_BLAZE_BIN
 
     @classmethod
     def discover(cls, environ: Mapping[str, str] | None = None) -> OttoToolPaths:
@@ -140,6 +142,11 @@ class OttoToolPaths:
             bash=_locate_executable(
                 "bash", (DEFAULT_BASH_BIN,), path_env=path_env
             ),
+            blaze=_locate_executable(
+                "blaze",
+                (DEFAULT_BLAZE_BIN,),
+                path_env=path_env,
+            ),
         )
 
 
@@ -149,10 +156,12 @@ def run_cli(
     *,
     timeout_sec: float = SHORT_CLI_TIMEOUT_SEC,
     env: Mapping[str, str] | None = None,
+    cwd: str | os.PathLike[str] | None = None,
 ) -> ProcessResult:
     """Runs an external CLI with closed stdin (`input_text=''`) so it never hangs."""
     return runner.run(
         list(argv),
+        cwd=cwd,
         timeout_sec=timeout_sec,
         env=env,
         input_text="",
