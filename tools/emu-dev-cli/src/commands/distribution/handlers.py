@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from core.command import CommandResult
+from core.errors import EmuCliError
 from lib.output import format_markdown_table, print_result
 from lib.prebuilt_updater import format_bytes
 
@@ -248,6 +249,8 @@ def run_sizes_cmd(args: argparse.Namespace) -> CommandResult[dict[str, Any]]:
         if not json_mode:
             result["markdown_table"] = md_table
         return print_result(result, json_mode=json_mode, is_error=False)
+    except EmuCliError:
+        raise
     except Exception as exc:  # pylint: disable=broad-except
         return print_result(
             {
@@ -338,6 +341,8 @@ def run_files_cmd(args: argparse.Namespace) -> CommandResult[dict[str, Any]]:
         if not json_mode:
             result["markdown_table"] = md_table
         return print_result(result, json_mode=json_mode, is_error=False)
+    except EmuCliError:
+        raise
     except Exception as exc:  # pylint: disable=broad-except
         return print_result(
             {
@@ -404,6 +409,8 @@ def run_publish_cmd(args: argparse.Namespace) -> CommandResult[dict[str, Any]]:
             json_mode=json_mode,
             is_error=False,
         )
+    except EmuCliError:
+        raise
     except Exception as exc:  # pylint: disable=broad-except
         return print_result(
             {

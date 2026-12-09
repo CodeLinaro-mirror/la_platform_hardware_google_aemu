@@ -22,6 +22,7 @@ import logging
 from pathlib import Path
 import tempfile
 from typing import Any
+import urllib.error
 
 from core.errors import AuthError, EmuCliError
 from lib.dashboard_ab import AbRestQueryClient, normalize_ab_timestamp
@@ -202,20 +203,23 @@ def _load_local_history_cache(path: Path) -> dict[str, dict[str, Any]]:
 
 def _load_gcs_history_cache(
     *, gcs_object: str, bucket: str, token: str | None
-) -> dict[str, dict[str, Any]]:
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Returns (builds, read_ok); a missing object (HTTP 404) reads as empty."""
     try:
         gcs_bytes = download_gcs_object(
             gcs_object_name=gcs_object, bucket=bucket, token=token
         )
-        return _extract_builds_map(json.loads(gcs_bytes.decode("utf-8"))) if gcs_bytes else {}
+        builds = _extract_builds_map(json.loads(gcs_bytes.decode("utf-8"))) if gcs_bytes else {}
+        return builds, True
     except (RuntimeError, OSError, ValueError) as exc:
+        cause = exc.__cause__
         LOGGER.warning(
             "Could not seed coverage history from gs://%s/%s: %s",
             bucket,
             gcs_object,
             exc,
         )
-        return {}
+        return {}, isinstance(cause, urllib.error.HTTPError) and cause.code == 404
 
 
 def _drain_future_entries(
@@ -389,9 +393,17 @@ def collect_emu_coverage_history(
         else "emu_coverage_history.json"
     )
     history_map = _load_local_history_cache(cache_path)
-    if not history_map:
-        history_map = _load_gcs_history_cache(
+    gcs_read_ok = True
+    if upload_gcs or not history_map:
+        gcs_map, gcs_read_ok = _load_gcs_history_cache(
             gcs_object=effective_gcs_obj, bucket=gcs_bucket, token=token
+        )
+        history_map = {**gcs_map, **history_map}
+    if upload_gcs and not gcs_read_ok:
+        LOGGER.warning(
+            "Skipping upload of gs://%s/%s: the published history could not be read.",
+            gcs_bucket,
+            effective_gcs_obj,
         )
     _merge_current_entry(history_map, current_entry)
 
@@ -437,7 +449,7 @@ def collect_emu_coverage_history(
         branch=branch,
         target=target,
         cache_path=cache_path,
-        upload_gcs=upload_gcs,
+        upload_gcs=upload_gcs and gcs_read_ok,
         gcs_object=effective_gcs_obj,
         gcs_bucket=gcs_bucket,
         token=token,

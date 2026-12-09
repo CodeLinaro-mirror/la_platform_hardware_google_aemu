@@ -1210,6 +1210,14 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       return vObj && vObj.status === 'ready' ? vObj : null;
     }
 
+    function getEffectiveVariant(platObj) {
+      const selectedVar = getActiveVariant(state.platform);
+      const hasSelectedVar = Boolean(
+        platObj?.variants && Object.prototype.hasOwnProperty.call(platObj.variants, selectedVar)
+      );
+      return hasSelectedVar ? selectedVar : 'sdk';
+    }
+
     function buildTree(files, compact) {
       const root = {
         name: '',
@@ -1695,11 +1703,7 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         return;
       }
 
-      const selectedVar = getActiveVariant(state.platform);
-      const hasSelectedVar = Boolean(
-        platObj.variants && Object.prototype.hasOwnProperty.call(platObj.variants, selectedVar)
-      );
-      const activeVar = hasSelectedVar ? selectedVar : 'sdk';
+      const activeVar = getEffectiveVariant(platObj);
       const rawVObj = platObj.variants?.[activeVar] || null;
       if (!rawVObj || rawVObj.status !== 'ready') {
         const buildBadge = document.getElementById('build-badge');
@@ -1925,9 +1929,11 @@ __SIDEBAR_TOGGLE_BTN_HTML__
     }
 
     function expandAll() {
-      const vObj = getVariantObj(state.branch, state.platform, getActiveVariant(state.platform));
+      const platObj = DIST_DATA.branches[state.branch]?.platforms?.[state.platform];
+      const activeVar = getEffectiveVariant(platObj);
+      const vObj = getVariantObj(state.branch, state.platform, activeVar);
       if (!vObj) return;
-      const root = getTreeRoot(state.branch, state.platform, getActiveVariant(state.platform), vObj.files || []);
+      const root = getTreeRoot(state.branch, state.platform, activeVar, vObj.files || []);
       function addAll(n) {
         if (n.isDir) {
           if (n.path) state.expanded.add(n.path);

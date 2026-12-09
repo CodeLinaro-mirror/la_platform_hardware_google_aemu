@@ -640,6 +640,130 @@ class DistributionTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(out_html.is_file())
 
+    def test_typed_cli_errors_keep_remediation_and_exit_codes(self) -> None:
+        parser = argparse.ArgumentParser(prog="emu-dev-cli")
+        parser.add_argument("--json", action="store_true")
+        subparsers = parser.add_subparsers(dest="subcommand")
+        distribution.register_parser(subparsers)
+        dispatcher = CliDispatcher()
+
+        for subcmd in ("sizes", "files", "publish"):
+            for err in (
+                AuthError("AB 401 for builds", remediation="Run gcert"),
+                UsageError("Bad --only-branch value"),
+            ):
+                args = parser.parse_args(["--json", "distribution", subcmd])
+                buf = io.StringIO()
+                with mock.patch(
+                    "commands.distribution.handlers.load_or_fetch_distribution_payload",
+                    side_effect=err,
+                ), redirect_stderr(buf):
+                    code = dispatcher.dispatch(args)
+                self.assertEqual(code, err.exit_code, f"{subcmd}: {err!r}")
+                self.assertNotEqual(code, 1, f"{subcmd} flattened {type(err).__name__}")
+                out = json.loads(buf.getvalue())
+                self.assertEqual(out["error_code"], err.error_code)
+                if err.remediation:
+                    self.assertIn("gcert", out["remediation"])
+
+    def test_only_branch_empty_cache_merges_published_gcs_summary(self) -> None:
+        published = _make_sample_dist_payload()
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_cache = Path(tmp)
+            with mock.patch(
+                "commands.distribution.storage.download_gcs_object",
+                return_value=json.dumps(published).encode("utf-8"),
+            ) as mock_dl, mock.patch(
+                "commands.distribution.storage.collect_distribution_payload",
+                return_value={"branches": {}},
+            ) as mock_collect:
+                load_or_fetch_distribution_payload(
+                    collect_live=True,
+                    only_branches=["emu-main-next"],
+                    cache_dir=empty_cache,
+                    gcs_bucket="bkt",
+                )
+            self.assertEqual(mock_dl.call_args.kwargs["bucket"], "bkt")
+            base = mock_collect.call_args.kwargs["base_payload"]
+            self.assertEqual(
+                sorted(base["branches"]), sorted(published["branches"])
+            )
+
+            bad = empty_cache / "dist_size_summary.json"
+            for raw in (b"{not json", b"\xff\xfe{}"):
+                bad.write_bytes(raw)
+                with self.assertRaises(ValueError) as cm:
+                    load_or_fetch_distribution_payload(cache_dir=empty_cache)
+                self.assertIn(str(bad), str(cm.exception))
+
+            with mock.patch(
+                "commands.distribution.storage.download_gcs_object",
+                return_value=b"<html>not json</html>",
+            ):
+                with self.assertRaises(ValueError) as cm:
+                    load_or_fetch_distribution_payload(
+                        from_gcs=True, cache_dir=empty_cache, gcs_bucket="bkt"
+                    )
+            self.assertIn("gs://bkt/dist-size/dist_size_summary.json", str(cm.exception))
+
+    def test_malformed_json_hint_matches_its_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "summary.json"
+            bad.write_bytes(b"{not json")
+            with mock.patch(
+                "commands.distribution.storage.download_gcs_object"
+            ) as mock_dl, self.assertRaises(ValueError) as cm:
+                load_or_fetch_distribution_payload(summary_json=bad, from_gcs=True)
+            mock_dl.assert_not_called()
+            self.assertNotIn("--from-gcs", str(cm.exception))
+
+            cache = Path(tmp) / "cache"
+            cache.mkdir()
+            (cache / "dist_size_summary.json").write_bytes(b"{not json")
+            with self.assertRaises(ValueError) as cm:
+                load_or_fetch_distribution_payload(cache_dir=cache)
+            self.assertIn("--from-gcs", str(cm.exception))
+
+    def test_gcs_transport_errors_name_action_and_uri(self) -> None:
+        for exc, action, call in (
+            (
+                urllib.error.URLError("proxy refused"),
+                "download",
+                lambda: download_gcs_object("o.json", bucket="b", token="t"),
+            ),
+            (
+                TimeoutError("timed out"),
+                "upload",
+                lambda: upload_gcs_object(b"x", "dist/index.html", bucket="b", token="t"),
+            ),
+        ):
+            with mock.patch("urllib.request.urlopen", side_effect=exc):
+                with self.assertRaises(RuntimeError) as cm:
+                    call()
+            msg = str(cm.exception)
+            self.assertIn(f"GCS {action} failed for gs://b/", msg)
+            self.assertIn("network error", msg)
+            self.assertNotIn("Bearer", msg)
+
+        from lib.dashboard_ab import _redact_url_for_log  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(_redact_url_for_log("http://[::1/x?Signature=s"), "<unparseable URL>")
+        self.assertEqual(_redact_url_for_log("https://h:99999/p?q=1"), "<unparseable URL>")
+        self.assertEqual(
+            _redact_url_for_log("https://u:p@h.example:8443/p?Signature=s#f"),
+            "https://h.example:8443/p",
+        )
+
+    def test_expand_all_uses_effective_variant_after_branch_fallback(self) -> None:
+        html = render_distribution_html(_make_sample_dist_payload())
+        self.assertIn("function getEffectiveVariant(platObj)", html)
+        render_body = html.split("function renderBranchView()", 1)[1].split("\n    function ", 1)[0]
+        expand_body = html.split("function expandAll()", 1)[1].split("\n    function ", 1)[0]
+        self.assertIn("getEffectiveVariant(platObj)", render_body)
+        self.assertIn("getEffectiveVariant(platObj)", expand_body)
+        self.assertNotIn("getActiveVariant(state.platform)", expand_body)
+        self.assertIn("vObj && vObj.status === 'ready' ? vObj : null", html)
+
 
 if __name__ == "__main__":
     unittest.main()

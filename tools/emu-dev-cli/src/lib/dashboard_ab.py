@@ -70,11 +70,14 @@ def _oldest_numeric_build_id(page: list[dict[str, Any]]) -> int | None:
 
 def _redact_url_for_log(url: str) -> str:
     """Strips query parameters, fragments, and userinfo from a URL before logging."""
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = f":{parsed.port}" if parsed.port else ""
+    except ValueError:
+        return "<unparseable URL>"
     if not parsed.scheme:
         return parsed.path
     host = parsed.hostname or ""
-    port = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.scheme}://{host}{port}{parsed.path}"
 
 

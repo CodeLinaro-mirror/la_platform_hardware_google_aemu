@@ -39,11 +39,39 @@ from .constants import (
 )
 
 
-def _read_json_dict(path: Path) -> dict[str, Any]:
-    parsed = json.loads(path.read_text(encoding="utf-8"))
+_CACHE_RELOAD_HINT = "Delete it or pass --from-gcs to reload the published summary."
+
+
+def _read_json_dict(path: Path, *, hint: str = "Fix the file and retry.") -> dict[str, Any]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Malformed JSON in '{path}': {exc}. {hint}") from exc
     if not isinstance(parsed, dict):
         raise ValueError(
             f"Expected JSON object in '{path}', got {type(parsed).__name__}."
+        )
+    return parsed
+
+
+def _download_summary_json(gcs_bucket: str, token: str | None) -> dict[str, Any]:
+    """Downloads and validates the published dist_size_summary.json from GCS."""
+    uri = f"gs://{gcs_bucket}/{DEFAULT_DIST_GCS_SUMMARY_OBJECT}"
+    raw_bytes = download_gcs_object(
+        gcs_object_name=DEFAULT_DIST_GCS_SUMMARY_OBJECT,
+        bucket=gcs_bucket,
+        token=token,
+    )
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"Malformed JSON in {uri}: {exc}. Re-publish it with "
+            "`emu-dev-cli distribution publish --collect --upload-gcs`."
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(
+            f"Expected JSON object in {uri}, got {type(parsed).__name__}."
         )
     return parsed
 
@@ -55,8 +83,12 @@ def _load_base_payload(
     gcs_bucket: str,
     token: str | None,
     cache_dir: Path,
-) -> dict[str, Any] | None:
-    """Loads existing branch data to merge with `--collect --only-branch`."""
+) -> dict[str, Any]:
+    """Loads existing branch data to merge with `--collect --only-branch`.
+
+    Falls back to the published GCS summary when no local cache exists, so a
+    single-branch re-collect never drops the other branches.
+    """
     if summary_json is not None:
         resolved = summary_json.expanduser().resolve()
         if not resolved.is_file():
@@ -66,24 +98,10 @@ def _load_base_payload(
             )
         return _read_json_dict(resolved)
 
-    if from_gcs:
-        raw_bytes = download_gcs_object(
-            gcs_object_name=DEFAULT_DIST_GCS_SUMMARY_OBJECT,
-            bucket=gcs_bucket,
-            token=token,
-        )
-        parsed = json.loads(raw_bytes.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            raise ValueError(
-                f"Expected JSON object in gs://{gcs_bucket}/"
-                f"{DEFAULT_DIST_GCS_SUMMARY_OBJECT}, got {type(parsed).__name__}."
-            )
-        return parsed
-
     cached_path = cache_dir / "dist_size_summary.json"
-    if not cached_path.is_file():
-        return None
-    return _read_json_dict(cached_path)
+    if from_gcs or not cached_path.is_file():
+        return _download_summary_json(gcs_bucket, token)
+    return _read_json_dict(cached_path, hint=_CACHE_RELOAD_HINT)
 
 
 def _apply_nav_metadata(data: dict[str, Any]) -> dict[str, Any]:
@@ -135,19 +153,10 @@ def load_or_fetch_distribution_payload(
 
     cached_path = cache_dir / "dist_size_summary.json"
     if not from_gcs and cached_path.is_file():
-        return _apply_nav_metadata(_read_json_dict(cached_path)), f"cache:{cached_path}"
+        data = _read_json_dict(cached_path, hint=_CACHE_RELOAD_HINT)
+        return _apply_nav_metadata(data), f"cache:{cached_path}"
 
-    raw_bytes = download_gcs_object(
-        gcs_object_name=DEFAULT_DIST_GCS_SUMMARY_OBJECT,
-        bucket=gcs_bucket,
-        token=token,
-    )
-    data = json.loads(raw_bytes.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(
-            f"Expected JSON object in gs://{gcs_bucket}/"
-            f"{DEFAULT_DIST_GCS_SUMMARY_OBJECT}, got {type(data).__name__}."
-        )
+    data = _download_summary_json(gcs_bucket, token)
     _apply_nav_metadata(data)
     cache_dir.mkdir(parents=True, exist_ok=True)
     cached_path.write_text(

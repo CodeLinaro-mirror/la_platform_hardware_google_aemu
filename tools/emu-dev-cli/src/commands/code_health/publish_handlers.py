@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 from core.command import CommandResult
-from core.errors import EmuCliError
 from lib.output import format_markdown_table, print_result
 
 from .ab_history import collect_emu_coverage_history
@@ -82,7 +81,7 @@ def run_history_cmd(args: argparse.Namespace) -> CommandResult:
         entries = collect_emu_coverage_history(
             limit=limit, target=target, token=token
         )
-    except (EmuCliError, RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         return print_result(
             {
                 "status": "error",
@@ -229,7 +228,7 @@ def run_publish_cmd(args: argparse.Namespace) -> CommandResult:
                 object_name=gcs_object,
                 token=token,
             )
-    except (EmuCliError, RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         return print_result(
             {
                 "status": "error",
