@@ -64,10 +64,13 @@ for _dir, _front in [
 
 from commands import (
     build_times,
+    code_health,
     crash,
     create,
     cts,
+    distribution,
     docs,
+    emutf,
     fetch_build,
     flakiness,
     gerrit,
@@ -76,9 +79,11 @@ from commands import (
     launch,
     mcp,
     mesh,
+    otto,
     perf,
     sbom,
     screencast,
+    snipit,
     source_directory,
     stability,
     tidy,
@@ -126,11 +131,8 @@ def _handle_version_flag(args) -> None:
     sys.exit(0)
 
 
-def main():
-    ensure_utf8_stdio()
-    parser = argparse.ArgumentParser(
-        prog="emu-dev-cli", description="Android Emulator Developer Assistant CLI"
-    )
+def register_global_flags(parser: argparse.ArgumentParser) -> None:
+    """Registers top-level CLI flags shared by all `emu-dev-cli` invocations."""
     parser.add_argument(
         "--version",
         action="store_true",
@@ -151,6 +153,23 @@ def main():
         "--log-file",
         help="Path to write execution log trace file for debugging",
     )
+    parser.add_argument(
+        "--enforce-formal-state-gate",
+        action="store_true",
+        default=False,
+        help=(
+            "Enforce the formal state verification gate (monotonic "
+            "ADVISORY -> ENFORCE) and block review-gate bypasses"
+        ),
+    )
+
+
+def main():
+    ensure_utf8_stdio()
+    parser = argparse.ArgumentParser(
+        prog="emu-dev-cli", description="Android Emulator Developer Assistant CLI"
+    )
+    register_global_flags(parser)
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 
@@ -158,10 +177,13 @@ def main():
 
     # Register subcommands
     build_times.register_parser(subparsers)
+    code_health.register_parser(subparsers)
     crash.register_parser(subparsers)
     create.register_parser(subparsers)
     cts.register_parser(subparsers)
+    distribution.register_parser(subparsers)
     docs.register_parser(subparsers)
+    emutf.register_parser(subparsers)
     fetch_build.register_parser(subparsers, default_host)
     flakiness.register_parser(subparsers)
     gerrit.register_parser(subparsers)
@@ -171,9 +193,11 @@ def main():
     launch.register_parser(subparsers)
     bind_command(subparsers, mcp.McpCommand())
     mesh.register_parser(subparsers)
+    otto.register_parser(subparsers)
     perf.register_parser(subparsers)
     sbom.register_parser(subparsers)
     screencast.register_parser(subparsers)
+    snipit.register_parser(subparsers)
     source_directory.register_parser(subparsers)
     stability.register_parser(subparsers)
     tidy.register_parser(subparsers)
