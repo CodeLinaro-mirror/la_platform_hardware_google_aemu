@@ -73,6 +73,60 @@ class TestNetsimPcapCaptureAndHarvest(NetsimPcapHarvestTestCase):
         self.assertEqual(sanitize_netsim_filename('Pixel 8 Pro!'),
                          'Pixel_8_Pro_')
 
+    def test_capture_list_strips_adb_serial_suffix(self):
+        from emulator_resource_monitor import (parse_netsim_capture_list,
+                                               simulate_netsim_capture_filter)
+        cli_out = (
+            "ID | Device Name                          | Chip Kind | State | Timestamp | Records | Bytes |\n"
+            "1  | Pixel 8 Pro (emulator-5554)          | WIFI      | off   | 12:00:00  | 0       | 0     |\n"
+            "2  | Pixel 8 (API 35) (127.0.0.1:6520)    | BLUETOOTH | on    | 12:00:01  | 3       | 64    |\n"
+            "3  | Pixel 8 (API 35)                     | WIFI      | off   | 12:00:02  | 0       | 0     |\n"
+            "4 Pixel 8 Pro (emulator-5556) WIFI off 12:00:03 0 512\n"
+            "5  | Pixel Tablet (16:10)                 | WIFI      | off   | 12:00:04  | 0       | 0     |\n"
+        )
+        rows, err = parse_netsim_capture_list(cli_out)
+        self.assertIsNone(err)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows[0]['device_name'], 'Pixel 8 Pro')
+        self.assertEqual(rows[0]['adb_serial'], 'emulator-5554')
+        self.assertEqual(rows[1]['device_name'], 'Pixel 8 (API 35)')
+        self.assertEqual(rows[1]['adb_serial'], '127.0.0.1:6520')
+        self.assertEqual(rows[2]['device_name'], 'Pixel 8 (API 35)')
+        self.assertIsNone(rows[2]['adb_serial'])
+        self.assertEqual(rows[3]['device_name'], 'Pixel 8 Pro')
+        self.assertEqual(rows[3]['adb_serial'], 'emulator-5556')
+        self.assertEqual(rows[4]['device_name'], 'Pixel Tablet (16:10)')
+        self.assertIsNone(rows[4]['adb_serial'])
+
+        matched = simulate_netsim_capture_filter(rows, ['emulator-5556'])
+        self.assertEqual([r['id'] for r in matched], [4])
+
+    def test_select_safe_patterns_disambiguate_same_name_emulators_via_adb_serial(
+            self):
+        from emulator_resource_monitor import (
+            parse_netsim_capture_list,
+            select_cleanup_capture_patterns,
+            select_safe_capture_patterns,
+        )
+        # Chip id "5" is a substring of "emulator-5556"; including adb_serial
+        # disambiguates the target row for both enable and cleanup selectors.
+        cli_out_on = (
+            "ID | Device Name             | Chip Kind | State | Timestamp | Records | Size\n"
+            "5  | Pixel_8 (emulator-5554) | WIFI      | on    | 12:00:00  | 0       | 0\n"
+            "6  | Pixel_8 (emulator-5556) | WIFI      | on    | 12:00:00  | 0       | 0\n"
+        )
+        rows, err = parse_netsim_capture_list(cli_out_on)
+        self.assertIsNone(err)
+        self.assertEqual(
+            select_safe_capture_patterns(rows, 'Pixel_8', target_row=rows[0]),
+            ['5', 'Pixel_8', 'WIFI', 'emulator-5554'])
+        self.assertEqual(
+            select_cleanup_capture_patterns(rows,
+                                            'Pixel_8',
+                                            rows[0],
+                                            enabled_chip_ids={5}),
+            ['5', 'Pixel_8', 'WIFI', 'emulator-5554'])
+
     def test_capture_list_filter_simulation_and_pcap_manager(self):
         from emulator_resource_monitor import (NetsimPcapManager,
                                                parse_netsim_capture_list,

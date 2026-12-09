@@ -18,6 +18,7 @@ pub(crate) type ResolvedChipMap = BTreeMap<String, (f64, bool)>;
 pub(crate) struct CaptureRow {
     pub(crate) id: u32,
     pub(crate) device_name: String,
+    pub(crate) adb_serial: Option<String>,
     pub(crate) chip_kind: String,
     pub(crate) raw_chip_kind: String,
     pub(crate) state: String,
