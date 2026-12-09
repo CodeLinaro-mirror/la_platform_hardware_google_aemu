@@ -34,6 +34,7 @@ from install.user_home_posix_ops import (
     PosixDirFdOps,
     STOW_REMEDIATION,
     close_quietly,
+    fchmod_with_owner_fallback,
     map_eloop_error,
     normalize_dir_mode,
     open_dir_nofollow_checked,
@@ -400,12 +401,14 @@ def ensure_subdir_fd(
                     switcher=switcher,
                     cred_state=cred_state,
                     active_count_fn=active_count_fn,
-                    fn=lambda: ops.fchmod(child_fd, target_mode),
-                    fallback_fn=lambda: ops.fchmod(child_fd, target_mode),
+                    fn=lambda: fchmod_with_owner_fallback(
+                        ops, child_fd, target_mode),
+                    fallback_fn=lambda: fchmod_with_owner_fallback(
+                        ops, child_fd, target_mode),
                     target_groups=target_groups,
                 )
             else:
-                ops.fchmod(child_fd, target_mode)
+                fchmod_with_owner_fallback(ops, child_fd, target_mode)
         return child_fd
     except BaseException:
         close_quietly(ops, child_fd)

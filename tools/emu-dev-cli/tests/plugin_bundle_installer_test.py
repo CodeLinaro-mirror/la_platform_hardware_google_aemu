@@ -1300,6 +1300,50 @@ class FaultEnvelopeTest(unittest.TestCase):
                 base / ".gemini" / "config" / "plugins" / pbi.PLUGIN_DIR_NAME,
             )
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks")
+    def test_symlinked_gemini_config_works_and_rejects_nested_symlinks(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "home"
+            x20_cfg = base / "x20_target" / "config"
+            x20_cfg.mkdir(parents=True, mode=0o700)
+            (home / ".gemini").mkdir(parents=True, mode=0o700)
+            os.symlink(str(x20_cfg), str(home / ".gemini" / "config"))
+            src = build_standard_reconciliation_fixture(base / "src")
+            cli_src = build_minimal_cli_src(base / "cli_src")
+
+            with _temp_home_and_cwd(home, base):
+                rep = pbi.install_harness_plugin(
+                    source_plugin_dir=src,
+                    cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src,
+                )
+                self.assertTrue(rep["installed"], msg=str(rep))
+                st = pbi.get_harness_plugin_status(
+                    source_plugin_dir=src, cli_src_dir=cli_src
+                )
+                self.assertTrue(st["installed"], msg=str(st))
+                self.assertEqual(st["refresh_due"], pb.REFRESH_NOT_DUE)
+
+                uninst = pbi.uninstall_harness_plugin()
+                self.assertTrue(uninst["removed"], msg=str(uninst))
+
+                # Symlink inside .gemini/config/plugins is rejected.
+                (x20_cfg / "plugins").rmdir()
+                escape_dir = base / "escape_plugins"
+                escape_dir.mkdir()
+                os.symlink(str(escape_dir), str(x20_cfg / "plugins"))
+                rep_bad = pbi.install_harness_plugin(
+                    source_plugin_dir=src,
+                    cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src,
+                )
+                self.assertFalse(rep_bad["installed"])
+                self.assertIn("Refused to follow symlink",
+                              rep_bad.get("error", ""))
+
     def test_pstack_skills_preference_roundtrip_override_and_fault_fallback(
         self,
     ) -> None:

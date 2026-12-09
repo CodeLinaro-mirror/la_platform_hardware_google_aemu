@@ -772,6 +772,66 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
                 mode = stat.S_IMODE((target_plugin_dir / rel).stat().st_mode)
                 self.assertEqual(mode, PLUGIN_OWNER_ONLY_EXECUTABLE_MODE, msg=rel)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks and fchmod")
+    def test_harness_and_init_with_symlinked_x20_gemini_config(self) -> None:
+        from commands.init_cmd import run_init
+
+        home_dir = self.base_path / "home_otto"
+        x20_config = self.base_path / "x20_store" / "otto" / ".gemini" / "config"
+        x20_config.mkdir(parents=True, mode=0o700)
+        (home_dir / ".gemini").mkdir(parents=True, mode=0o700)
+        os.symlink(str(x20_config), str(home_dir / ".gemini" / "config"))
+
+        real_chmod = os.chmod
+        real_fchmod = os.fchmod
+
+        def _x20_chmod(path: Any, mode: int, **kwargs: Any) -> None:
+            if mode not in OWNER_ONLY_MODES:
+                raise OSError(errno.EINVAL, "Invalid argument", os.fspath(path))
+            real_chmod(path, mode, **kwargs)
+
+        def _x20_fchmod(fd: int, mode: int) -> None:
+            if (mode & 0o077) != 0:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            real_fchmod(fd, mode)
+
+        with mock.patch.dict(os.environ, {"HOME": str(home_dir)}), \
+             mock.patch("os.chmod", side_effect=_x20_chmod), \
+             mock.patch("os.fchmod", side_effect=_x20_fchmod):
+            report = install_harness_plugin(cli_command="/custom/bin/emu-dev-cli")
+            self.assertTrue(report["installed"], msg=str(report))
+            plugin_in_x20 = x20_config / "plugins" / "aemu-harness"
+            self.assertTrue((plugin_in_x20 / "plugin.json").is_file())
+            self.assertTrue((x20_config / "config.json").is_file())
+            for rel in SIDECAR_SCRIPT_RELPATHS:
+                mode = stat.S_IMODE((plugin_in_x20 / rel).stat().st_mode)
+                self.assertEqual(mode, PLUGIN_OWNER_ONLY_EXECUTABLE_MODE, msg=rel)
+
+            status = get_harness_plugin_status()
+            self.assertTrue(status["installed"], msg=str(status))
+            self.assertEqual(status["missing_files"], [])
+            self.assertEqual(status["refresh_due"], "not_due")
+
+            uninst = uninstall_harness_plugin()
+            self.assertTrue(uninst["removed"], msg=str(uninst))
+            self.assertFalse(plugin_in_x20.exists())
+            self.assertTrue((home_dir / ".gemini" / "config").is_symlink())
+
+            # `emu-dev-cli init` writes SKILL.md and installs aemu-harness through symlink.
+            with mock.patch(
+                "commands.init_cmd.load_config",
+                return_value={"source_directories": [{"path": str(self.base_path)}]},
+            ):
+                init_res = run_init(mock.MagicMock(json=True, pstack_skills=None))
+            self.assertEqual(init_res.exit_code, 0, msg=str(init_res))
+            self.assertTrue(
+                (x20_config / "skills" / "emu_dev_cli" / "SKILL.md").is_file()
+            )
+            self.assertTrue(
+                (home_dir / ".gemini" / "skills" / "emu_dev_cli" / "SKILL.md").is_file()
+            )
+            self.assertTrue((plugin_in_x20 / "plugin.json").is_file())
+
     def test_install_harness_plugin_ignores_source_file_modes(self) -> None:
         source_plugin_dir = self.base_path / "bundle"
         readme = source_plugin_dir / "README.md"

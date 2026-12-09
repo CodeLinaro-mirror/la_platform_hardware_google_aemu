@@ -42,6 +42,7 @@ STOW_REMEDIATION: str = (
     "Managed home paths cannot traverse symlinks. Replace GNU Stow or "
     "dotfile symlinks in managed paths with real directories or files, "
     "and run emu-dev-cli without sudo.")
+_GEMINI_CONFIG_PARTS: tuple[str, ...] = (".gemini", "config")
 _PROTECTED_PSTACK_PARTS: tuple[str, ...] = (
     ".gemini",
     "config",
@@ -225,6 +226,16 @@ def normalize_file_mode(mode: int) -> int:
     return (mode & 0o777) | 0o600
 
 
+def fchmod_with_owner_fallback(ops: PosixDirFdOps, fd: int, mode: int) -> None:
+    """Applies `fchmod`, retrying owner-only bits on `EINVAL` (e.g. x20)."""
+    try:
+        ops.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL or (mode & 0o077) == 0:
+            raise
+        ops.fchmod(fd, mode & 0o700)
+
+
 def validate_entry_name(name: str) -> str:
     """Rejects path separators, traversal segments, and NUL bytes."""
     if not name or name in (
@@ -338,6 +349,78 @@ def open_dir_nofollow_checked(
                     cause=exc,
                 ) from exc
         raise
+
+
+def open_trusted_dir_symlink(
+    parent_fd: int,
+    name: str,
+    ctx: PosixFsCtx,
+    *,
+    label: str,
+    create: bool,
+) -> int:
+    """Opens a non-root trusted directory symlink (`O_RDONLY | O_DIRECTORY`)."""
+    if ctx.switcher.geteuid() == 0:
+        raise map_eloop_error(
+            label, OSError(errno.ELOOP, "Refusing symlink traversal as root"))
+    lst = ctx.ops.lstat(name, dir_fd=parent_fd)
+    if not stat.S_ISLNK(lst.st_mode):
+        raise map_eloop_error(label,
+                              OSError(errno.ELOOP, "Expected symlink entry"))
+    if lst.st_uid not in (0, ctx.uid):
+        raise EmuCliError(
+            f"Refused symlink {label!r} owned by uid={lst.st_uid}.",
+            remediation=(
+                "Ensure the symlink is owned by root or the target user."),
+            error_code="SUBDIR_UNTRUSTED_OWNER",
+        )
+    try:
+        child_fd = ctx.ops.open_dir(name,
+                                    O_RDONLY | O_DIRECTORY,
+                                    dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise map_eloop_error(label, exc) from exc
+        if create and exc.errno == errno.ENOTDIR:
+            raise EmuCliError(
+                f"Expected directory at {label!r}: {exc}",
+                remediation=(
+                    "Ensure the path is a regular directory rather than "
+                    "a file or special node."),
+                error_code="SUBDIR_NOT_DIR",
+                cause=exc,
+            ) from exc
+        raise
+    try:
+        st = ctx.ops.fstat(child_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise EmuCliError(
+                f"Expected directory at {label!r}.",
+                remediation=(
+                    "Ensure the target path is a directory rather than a "
+                    "file or special node."),
+                error_code="SUBDIR_NOT_DIR",
+            )
+        if st.st_uid not in (0, ctx.uid):
+            raise EmuCliError(
+                f"Refused dir {label!r} owned by uid={st.st_uid}.",
+                remediation=(
+                    "Ensure the directory is owned by root or the target "
+                    "user."),
+                error_code="SUBDIR_UNTRUSTED_OWNER",
+            )
+        if create and (st.st_mode & 0o700) != 0o700:
+            fchmod_with_owner_fallback(ctx.ops, child_fd,
+                                       (st.st_mode & 0o777) | 0o700)
+        return child_fd
+    except BaseException:
+        close_quietly(ctx.ops, child_fd)
+        raise
+
+
+def is_gemini_config_parts(rel_parts: tuple[str, ...]) -> bool:
+    """Returns True iff `rel_parts` is exactly `('.gemini', 'config')`."""
+    return rel_parts == _GEMINI_CONFIG_PARTS
 
 
 def is_protected_pstack_parts(

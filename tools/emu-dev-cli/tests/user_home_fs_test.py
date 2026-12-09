@@ -62,10 +62,12 @@ from install.user_home_posix_ops import (
     PosixDirFdOps,
     PosixFsCtx,
     close_quietly,
+    fchmod_with_owner_fallback,
     is_protected_pstack_parts,
     map_eloop_error,
     normalize_dir_mode,
     normalize_file_mode,
+    open_trusted_dir_symlink,
     split_relative_parts_lexical,
     validate_entry_name,
 )
@@ -300,8 +302,10 @@ class _InMemoryPosixOps:
             if path_or_name not in parent.children:
                 raise FileNotFoundError(errno.ENOENT, "Missing", path_or_name)
             node = parent.children[path_or_name]
-        if node.kind == "symlink" and (flags & O_NOFOLLOW):
-            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+        if node.kind == "symlink":
+            if flags & O_NOFOLLOW:
+                raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+            node = self._lookup_abs(node.target)
         if node.kind != "dir" and (flags & O_DIRECTORY):
             raise NotADirectoryError(errno.ENOTDIR, "Not a directory")
         return self._alloc_fd(node, path_or_name)
@@ -1575,6 +1579,328 @@ class PosixOpsAndRootTests(unittest.TestCase):
         ops.close(pfd)
         self.assertEqual(ops.open_fds, {})
 
+    def test_fchmod_with_owner_fallback_x20_einval_and_propagation(
+            self) -> None:
+        sw = _RecordingCredentialSwitcher(euid=1000, egid=100)
+        ops = _InMemoryPosixOps(sw)
+        ops.make_dir_path("/home/alice", uid=1000, gid=100, mode=0o700)
+        pfd = ops.open_dir("/home/alice", O_RDONLY | O_DIRECTORY)
+        attempts: list[int] = []
+
+        def _x20_fchmod(_fd: int, mode: int) -> None:
+            attempts.append(mode)
+            if (mode & 0o077) != 0:
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+        ops.hooks["fchmod"] = _x20_fchmod
+        # 0o644 -> EINVAL -> 0o600; 0o755 -> EINVAL -> 0o700.
+        fchmod_with_owner_fallback(ops, pfd, 0o644)
+        self.assertEqual(attempts, [0o644, 0o600])
+        attempts.clear()
+        fchmod_with_owner_fallback(ops, pfd, 0o755)
+        self.assertEqual(attempts, [0o755, 0o700])
+        attempts.clear()
+
+        # Already owner-only EINVAL re-raises without retry.
+        def _always_einval(_fd: int, mode: int) -> None:
+            attempts.append(mode)
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        ops.hooks["fchmod"] = _always_einval
+        with self.assertRaises(OSError) as ec:
+            fchmod_with_owner_fallback(ops, pfd, 0o600)
+        self.assertEqual(ec.exception.errno, errno.EINVAL)
+        self.assertEqual(attempts, [0o600])
+        attempts.clear()
+
+        # Double EINVAL (0o644 then 0o600) propagates EINVAL after retry.
+        with self.assertRaises(OSError) as ec:
+            fchmod_with_owner_fallback(ops, pfd, 0o644)
+        self.assertEqual(ec.exception.errno, errno.EINVAL)
+        self.assertEqual(attempts, [0o644, 0o600])
+        attempts.clear()
+
+        # Non-EINVAL error re-raises without retry.
+        def _eperm(_fd: int, mode: int) -> None:
+            attempts.append(mode)
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        ops.hooks["fchmod"] = _eperm
+        with self.assertRaises(OSError) as ec:
+            fchmod_with_owner_fallback(ops, pfd, 0o644)
+        self.assertEqual(ec.exception.errno, errno.EPERM)
+        self.assertEqual(attempts, [0o644])
+
+        # Wire-up across all 5 fchmod call sites under x20 EINVAL.
+        ops.hooks["fchmod"] = _x20_fchmod
+        ctx = PosixFsCtx(
+            uid=1000,
+            gid=100,
+            ops=ops,
+            switcher=sw,
+            cred_state=make_dropped_euid_state(),
+            active_count_fn=lambda: 1,
+        )
+        # 1) ensure_subdir_fd (unprivileged)
+        sub_fd = ensure_subdir_fd(pfd, "sub", 0o755, 1000, 100, ops=ops,
+                                  switcher=sw)
+        self.assertEqual(ops.fstat(sub_fd).st_mode & 0o777, 0o700)
+        # 2) atomic_write_bytes_at
+        atomic_write_bytes_at(sub_fd, "file.txt", b"ok", ctx, mode=0o644)
+        self.assertEqual(ops.lstat("file.txt", dir_fd=sub_fd).st_mode & 0o777,
+                         0o600)
+        # 3) chmod_entry_at
+        chmod_entry_at(sub_fd, "file.txt", 0o755, ctx, label="file.txt")
+        self.assertEqual(ops.lstat("file.txt", dir_fd=sub_fd).st_mode & 0o777,
+                         0o700)
+        # 4) remove_entry_with_healing (PermissionError triggers 0o555 -> 0o755 -> 0o700)
+        sub_node = ops.root.children["home"].children["alice"].children["sub"]
+        sub_node.mode = 0o555
+        unlink_calls = [0]
+
+        def _unlink_once_eperm(_name: str, _dfd: int) -> None:
+            unlink_calls[0] += 1
+            if unlink_calls[0] == 1:
+                raise PermissionError(errno.EACCES, "read-only dir")
+
+        ops.hooks["unlink"] = _unlink_once_eperm
+        remove_entry_with_healing(sub_fd, "file.txt", ctx, is_dir=False)
+        ops.hooks.pop("unlink", None)
+        self.assertEqual(sub_node.mode, 0o700)
+        # 5) rmtree_at (0o555 child dir heals via 0o755 -> 0o700)
+        ro_child = _Node(kind="dir", uid=1000, gid=100, mode=0o555, ino=610)
+        ops.add_entry(sub_node, "ro_tree", ro_child)
+        rmtree_at(sub_fd, "ro_tree", ctx)
+        self.assertNotIn("ro_tree", sub_node.children)
+        ops.close(sub_fd)
+
+        # Also verify ensure_subdir_fd dropped-creds fchmod path (sudo euid=0).
+        sw_priv = _RecordingCredentialSwitcher(euid=0, egid=0, groups=[0])
+        ops_priv = _InMemoryPosixOps(sw_priv)
+        ops_priv.make_dir_path("/home/alice", uid=1000, gid=100, mode=0o700)
+        ops_priv.hooks["fchmod"] = _x20_fchmod
+        pfd_priv = ops_priv.open_dir("/home/alice", O_RDONLY | O_DIRECTORY)
+        sub_priv = ensure_subdir_fd(
+            pfd_priv,
+            "sudo_sub",
+            0o755,
+            1000,
+            100,
+            ops=ops_priv,
+            switcher=sw_priv,
+            cred_state=make_dropped_euid_state(),
+            active_count_fn=lambda: 1,
+        )
+        self.assertEqual(ops_priv.fstat(sub_priv).st_mode & 0o777, 0o700)
+        ops_priv.close(sub_priv)
+        ops_priv.close(pfd_priv)
+        ops.close(pfd)
+        self.assertEqual(ops.open_fds, {})
+        self.assertEqual(ops_priv.open_fds, {})
+
+    def test_gemini_config_symlink_virtual_uids_and_sudo_rejection(
+            self) -> None:
+        sw = _RecordingCredentialSwitcher(euid=1000, egid=100, groups=[100])
+        ops = _InMemoryPosixOps(sw)
+        home_node = ops.make_dir_path("/home/agent", uid=1000, gid=100, mode=0o700)
+        gem_node = ops.make_dir_path("/home/agent/.gemini", uid=1000, gid=100,
+                                     mode=0o700)
+        # Ancestor /google/data/rw/team-agents has non-target uid (like x20).
+        ops.make_dir_path("/google/data/rw/team-agents/an", uid=198327,
+                          gid=198327, mode=0o2755)
+        target_cfg = ops.make_dir_path(
+            "/google/data/rw/team-agents/an/agent/otto/.gemini/config",
+            uid=1000,
+            gid=100,
+            mode=0o700,
+        )
+        cfg_link = ops.add_entry(
+            gem_node,
+            "config",
+            _Node(
+                kind="symlink",
+                uid=1000,
+                gid=100,
+                mode=0o777,
+                ino=701,
+                target="/google/data/rw/team-agents/an/agent/otto/.gemini/config",
+            ),
+        )
+        ident = TargetUserIdentity(1000, 100, "agent", Path("/home/agent"),
+                                   False, "linux")
+        resolve_id = lambda p: p
+        # Non-sudo installer factory allows ('.gemini', 'config') symlink.
+        inst_fs = user_home_fs.create_installer_user_home_fs(
+            ident, platform_name="linux", ops=ops, switcher=sw)
+        self.assertIsInstance(inst_fs, PosixDirFdUserFs)
+        self.assertTrue(inst_fs.allow_gemini_config_symlink)
+        inst_fs._resolve_strict_fn = resolve_id
+
+        inst_fs.atomic_write_text(
+            "/home/agent/.gemini/config/plugins/aemu-harness/plugin.json",
+            '{"name":"aemu-harness"}\n',
+        )
+        self.assertIn("plugins", target_cfg.children)
+        self.assertEqual(
+            inst_fs.read_bytes(
+                "/home/agent/.gemini/config/plugins/aemu-harness/plugin.json"),
+            b'{"name":"aemu-harness"}\n',
+        )
+        self.assertIn("plugins", inst_fs.listdir("/home/agent/.gemini/config"))
+
+        # create=True heals target_cfg missing owner rwx (0o555 -> 0o700 on x20).
+        target_cfg.mode = 0o555
+        heal_modes: list[tuple[int, int]] = []
+
+        def _x20_heal_fchmod(fd: int, mode: int) -> None:
+            heal_modes.append((ops.fstat(fd).st_ino, mode))
+            if (mode & 0o077) != 0:
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+        ops.hooks["fchmod"] = _x20_heal_fchmod
+        try:
+            inst_fs.mkdir("/home/agent/.gemini/config/healed_sub")
+        finally:
+            ops.hooks.pop("fchmod", None)
+        self.assertEqual(target_cfg.mode, 0o700)
+        self.assertEqual(
+            [m for ino, m in heal_modes if ino == target_cfg.ino],
+            [0o755, 0o700],
+        )
+
+        # Strict default factory (allow_gemini_config_symlink=False) rejects it.
+        strict_fs = user_home_fs.create_user_home_fs(
+            ident,
+            platform_name="linux",
+            ops=ops,
+            switcher=sw,
+            resolve_strict_fn=resolve_id,
+        )
+        self.assertFalse(strict_fs.allow_gemini_config_symlink)
+        with self.assertRaises(EmuCliError) as ec:
+            strict_fs.listdir("/home/agent/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+
+        # Symlinks inside .gemini/config/... are rejected (strict O_NOFOLLOW).
+        plugins_node = target_cfg.children["plugins"]
+        ops.add_entry(
+            plugins_node,
+            "evil_link",
+            _Node(kind="symlink", uid=1000, gid=100, mode=0o777, ino=702,
+                  target="/tmp"),
+        )
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.mkdir("/home/agent/.gemini/config/plugins/evil_link/sub")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+        # Symlink at another path under home or nested .gemini/config is rejected.
+        ops.add_entry(
+            gem_node,
+            "skills",
+            _Node(kind="symlink", uid=1000, gid=100, mode=0o777, ino=703,
+                  target="/google/data/rw/team-agents/an/agent/otto/.gemini/config"),
+        )
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.mkdir("/home/agent/.gemini/skills/emu_dev_cli")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+        other_gem = ops.make_dir_path("/home/agent/other/.gemini", uid=1000,
+                                      gid=100, mode=0o700)
+        ops.add_entry(
+            other_gem,
+            "config",
+            _Node(kind="symlink", uid=1000, gid=100, mode=0o777, ino=704,
+                  target="/google/data/rw/team-agents/an/agent/otto/.gemini/config"),
+        )
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.listdir("/home/agent/other/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+
+        # Protected pstack stays read-only through symlinked .gemini/config.
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.atomic_write_text(
+                "/home/agent/.gemini/config/plugins/pstack/x.txt", "no")
+        self.assertEqual(ec.exception.error_code, "PROTECTED_PSTACK_READONLY")
+
+        # Untrusted symlink owner rejected.
+        cfg_link.uid = 2000
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.listdir("/home/agent/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SUBDIR_UNTRUSTED_OWNER")
+        cfg_link.uid = 1000
+
+        # Untrusted target directory owner rejected.
+        target_cfg.uid = 2000
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.listdir("/home/agent/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SUBDIR_UNTRUSTED_OWNER")
+        target_cfg.uid = 1000
+
+        # Symlink to regular file rejected (NotADirectoryError / SUBDIR_NOT_DIR).
+        ops.add_entry(
+            home_node,
+            "plain.txt",
+            _Node(kind="file", uid=1000, gid=100, mode=0o600, ino=705),
+        )
+        orig_target = cfg_link.target
+        cfg_link.target = "/home/agent/plain.txt"
+        with self.assertRaises(NotADirectoryError):
+            inst_fs.listdir("/home/agent/.gemini/config")
+        with self.assertRaises(EmuCliError) as ec:
+            inst_fs.mkdir("/home/agent/.gemini/config/sub")
+        self.assertEqual(ec.exception.error_code, "SUBDIR_NOT_DIR")
+        cfg_link.target = orig_target
+
+        # Sudo / euid == 0 ALWAYS rejects .gemini/config symlink (even if flag set).
+        sw_root = _RecordingCredentialSwitcher(euid=0, egid=0, groups=[0])
+        sudo_ident = TargetUserIdentity(1000, 100, "agent", Path("/home/agent"),
+                                        True, "linux")
+        sudo_inst = user_home_fs.create_installer_user_home_fs(
+            sudo_ident, platform_name="linux", ops=ops, switcher=sw_root)
+        self.assertFalse(sudo_inst.allow_gemini_config_symlink)
+        sudo_inst._resolve_strict_fn = resolve_id
+        with self.assertRaises(EmuCliError) as ec:
+            sudo_inst.listdir("/home/agent/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+
+        forced_euid0 = PosixDirFdUserFs(
+            ident,
+            ops=ops,
+            switcher=sw_root,
+            allow_gemini_config_symlink=True,
+            resolve_strict_fn=resolve_id,
+        )
+        with self.assertRaises(EmuCliError) as ec:
+            forced_euid0.listdir("/home/agent/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+
+        forced_sudo_flag = PosixDirFdUserFs(
+            sudo_ident,
+            ops=ops,
+            switcher=sw,
+            allow_gemini_config_symlink=True,
+            resolve_strict_fn=resolve_id,
+        )
+        with self.assertRaises(EmuCliError) as ec:
+            forced_sudo_flag.listdir("/home/agent/.gemini/config")
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+
+        # Direct open_trusted_dir_symlink guard rejects euid == 0.
+        gfd = ops.open_dir("/home/agent/.gemini", O_RDONLY | O_DIRECTORY)
+        root_ctx = PosixFsCtx(
+            uid=1000,
+            gid=100,
+            ops=ops,
+            switcher=sw_root,
+            cred_state=make_dropped_euid_state(),
+            active_count_fn=lambda: 1,
+        )
+        with self.assertRaises(EmuCliError) as ec:
+            open_trusted_dir_symlink(gfd, "config", root_ctx,
+                                     label="/home/agent/.gemini/config",
+                                     create=False)
+        self.assertEqual(ec.exception.error_code, "SYMLINK_TRAVERSAL_REFUSED")
+        ops.close(gfd)
+        self.assertEqual(ops.open_fds, {})
+
 
 class PosixStageAndTreeTests(unittest.TestCase):
     """Covers `user_home_posix_stage.py` and `user_home_posix_tree.py`."""
@@ -2194,6 +2520,75 @@ class RealPosixAndWindowsIntegrationTests(unittest.TestCase):
             ro_file.chmod(0o644)
             ext_src.chmod(0o644)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks/fchmod")
+    def test_posix_real_gemini_config_symlink_and_owner_only_fchmod(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "home_agent"
+            x20_cfg = base / "x20_store_测试_🚀_é" / "otto" / ".gemini" / "config"
+            x20_cfg.mkdir(parents=True, mode=0o700)
+            (home / ".gemini").mkdir(parents=True, mode=0o700)
+            os.symlink(str(x20_cfg), str(home / ".gemini" / "config"))
+
+            ident = TargetUserIdentity(
+                uid=os.geteuid(),
+                gid=os.getegid(),
+                username="agent",
+                home_dir=home,
+                is_sudo_escalated=False,
+                platform_name="linux",
+            )
+            ufs = user_home_fs.create_installer_user_home_fs(ident)
+            self.assertIsInstance(ufs, PosixDirFdUserFs)
+            self.assertTrue(ufs.allow_gemini_config_symlink)
+
+            real_fchmod = os.fchmod
+
+            def _x20_fchmod(fd: int, mode: int) -> None:
+                if (mode & 0o077) != 0:
+                    raise OSError(errno.EINVAL, "Invalid argument")
+                real_fchmod(fd, mode)
+
+            with patch("os.fchmod", side_effect=_x20_fchmod):
+                skill_path = (home / ".gemini" / "config" / "skills" /
+                              "emu_dev_cli" / "SKILL.md")
+                ufs.atomic_write_text(skill_path, "# skill\n", mode=0o644)
+                script_path = (home / ".gemini" / "config" / "plugins" /
+                               "aemu-harness" / "server.py")
+                ufs.atomic_write_text(script_path, "#!/usr/bin/env python3\n",
+                                      mode=0o644)
+                ufs.chmod(script_path, 0o755)
+
+            self.assertEqual(
+                (x20_cfg / "skills" / "emu_dev_cli" / "SKILL.md").read_text(
+                    encoding="utf-8"),
+                "# skill\n",
+            )
+            self.assertEqual(
+                stat.S_IMODE(os.lstat(x20_cfg / "skills" / "emu_dev_cli" /
+                                      "SKILL.md").st_mode),
+                0o600,
+            )
+            self.assertEqual(
+                stat.S_IMODE(os.lstat(x20_cfg / "plugins" / "aemu-harness" /
+                                      "server.py").st_mode),
+                0o700,
+            )
+            # Symlink inside .gemini/config/... is still rejected.
+            os.symlink(str(base), str(x20_cfg / "plugins" / "escape"))
+            with self.assertRaises(EmuCliError) as ec:
+                ufs.mkdir(home / ".gemini" / "config" / "plugins" / "escape" /
+                          "sub")
+            self.assertEqual(ec.exception.error_code,
+                             "SYMLINK_TRAVERSAL_REFUSED")
+            # Removing plugin tree removes contents while preserving .gemini/config symlink.
+            with patch("os.fchmod", side_effect=_x20_fchmod):
+                ufs.rmtree(home / ".gemini" / "config" / "plugins" /
+                           "aemu-harness")
+            self.assertFalse((x20_cfg / "plugins" / "aemu-harness").exists())
+            self.assertTrue((home / ".gemini" / "config").is_symlink())
+
     def test_plugin_bundle_fs_adapter_protects_pstack_and_delegates(
             self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2285,10 +2680,13 @@ class RealPosixAndWindowsIntegrationTests(unittest.TestCase):
                                  "OUTSIDE_HOME_WRITE_REFUSED")
 
             # Fallback defaults (fallback_fs=None, allow_outside_home_writes=True).
-            open_duck = build_plugin_bundle_fs_adapter(ufs)
-            open_duck.mkdir(outside / "sub")
-            open_duck.write_text(outside / "sub" / "f.txt", "hi\n")
-            open_duck.copy2(outside / "src.txt", outside / "sub" / "g.txt")
+            with patch("install.user_home_bundle_adapter.shutil.copy2",
+                       side_effect=AssertionError("must not call copy2")):
+                open_duck = build_plugin_bundle_fs_adapter(ufs)
+                open_duck.mkdir(outside / "sub")
+                open_duck.write_text(outside / "sub" / "f.txt", "hi\n")
+                open_duck.copy2(outside / "src.txt", outside / "sub" / "g.txt")
+            self.assertEqual((outside / "sub" / "g.txt").read_bytes(), b"hello")
             open_duck.chmod(outside / "sub" / "g.txt", 0o644)
             os.symlink("f.txt", outside / "sub" / "lnk")
             self.assertEqual(open_duck.readlink(outside / "sub" / "lnk"),
@@ -2313,6 +2711,7 @@ class RealPosixAndWindowsIntegrationTests(unittest.TestCase):
                 switcher=_RecordingCredentialSwitcher(euid=0, egid=0),
             )
             self.assertFalse(p_priv.allow_sticky_tmp_parent)
+            self.assertFalse(p_priv.allow_gemini_config_symlink)
             self.assertIsInstance(
                 user_home_fs.default_plugin_bundle_fs(plugin_bundle),
                 plugin_bundle.PluginBundleFs,

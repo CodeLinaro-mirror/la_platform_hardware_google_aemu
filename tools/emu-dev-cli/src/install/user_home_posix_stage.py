@@ -33,6 +33,7 @@ from install.user_home_posix_ops import (
     O_WRONLY,
     PosixFsCtx,
     close_quietly,
+    fchmod_with_owner_fallback,
     is_userns_eperm,
     normalize_file_mode,
     validate_entry_name,
@@ -232,7 +233,7 @@ def atomic_write_bytes_at(
                             cause=exc,
                         ) from exc
                     raise
-            ctx.ops.fchmod(fd, desired)
+            fchmod_with_owner_fallback(ctx.ops, fd, desired)
             ctx.ops.fsync(fd)
             to_close = fd
             fd = None

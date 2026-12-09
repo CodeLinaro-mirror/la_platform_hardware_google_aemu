@@ -48,6 +48,7 @@ from install.user_home_posix_ops import (
     DefaultPosixDirFdOps,
     PosixDirFdOps,
     PosixFsCtx,
+    fchmod_with_owner_fallback,
     map_eloop_error,
     normalize_dir_mode,
     normalize_file_mode,
@@ -90,6 +91,7 @@ __all__: tuple[str, ...] = (
     "create_user_home_fs",
     "default_plugin_bundle_fs",
     "ensure_subdir_fd",
+    "fchmod_with_owner_fallback",
     "is_protected_pstack_path",
     "make_dropped_euid_state",
     "map_eloop_error",
@@ -379,6 +381,7 @@ def create_user_home_fs(
     supplementary_groups: Sequence[int] | None = None,
     max_root_symlink_hops: int = 4,
     allow_sticky_tmp_parent: bool = False,
+    allow_gemini_config_symlink: bool = False,
     active_count_fn: Callable[[], int] = threading.active_count,
     resolve_strict_fn: Callable[[Path], Path] | None = None,
 ) -> PosixDirFdUserFs | WindowsStandardUserFs:
@@ -396,6 +399,7 @@ def create_user_home_fs(
         supplementary_groups=supplementary_groups,
         max_root_symlink_hops=max_root_symlink_hops,
         allow_sticky_tmp_parent=allow_sticky_tmp_parent,
+        allow_gemini_config_symlink=allow_gemini_config_symlink,
         active_count_fn=active_count_fn,
         resolve_strict_fn=resolve_strict_fn,
     )
@@ -425,6 +429,7 @@ def create_installer_user_home_fs(
         switcher=active,
         supplementary_groups=supplementary_groups,
         allow_sticky_tmp_parent=not is_priv,
+        allow_gemini_config_symlink=not is_priv,
     )
 
 
