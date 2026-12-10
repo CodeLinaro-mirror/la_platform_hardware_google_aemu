@@ -40,6 +40,8 @@ import {
   SystemCapabilities,
   TelephonyCapabilities,
   TelephonyFeature,
+  VehicleCapabilities,
+  VehicleFeature,
   VmCapabilities,
   VmOperation,
   XrCapabilities,
@@ -67,6 +69,7 @@ export type {
   SnapshotCapabilities,
   SystemCapabilities,
   TelephonyCapabilities,
+  VehicleCapabilities,
   VmCapabilities,
   XrCapabilities,
 };
@@ -78,6 +81,7 @@ export {
   InputFeature,
   SnapshotFeature,
   TelephonyFeature,
+  VehicleFeature,
   VmOperation,
   XrFeature,
 };

@@ -59,6 +59,7 @@ message StreamDeviceCapabilitiesRequest {}
 //   - snapshot   -> SnapshotService
 //   - system     -> SystemService (includes nested ClipboardCapabilities & BiometricsCapabilities)
 //   - rtc        -> RtcService
+//   - vehicle    -> Vehicle HAL (VHAL) subsystem
 //   - xr         -> Extended Reality (XR) spatial input, navigation, and environment subsystem
 message DeviceCapabilities {
   // Output only. Static device identity, OS version, compute hardware specifications, and server version.
@@ -88,6 +89,8 @@ message DeviceCapabilities {
   optional SystemCapabilities system = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
   // Output only. WebRTC media streaming capabilities (`RtcService`). Omitted if the device offers no WebRTC endpoint.
   optional RtcCapabilities rtc = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // Output only. Automotive Vehicle HAL (VHAL) telemetry, property control, rotary, and replay capabilities. Omitted on non-automotive devices.
+  optional VehicleCapabilities vehicle = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
   // Output only. Extended Reality (XR) spatial input, 6DoF navigation, and environment capabilities. Omitted on non-XR devices.
   optional XrCapabilities xr = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
@@ -596,6 +599,32 @@ message SystemCapabilities {
   // Output only. Fingerprint and biometric sensor capabilities (`SystemService.InjectFingerprint`).
   // Omitted if biometric hardware is absent.
   optional BiometricsCapabilities biometrics = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Identifies automotive Vehicle HAL (VHAL) and cabin control features a device supports.
+enum VehicleFeature {
+  // Default unspecified feature.
+  VEHICLE_FEATURE_UNSPECIFIED = 0;
+  // Standard driving sensor quick controls (speed, gear, ignition, parking brake, fuel, night mode).
+  VEHICLE_FEATURE_QUICK_CONTROLS = 1;
+  // Full Vehicle HAL property metadata inspection and arbitrary property read/write table.
+  VEHICLE_FEATURE_VHAL_PROPERTY_TABLE = 2;
+  // Automotive cabin rotary controller input (rotation detents, 4-way nudge, center/back/home).
+  VEHICLE_FEATURE_CAR_ROTARY = 3;
+  // Recorded sensor and Vehicle HAL session timeline playback.
+  VEHICLE_FEATURE_SESSION_REPLAY = 4;
+}
+
+// Advertises automotive Vehicle HAL (VHAL) and cabin simulation capabilities.
+//
+// Omitted entirely on non-automotive devices.
+message VehicleCapabilities {
+  // Output only. Authorization and mutability level for Vehicle HAL queries and property updates.
+  AccessMode access_mode = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // Output only. Implementation fidelity. Unset means hardware-backed.
+  Fidelity fidelity = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // Output only. Automotive simulation and inspection features this device supports.
+  repeated VehicleFeature supported_features = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // Identifies Extended Reality (XR) spatial input, navigation, and environment features a device supports.
