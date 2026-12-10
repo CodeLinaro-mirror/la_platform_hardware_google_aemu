@@ -1,6 +1,3 @@
-/* ==========================================================================
- * PolyGerrit <gr-change-view> Authentic Top Layout
- * ========================================================================== */
 .pg-change-view {
   display: flex;
   flex-direction: column;
@@ -312,7 +309,6 @@
   border-color: #1e8e3e !important;
   color: #ffffff !important;
 }
-/* PolyGerrit File List Copy File Paths & References */
 .pg-copy-file-paths-wrap {
   position: relative;
   display: inline-flex;
@@ -936,7 +932,6 @@
   background: rgba(26, 115, 232, 0.08);
 }
 
-/* Two-Column PolyGerrit <section class="changeInfo"> */
 .pg-change-info {
   display: flex;
   align-items: stretch;
@@ -1096,7 +1091,6 @@
   }
 }
 
-/* <gr-change-metadata> Key-Value Rows */
 .pg-meta-rows {
   display: flex;
   flex-direction: column;
@@ -1516,7 +1510,6 @@
   text-decoration: underline;
 }
 
-/* PolyGerrit <gr-account-chip> */
 .pg-account-chip {
   display: inline-flex;
   align-items: center;
@@ -1595,7 +1588,6 @@
 }
 .pg-chip-act.chat-sent { color: var(--g-green); }
 
-/* PolyGerrit Attention Set Metadata Row */
 .pg-attention-set-row {
   margin-top: 2px;
 }
@@ -1720,7 +1712,6 @@
   font-weight: 600;
 }
 
-/* PolyGerrit Attention Set Hovercard (gr-hovercard-account) */
 .pg-attention-hovercard {
   position: fixed;
   z-index: 1200;
@@ -1860,7 +1851,6 @@
   color: #1a73e8;
 }
 
-/* PolyGerrit Buganizer Issue Hovercard (gr-buganizer-hovercard) */
 .pg-bug-hovercard {
   position: fixed;
   z-index: 1250;
@@ -2087,7 +2077,6 @@
   background: rgba(138, 180, 248, 0.1);
 }
 
-/* PolyGerrit Add Reviewer to Attention Set Popover */
 .pg-add-attention-popover {
   position: absolute;
   top: calc(100% + 4px);
@@ -2237,7 +2226,6 @@
   opacity: 0.9;
 }
 
-/* PolyGerrit Change Log Attention Pill */
 .pg-msg-attn-tag {
   display: inline-flex;
   align-items: center;
@@ -2257,7 +2245,6 @@
   color: #b06000;
 }
 
-/* PolyGerrit Attention Set Reason History Stream Modal (<gr-attention-set>) */
 .pg-btn-attention-history {
   font-size: 11px;
   padding: 2px 7px;
@@ -2426,7 +2413,6 @@
   border-color: #e8eaed;
 }
 
-/* PolyGerrit Submit Requirements Audit Modal (<gr-submit-requirements-popup>) */
 .pg-sr-audit-dialog {
   max-width: 860px;
   width: 95vw;
@@ -2710,7 +2696,6 @@
   margin-bottom: 8px;
 }
 
-/* PolyGerrit Header Submit Requirements Summary Chip */
 .pg-sr-summary-chip {
   display: inline-flex;
   align-items: center;
@@ -2760,7 +2745,6 @@
   font-size: 10.5px;
 }
 
-/* PolyGerrit <gr-submit-requirements> & <gr-trigger-vote> */
 .pg-submit-requirements {
   border-top: 1px solid var(--g-border);
   margin-top: 10px;
@@ -3068,7 +3052,6 @@
   border-color: var(--g-accent);
 }
 
-/* Right Column: REPLY + Commit Message + <gr-change-summary> + Relation Chain */
 .pg-commit-and-related {
   display: flex;
   align-items: flex-start;

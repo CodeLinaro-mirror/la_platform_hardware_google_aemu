@@ -116,8 +116,6 @@ def _scan_escape_in_word(
     length = len(source)
     if (not ctx.allow_crlf and pos + 2 < length and source[pos + 1] == "\r" and
             source[pos + 2] == "\n"):
-        # On LF-only POSIX shells `\<CR><LF>` escapes `\r`, leaving `\n` as a
-        # command terminator; flag ambiguity so callers can fail closed.
         ctx.collector.add(
             "crlf_ambiguity",
             "Backslash before CRLF (`\\r\\n`) in shell word escapes '\\r' "
@@ -161,8 +159,6 @@ def _scan_dollar_in_word(
 ) -> int | None:
     """Handles `$'...'`, `$"..."`, and `$` expansion across `\\<newline>`."""
     length = len(source)
-    # POSIX 2.2.1 removes `\<newline>` before token/quoting lookahead so
-    # `$\<nl>'git'` and `$\<nl>(cmd)` resolve identically to `$'git'`/`$(cmd)`.
     nxt_p = skip_line_continuations(source,
                                     pos + 1,
                                     True,
@@ -264,8 +260,6 @@ def scan_word_token(
                                          True,
                                          allow_crlf=ctx.allow_crlf)
             if cont:
-                # Latch `unq_start` across line continuations so
-                # `FOO=\<nl>bar` remains one contiguous UNQUOTED prefix part.
                 if unq_start is None:
                     unq_start = pos
                 pos += cont
@@ -343,8 +337,6 @@ def scan_word_token(
 
     _flush_unquoted(source, unq_start, pos, unq_buf, parts)
     line, col = ctx.collector.line_index.line_col(start)
-    # Fail closed on NUL bytes: Bash strips raw NUL / truncates decoded NUL at
-    # execve(2), so never expose an unquoted literal for a NUL-tainted token.
     unq_lit = (None if (flags.dynamic or flags.nul) else "".join(lit_buf))
     tok = ShellToken(
         kind=TokenKind.WORD,

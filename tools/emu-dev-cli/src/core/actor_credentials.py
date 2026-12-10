@@ -403,7 +403,6 @@ def _read_gitcookies_principals(path: Path | None) -> set[str]:
         parts = line.split("\t")
         if len(parts) < 7 or not parts[0].strip():
             continue
-        # Strictly inspect cookie LHS before '='; discard the secret RHS token.
         lhs, sep, rhs = parts[6].strip().partition("=")
         has_token = bool(rhs.strip())
         del rhs

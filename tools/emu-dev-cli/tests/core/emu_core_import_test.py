@@ -77,7 +77,6 @@ def _resolve_package_dir(pkg_module: object) -> Path:
     pkg_file = getattr(pkg_module, "__file__", None)
     if not pkg_file:
         raise AssertionError(f"Package {pkg_module!r} has no __file__")
-    # Preserve Bazel runfiles tree without dereferencing symlinks to workspace.
     return Path(pkg_file).absolute().parent
 
 

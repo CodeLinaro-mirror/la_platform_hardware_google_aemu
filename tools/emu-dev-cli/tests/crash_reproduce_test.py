@@ -211,7 +211,6 @@ class CrashReproduceTest(unittest.TestCase):
             res = cmd.execute(args, ctx)
             self.assertTrue(res.ok)
 
-            # Ensure Popen was started with start_new_session=True on POSIX
             if os.name != "nt":
                 _, kwargs = mock_popen.call_args
                 self.assertTrue(kwargs.get("start_new_session"))

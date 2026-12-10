@@ -20,7 +20,7 @@ the paired `*_flags` frozensets inside `__post_init__` so they cannot drift.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 import re
@@ -31,38 +31,31 @@ from core.shell_lexer import CMD_PREFIX_KEYWORDS, ShellToken
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Bound chained wrapper unwrapping (`env env env ...`) so inputs stay O(N).
 MAX_WRAPPER_CHAIN_STEPS: Final[int] = 64
 
-# Lowercase unquoted POSIX/Bash prefix keywords (case-sensitive per POSIX).
 PREFIX_KEYWORD_NAMES: Final[frozenset[str]] = CMD_PREFIX_KEYWORDS
 
-# Regex matching Windows `py.exe` launcher version flags (`-3`, `-3.11`).
 PY_VERSION_FLAG_RE: Final[re.Pattern[str]] = re.compile(
     r"\A-[23](?:\.\d+)?(?:-(?:32|64|arm64))?\Z")
 
-# Matches `py`, `python`, `python2`, `python3`, `python3.11` (case-insensitive).
 PYTHON_BIN_RE: Final[re.Pattern[str]] = re.compile(
-    r"\A(?:py|python(?:\d+(?:\.\d+)*)?)\Z",
+    r"\A(?:pyw?(?:\d+(?:\.\d+)*)?|pypyw?(?:\d+(?:\.\d+)*)?t?(?:d|-dbg)?|"
+    r"pythonw?(?:\d+(?:\.\d+)*)?t?(?:d|-dbg)?)\Z",
     re.IGNORECASE,
 )
 
-# Legacy POSIX `nice -<int>` adjustment flag (e.g. `nice -10 cmd`).
 NEGATIVE_INT_FLAG_RE: Final[re.Pattern[str]] = re.compile(r"\A-[0-9]+\Z")
 
-# Non-negative decimal integer operand (e.g. optional `chrt -o <prio>`).
 DECIMAL_INT_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")
 
-# Valid POSIX shell environment variable name (strictly ASCII per IEEE 1003.1).
 ENV_VAR_NAME_RE: Final[re.Pattern[str]] = re.compile(
     r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
-# Windows drive-letter or UNC root prefix (`C:\...` or `\\server\...`).
 WIN_PATH_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
     r"\A(?:[A-Za-z]:\\|\\\\)")
 
 
-def short_chars_from_flags(flags: frozenset[str]) -> frozenset[str]:
+def short_chars_from_flags(flags: Collection[str]) -> frozenset[str]:
     """Extracts single-letter short option chars from `{"-x", "--long"}`."""
     return frozenset(
         f[1] for f in flags if len(f) == 2 and f[0] == "-" and f[1] != "-")
@@ -293,8 +286,10 @@ class PythonScriptLauncherSpec:
             "repo.py": "repo",
             "emu-dev-cli": "emu-dev-cli",
             "emu-dev-cli.py": "emu-dev-cli",
+            "emu-dev-cli.par": "emu-dev-cli",
             "emu_dev_cli": "emu-dev-cli",
             "emu_dev_cli.py": "emu-dev-cli",
+            "emu_dev_cli.par": "emu-dev-cli",
             "__main__.py": "emu-dev-cli",
         }))
 

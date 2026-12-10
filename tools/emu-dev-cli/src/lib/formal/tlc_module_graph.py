@@ -125,7 +125,6 @@ def resolve_operator_in_scope(
     if name in mod.operators:
         return mod.operators[name]
     seen: set[str] = {owner_module}
-    # Check `EXTENDS` first, then standalone/imported `INSTANCE` dependencies.
     stack = [
         dep for dep in reversed((*mod.extends, *mod.instances))
         if dep in modules

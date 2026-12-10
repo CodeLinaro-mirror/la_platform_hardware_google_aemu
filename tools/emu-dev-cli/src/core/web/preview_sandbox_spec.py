@@ -98,9 +98,14 @@ def get_client_js_path() -> Path:
     return _asset_dir() / CLIENT_JS_FILENAME
 
 
-@lru_cache(maxsize=1)
+def _spec_cache_key(spec_path: Path) -> tuple[str, int, int, int]:
+    """Returns `(path, mtime_ns, size, inode)` to invalidate spec cache on edits."""
+    st = spec_path.stat()
+    return (str(spec_path), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def _read_spec_json_text() -> str:
-    """Reads and caches the immutable raw JSON text from disk once."""
+    """Reads the raw `whatwg_sandbox_spec.json` text fresh from disk."""
     return get_spec_path().read_text(encoding="utf-8")
 
 
@@ -160,9 +165,20 @@ def _build_spec(data: dict[str, Any]) -> WhatwgSandboxSpec:
 
 
 @lru_cache(maxsize=1)
+def _load_whatwg_sandbox_spec_cached(
+    path_str: str,
+    mtime_ns: int,
+    size: int,
+    inode: int,
+) -> WhatwgSandboxSpec:
+    """Builds and caches `WhatwgSandboxSpec` keyed by file stat identity."""
+    del mtime_ns, size, inode
+    return _build_spec(json.loads(Path(path_str).read_text(encoding="utf-8")))
+
+
 def load_whatwg_sandbox_spec() -> WhatwgSandboxSpec:
-    """Loads and caches the immutable `WhatwgSandboxSpec` singleton."""
-    return _build_spec(json.loads(_read_spec_json_text()))
+    """Loads and caches `WhatwgSandboxSpec`, refreshing on file changes."""
+    return _load_whatwg_sandbox_spec_cached(*_spec_cache_key(get_spec_path()))
 
 
 def load_whatwg_sandbox_spec_dict() -> dict[str, Any]:

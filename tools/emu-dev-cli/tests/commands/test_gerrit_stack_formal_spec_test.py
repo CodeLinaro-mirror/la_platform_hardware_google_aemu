@@ -64,6 +64,7 @@ from lib.formal.manifest import (
     check_formal_spec_hygiene,
 )
 from lib.git_primitives import GitRefSnapshotError
+from testlib.formal_fakes import isolate_state_proof_check
 from testlib.git_repo import TempGitRepo
 
 GOOD_MESSAGE = (
@@ -167,6 +168,10 @@ class _StubFormalHygieneProvider:
 
 class FormalSpecSyncPreUploadTest(unittest.TestCase):
     """Tests `formal_spec_adapter` and `FormalSpecSyncCheck` end to end."""
+
+    def setUp(self) -> None:
+        # Real-repo runs of the default checks include `StateProofReceiptCheck`.
+        isolate_state_proof_check(self)
 
     def _run_real(self, repo: TempGitRepo,
                   **kwargs) -> tuple[PreUploadReport, int]:
@@ -536,8 +541,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
 
     def test_formal_spec_sync_working_tree_modified_internal_symlink_blocked(
             self) -> None:
-        # Modified committed symlinks emit git diffs with an empty `new_mode`,
-        # so `--working-tree` must still detect mode 120000 on disk.
         with TempGitRepo() as repo:
             repo.write_file("docs/verification/TargetA.tla",
                             "---- MODULE TargetA ----\n====\n")
@@ -564,8 +567,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
 
     def test_formal_spec_sync_working_tree_renamed_internal_symlink_blocked(
             self) -> None:
-        # 100%-renamed committed symlinks emit git diffs with an empty `new_mode`,
-        # so `--working-tree` must still detect mode 120000 on disk.
         with TempGitRepo() as repo:
             repo.write_file("docs/verification/RealSpec.tla",
                             "---- MODULE RealSpec ----\n====\n")
@@ -1034,7 +1035,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
             repo.git.add(["docs"], cwd=repo.path, check=True)
             repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
 
-            # Replace committed symlink with a valid non-empty regular file.
             (repo.path / "docs/verification/Spec.tla").unlink()
             repo.write_file("docs/verification/Spec.tla",
                             "---- MODULE Spec ----\n====\n")
@@ -1053,7 +1053,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
                          check=True)
             repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
 
-            # Replace committed regular file with a symlink.
             (repo.path / "docs/verification/Spec.tla").unlink()
             os.symlink("Other.tla", repo.path / "docs/verification/Spec.tla")
             report, code = self._run_real(repo, working_tree=True)
@@ -1152,8 +1151,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
             with self.assertRaises(ShallowHistoryBoundaryError):
                 self._run_real(TempGitRepo(shallow_dir), commit=graft_sha)
 
-            # True root commit listed in `.git/shallow` (no parent headers) still
-            # checks against the empty tree rather than failing as a graft.
             root_repo = TempGitRepo(Path(tmp) / "shallow_root").init(
                 initial_commit_msg=None)
             root_sha = root_repo.commit_file(
@@ -1272,7 +1269,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
             repo.set_config("diff.external", "/bin/true")
             repo.set_config("color.ui", "always")
 
-            # 1) Staged deletion of registered spec with manifest kept -> cannot be deleted.
             repo.git.run_git(["rm", "docs/verification/Spec.tla"],
                              cwd=repo.path,
                              check=True)
@@ -1287,7 +1283,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
                 _formal_findings(del_report),
             )
 
-            # 2) Staged deletion + manifest dropping ob1 + missing EOF newline.
             repo.write_file(VERIFICATION_MANIFEST_PATH, '{"obligations":[]}\n')
             repo.git.add([VERIFICATION_MANIFEST_PATH],
                          cwd=repo.path,
@@ -1329,7 +1324,6 @@ class FormalSpecSyncPreUploadTest(unittest.TestCase):
             self.assertEqual(code_with_mf, 0,
                              report_with_mf.targets[0].findings)
 
-            # A .cfg next to an already-committed same-stem .tla is still screened.
             repo.commit_file("stray/Alone.tla",
                              "---- MODULE Alone ----\n====\n", GOOD_MESSAGE)
             repo.commit_file("stray/Alone.cfg", "INIT Init\n", GOOD_MESSAGE)

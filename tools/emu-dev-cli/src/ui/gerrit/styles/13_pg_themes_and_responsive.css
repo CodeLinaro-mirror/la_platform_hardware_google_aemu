@@ -1,6 +1,3 @@
-/* ==========================================================================
- * PolyGerrit Light Mode Overrides ([data-pg-theme="light"])
- * ========================================================================== */
 [data-pg-theme="light"] .queue-viewer-toolbar,
 [data-pg-theme="light"] .queue-search-bar,
 [data-pg-theme="light"] .queue-type-toolbar,
@@ -627,7 +624,6 @@
   background: rgba(231, 113, 0, 0.22);
   border-bottom: 2px dotted #e37400;
 }
-/* PolyGerrit Light Syntax Highlighting Palette */
 [data-pg-theme="light"] .tok-keyword {
   color: #9334e6;
 }
@@ -852,9 +848,6 @@
   color: #ffffff;
 }
 
-/* ==========================================================================
- * PolyGerrit Light Theme Button, Pill, Hover & Popover Color Overrides
- * ========================================================================== */
 [data-pg-theme="light"] .add-participant-btn {
   background: #ffffff;
   border-color: #8ab4f8;
@@ -1235,9 +1228,6 @@
   color: #174ea6;
 }
 
-/* ==========================================================================
- * PolyGerrit Dashboard Side Panel (gr-change-list-section & gr-change-list-item)
- * ========================================================================== */
 [data-pg-theme="light"] .cl-card.pg-change-row.pg-attention-turn {
   background: var(--pg-row-turn-bg);
 }
@@ -2225,7 +2215,6 @@
   }
 }
 
-/* PolyGerrit File List Checks Chips & Summary (<gr-checks-chip>, <gr-checks-summary>) */
 .pg-file-checks-chip {
   display: inline-flex;
   align-items: center;
@@ -2329,7 +2318,6 @@
   padding: 1px 6px;
 }
 
-/* PolyGerrit Checks Summary (<gr-checks-summary>) */
 .pg-checks-summary-chips {
   display: inline-flex;
   align-items: center;

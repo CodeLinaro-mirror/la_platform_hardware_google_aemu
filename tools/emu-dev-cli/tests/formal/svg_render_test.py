@@ -225,7 +225,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         self.assertIn("stateDiagram-v2", captured_mmd[0])
         self.assertNotIn("#34;", captured_mmd[0])
 
-        # Tier 1 (`graphviz_local` & `boxflow`) MUST NOT accept stdout SVG.
         stdout_only = FakeProcessRunner()
         stdout_only.register_prefix(
             ["/fake/gv"],
@@ -255,7 +254,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         runner = FakeProcessRunner()
         runner.register_prefix([resolved_dot],
                                _dot_flag_writer(_VALID_EXTERNAL_SVG))
-        # Bare `dot_bin="dot"` resolves via `which_fn`.
         res = sr.SvgRenderer(
             runner,
             tool_paths=sr.SvgToolPaths(graphviz_bin="",
@@ -267,7 +265,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         self.assertEqual(res.backend, sr.RenderBackend.DOT_CLI)
         self.assertEqual(runner.calls[0].args[0], resolved_dot)
 
-        # Default `dot_bin=None` resolves `dot` via `which_fn`.
         res_default = sr.SvgRenderer(
             runner,
             tool_paths=sr.SvgToolPaths(graphviz_bin="", boxflow_bin=""),
@@ -276,7 +273,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         ).render(_SAMPLE_DOT)
         self.assertEqual(res_default.backend, sr.RenderBackend.DOT_CLI)
 
-        # Bare command absent from PATH falls back cleanly.
         res_missing = sr.SvgRenderer(
             FakeProcessRunner(),
             tool_paths=sr.SvgToolPaths(graphviz_bin="missing_gv",
@@ -288,7 +284,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         self.assertEqual(res_missing.backend, sr.RenderBackend.PURE_PYTHON)
         self.assertIn("not on PATH", res_missing.attempts[0].reason)
 
-        # Stdout fallback on `dot -Tsvg` when `-o` output wasn't written.
         runner_stdout = FakeProcessRunner()
         runner_stdout.register_prefix(
             [resolved_dot],
@@ -338,7 +333,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         self.assertIn("FallbackTitle", res.svg_markup)
         ET.fromstring(res.svg_markup)
 
-        # Corrupt non-UTF-8 bytes & empty stderr `rc=3` fall through cleanly.
         runner2 = FakeProcessRunner()
         runner2.register_prefix([gv],
                                 _out_flag_writer("--output=",
@@ -386,7 +380,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         self.assertIn("exceeds size limit", res.attempts[0].reason)
         self.assertIn("exceeds 32 byte cap", res.attempts[2].reason)
 
-        # Non-string / oversized DOT source rejected up front.
         renderer = sr.SvgRenderer(
             FakeProcessRunner(),
             tool_paths=sr.SvgToolPaths(graphviz_bin="",
@@ -416,7 +409,6 @@ class SvgRendererTiersTest(unittest.TestCase):
             self.assertIn("unavailable", res.attempts[1].reason)
             self.assertIn("unavailable", res.attempts[2].reason)
 
-        # Lazy staging: zero temp directory created when all tiers are disabled.
         with mock.patch("lib.formal.svg_render.tempfile.TemporaryDirectory",
                         side_effect=AssertionError("must not stage")):
             res_lazy = sr.SvgRenderer(
@@ -431,7 +423,6 @@ class SvgRendererTiersTest(unittest.TestCase):
             ["disabled", "disabled", "disabled"],
         )
 
-        # Default probes return unavailable when none exist.
         res_probe = sr.SvgRenderer(
             FakeProcessRunner(),
             which_fn=lambda _: None,
@@ -439,7 +430,6 @@ class SvgRendererTiersTest(unittest.TestCase):
         ).render(_SAMPLE_DOT)
         self.assertEqual(res_probe.backend, sr.RenderBackend.PURE_PYTHON)
 
-        # Fail-closed guard for non-external backend enum value.
         renderer = sr.SvgRenderer(FakeProcessRunner())
         with self.assertRaises(ValueError):
             renderer._resolve_backend_exe(sr.RenderBackend.PURE_PYTHON)
@@ -506,7 +496,6 @@ class AtomicArtifactsWriterTest(unittest.TestCase):
                 ["chart.html", "state_graph.mmd", "state_graph.svg"],
             )
 
-            # Custom renderer passed directly and `mermaid_name=None`.
             out_no_mmd = root / "no_mmd"
             renderer = sr.SvgRenderer(
                 FakeProcessRunner(),
@@ -557,7 +546,6 @@ class AtomicArtifactsWriterTest(unittest.TestCase):
             with mock.patch.object(sr, "MAX_DOT_BYTES", 16):
                 with self.assertRaises(FormalGateError):
                     sr.render_dot_file_to_artifacts(big_file, root)
-            # Cover TOCTOU post-stat growth branch cleanly.
             with mock.patch.object(Path,
                                    "stat",
                                    return_value=type("_S", (),
@@ -568,7 +556,6 @@ class AtomicArtifactsWriterTest(unittest.TestCase):
             with self.assertRaises(FormalGateError):
                 sr._read_bounded_utf8(root / "missing.dot", 1024, "DOT file")
 
-            # Traversal and NUL checks across svg_name, html_name, mermaid_name.
             for bad_name in ("", " ", ".", "..", "sub/a", "a\\b", "a\x00b"):
                 for field in ("svg_name", "html_name", "mermaid_name"):
                     with self.subTest(field=field, bad_name=bad_name):
@@ -578,7 +565,6 @@ class AtomicArtifactsWriterTest(unittest.TestCase):
                                                        root,
                                                        options=opts)
 
-            # Duplicate colliding artifact names must be rejected.
             with self.assertRaises(FormalGateError):
                 sr.render_dot_to_artifacts(
                     _SAMPLE_DOT,

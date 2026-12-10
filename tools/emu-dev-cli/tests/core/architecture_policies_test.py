@@ -178,7 +178,6 @@ class ArchitectureTypesAndImmutabilityTest(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("bad.py: found 2 raw call at L10, L20", hits[0])
 
-        # Exact match passes cleanly.
         assert_exact_ratchet_tightness(
             {
                 "a.py": 2,
@@ -190,7 +189,6 @@ class ArchitectureTypesAndImmutabilityTest(unittest.TestCase):
             remediation="Fix exit.",
         )
 
-        # Zero ceiling, orphaned file, slack (partial and total), regression.
         mismatches = find_exact_ratchet_mismatches(
             {
                 "slack.py": 1,
@@ -233,7 +231,6 @@ class ArchitectureTypesAndImmutabilityTest(unittest.TestCase):
     def test_oversized_file_loc_is_monotonic_without_slack_failures(
         self,) -> None:
         legacy = {"big.py": 900, "shrunk.py": 600, "deleted.py": 700}
-        # Shrinking below cap or deleting legacy file MUST pass.
         self.assertEqual(
             find_oversized_file_violations(
                 {
@@ -445,7 +442,6 @@ class CanonicalModuleResolverAndAstTest(unittest.TestCase):
                       e_sym.canonical_target_paths)
 
     def test_resolves_relative_imports_with_and_without_module(self) -> None:
-        # `from . import path_utils` (`node.module is None`).
         n1 = ast.parse("from . import path_utils").body[0]
         e1 = self.resolver.resolve_node("src/lib/__init__.py", n1)
         self.assertEqual(e1[0].base_module, "lib")
@@ -454,27 +450,23 @@ class CanonicalModuleResolverAndAstTest(unittest.TestCase):
         self.assertEqual(e1[0].canonical_target_paths,
                          ("src/lib/path_utils.py",))
 
-        # `from . import *`
         n_star = ast.parse("from . import *").body[0]
         e_star = self.resolver.resolve_node("src/lib/path_utils.py", n_star)
         self.assertTrue(e_star[0].is_wildcard)
         self.assertEqual(e_star[0].base_module, "lib")
 
-        # `from .. import commands` climbing out of `src/lib/` to `src/`.
         n2 = ast.parse("from .. import commands").body[0]
         e2 = self.resolver.resolve_node("src/lib/path_utils.py", n2)
         self.assertEqual(e2[0].base_module, "commands")
         self.assertEqual(e2[0].canonical_target_paths,
                          ("src/commands/__init__.py",))
 
-        # `from ..commands import source_directory`
         n3 = ast.parse("from ..commands import source_directory").body[0]
         e3 = self.resolver.resolve_node("src/lib/path_utils.py", n3)
         self.assertEqual(e3[0].base_module, "commands")
         self.assertIn("src/commands/source_directory.py",
                       e3[0].canonical_target_paths)
 
-        # Escaping past package root fails closed with `<relative-escape>`.
         n4 = ast.parse("from ...bad import x").body[0]
         e4 = self.resolver.resolve_node("src/lib/path_utils.py", n4)
         self.assertTrue(e4[0].base_module.startswith("<relative-escape>"))
@@ -527,7 +519,6 @@ class CanonicalModuleResolverAndAstTest(unittest.TestCase):
         self.assertEqual(len(rep.unencoded_text_lines), 1)
         self.assertEqual(len(rep.sys_path_lines), 4)
         self.assertEqual(len(rep.exit_lines), 3)
-        # il.reload does NOT trigger a dynamic import line.
         self.assertEqual(len(rep.dynamic_import_lines), 7)
         tc_edges = [e for e in rep.import_edges if e.in_type_checking]
         self.assertEqual(len(tc_edges), 2)
@@ -640,7 +631,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         self.assertIn("inherits unknown policy 'missing_parent'", joined)
         self.assertIn("__FORBIDDEN_DOTTED_IMPORTS__ prefix 'lib.formal.banned'",
                       joined)
-        # `get_logger` is allowed and not flagged as disallowed.
         self.assertNotIn("lib.get_logger", joined)
 
     def test_validate_pure_zero_io_module_catches_io_and_respects_shadowing(
@@ -700,7 +690,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         hit_tokens = {tok for _, tok in hits}
         self.assertEqual(hit_tokens,
                          {"_mock_name", "FakeProcessRunner", "assert_called"})
-        # Docstring lines 1 and 4 are NOT reported.
         hit_lines = {ln for ln, _ in hits}
         self.assertNotIn(1, hit_lines)
         self.assertNotIn(4, hit_lines)
@@ -714,7 +703,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
             getattr(testlib, "_definitely_missing_symbol_")
 
     def test_zero_io_class_scope_isolation_and_bypass_hardening(self) -> None:
-        # ClassDef method named `open` must NOT shadow module/sibling scopes.
         cls_src = ("class C:\n"
                    "    def open(self):\n"
                    "        return 1\n"
@@ -724,8 +712,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         cls_hits = validate_pure_zero_io_module(cls_src, "c.py")
         self.assertGreaterEqual(len(cls_hits), 2, cls_hits)
 
-        # Lambda defaults, annotations, assign target sub-exprs, bare refs,
-        # and pathlib submodule imports must all be caught.
         bypass_src = ("import pathlib._local\n"
                       "from pathlib._local import PurePosixPath\n"
                       "def ann(x: eval = 1) -> compile:\n"
@@ -743,7 +729,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         self.assertIn("exec", joined)
 
     def test_relative_escape_flagged_and_eval_type_error_wrapped(self) -> None:
-        # Denylist-only policy still rejects `<relative-escape>`.
         policy = LayerImportPolicy(
             policy_id="deny_only",
             path_prefixes=("src/lib/",),
@@ -759,7 +744,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
                                        _MIN_STDLIB)
         self.assertTrue(any("escapes package root" in v for v in viols), viols)
 
-        # extract_literal_ratchet_spec wraps TypeError with filename/line/name.
         with self.assertRaisesRegex(ValueError, r"bad\.py:L1:BAD_SET"):
             extract_literal_ratchet_spec(
                 "BAD_SET = frozenset([[1]])\n",
@@ -767,7 +751,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
                 target_names={"BAD_SET"},
             )
 
-        # _module_dotted_from_rel empty-parts guard + ImportFrom.module token.
         self.assertIsNone(_module_dotted_from_rel("src/lib/.py", "lib"))
         tok_hits = find_non_docstring_token_hits(
             "from fake_mod._mock_name import helper\n",
@@ -777,7 +760,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         self.assertEqual(tok_hits, [(1, "_mock_name")])
 
     def test_unicode_paths_and_eval_error_diagnostics(self) -> None:
-        # Non-ASCII UTF-8 path and string literals inside AST/validator scans.
         uni_rel = "src/lib/测试_🚀_é.py"
         uni_src = ("from core import errors\n"
                    "LABEL = 'café_日本語_🚀'\n"
@@ -789,7 +771,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
                          ("lib.legacy_é",))
         self.assertEqual(validate_pure_zero_io_module(uni_src, uni_rel), [])
 
-        # Error diagnostics include offending call/allowed constructors & types.
         with self.assertRaisesRegex(ValueError,
                                     r"Unsupported policy call 'dict'.*allowed"):
             eval_pure_policy_ast(ast.parse("dict(a=1)", mode="eval").body)
@@ -805,7 +786,6 @@ class LayerAndZeroIoValidatorsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"got bool"):
             eval_pure_policy_ast(ast.parse("-True", mode="eval").body)
 
-        # Reject non-str elements in __FORBIDDEN_DOTTED_IMPORTS__ & __all__.
         with self.assertRaisesRegex(ValueError, r"m\.py:L1:.*got int"):
             extract_module_policy_markers(
                 ast.parse("__FORBIDDEN_DOTTED_IMPORTS__ = (1,)\n"), "m.py")
@@ -825,7 +805,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
         return ast.parse(code, mode="eval").body
 
     def test_validate_and_build_layer_import_policy_branches(self) -> None:
-        # Positional construction aligned with dataclass field order.
         pol = validate_and_build_layer_import_policy(
             ("demo", ("src/d/",), frozenset({"src/d/a.py"})),
             {"derive_self_dotted_package": "d"},
@@ -903,7 +882,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
             {1, 2},
         )
 
-        # Error messages include observed counts and offending entry type/length.
         with self.assertRaisesRegex(PolicyAstNodeError,
                                     r"at most 1 positional arg, got 2"):
             eval_pure_policy_ast(
@@ -933,7 +911,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
             eval_pure_policy_ast(
                 self._expr("dict([([1], 'v')])"), options=mut_opts)
 
-        # Duplicate key rejection covers dict literal, dict() pairs, and kwargs.
         dup_opts = PolicyEvalOptions(
             allow_mutable_ctors=True, reject_duplicate_keys=True)
         for expr in (
@@ -951,7 +928,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
             allow_mutable_ctors=True,
             reject_duplicate_keys=True,
         )
-        # Valid nested containers deep-freeze at exit.
         val = eval_pure_policy_ast(
             self._expr("{'k': [1, {'n': {2, 3}}]}"), options=frozen_opts)
         self.assertIsInstance(val, MappingProxyType)
@@ -959,7 +935,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
         self.assertIsInstance(val["k"][1], MappingProxyType)
         self.assertEqual(val["k"][1]["n"], frozenset({2, 3}))
 
-        # Valid mutable constructors freeze to immutable equivalents.
         self.assertEqual(
             eval_pure_policy_ast(self._expr("list([1, 2])"), options=frozen_opts),
             (1, 2),
@@ -973,7 +948,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
         self.assertIsInstance(mp, MappingProxyType)
         self.assertEqual(mp["a"], (1, 2))
 
-        # Python-invalid unhashable keys/elements MUST raise PolicyAstNodeError.
         invalid_exprs = (
             "{[1, 2]}",
             "{[1, 2]: 'v'}",
@@ -991,14 +965,12 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
                     eval_pure_policy_ast(self._expr(expr), options=frozen_opts)
 
     def test_options_depth_shadowing_records_and_referenced_names(self) -> None:
-        # max_depth guard.
         with self.assertRaisesRegex(PolicyAstNodeError, r"max depth 2"):
             eval_pure_policy_ast(
                 self._expr("(((1,),),)"),
                 options=PolicyEvalOptions(max_depth=2),
             )
 
-        # Bare vs qualified MappingProxyType shadowing stays distinct.
         bare_shadow = PolicyEvalOptions(
             shadowed_names=frozenset({"MappingProxyType"}))
         with self.assertRaisesRegex(
@@ -1019,7 +991,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
             self._expr("MappingProxyType({'a': 1})"), options=mod_shadow)
         self.assertEqual(bare_ok["a"], 1)
 
-        # allowed_records with record_factory=None MUST reject before evaluating args.
         no_factory = PolicyEvalOptions(allowed_records=frozenset({"MyRec"}))
         with self.assertRaisesRegex(
                 PolicyAstNodeError,
@@ -1028,7 +999,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
                 self._expr("MyRec(unknown_name)"), options=no_factory)
         self.assertNotIn("MyRec,", str(ctx.exception))
 
-        # Allowed list reflects effective mutable ctors + record names.
         captured: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
 
         def _factory(name: str, args: tuple[object, ...],
@@ -1052,7 +1022,6 @@ class HardenedPolicyEvalOptionsAndValidationTest(unittest.TestCase):
                 PolicyAstNodeError, r"allowed:.*MyRec.*dict.*list.*set"):
             eval_pure_policy_ast(self._expr("nope(1)"), options=rec_opts)
 
-        # referenced_names collects every env lookup.
         refs: set[str] = set()
         val = eval_pure_policy_ast(
             self._expr("(A, {'b': B})"),

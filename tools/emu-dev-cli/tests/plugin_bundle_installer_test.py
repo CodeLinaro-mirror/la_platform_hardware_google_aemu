@@ -34,6 +34,7 @@ from commands.harness import plugin_installer as facade
 from install import plugin_bundle as pb
 from install import plugin_bundle_installer as pbi
 from install import plugin_installer_config as pic
+from install import pstack_skills_preference as psp
 from install.installer import _load_fresh_plugin_installer_module
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from testlib.plugin_bundle_fixtures import (
@@ -142,7 +143,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
                 with _swap_attr(facade, "__file__", str(fake_facade)):
                     with self.assertRaises(ModuleNotFoundError):
                         facade._load_sibling_installer()
-                    # Also cover orphaned package attribute (absent in sys.modules).
                     sys.modules.pop("install.plugin_bundle_installer", None)
                     setattr(install_pkg, "plugin_bundle_installer", saved_mod)
                     with self.assertRaises(ModuleNotFoundError):
@@ -180,7 +180,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
                     self.assertNotIn("install.plugin_bundle_installer",
                                      sys.modules)
 
-                # Explicit PEP 302 halt on `install` re-raises without pop.
                 sys.modules["install"] = None  # type: ignore[assignment]
                 with _swap_attr(facade, "__file__", str(facade_b)):
                     with self.assertRaises(ModuleNotFoundError):
@@ -198,8 +197,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             empty_src = root / "empty_src"
-            # Empty `install` package so the first import creates `sys.modules["install"]`
-            # and raises ImportError when looking up `plugin_bundle_installer`.
             (empty_src / "install").mkdir(parents=True)
             (empty_src / "install" / "__init__.py").write_text("",
                                                                encoding="utf-8")
@@ -250,7 +247,6 @@ class FacadeAndConstantsTest(unittest.TestCase):
                 with _swap_attr(facade, "__file__", str(fake_facade)):
                     loaded = facade._load_sibling_installer()
                     self.assertEqual(loaded.MARKER, "symlink_warm")
-                    # Re-invoking with the symlinked module cached keeps it.
                     cached = facade._load_sibling_installer()
                     self.assertIs(cached, loaded)
                 self.assertEqual(list(install_pkg.__path__), orig_path)
@@ -551,7 +547,6 @@ class SiblingBundleLoaderUnitTest(unittest.TestCase):
                 self.assertNotIn(key_stale, sys.modules)
                 self.assertFalse(hasattr(fake_pkg, "plugin_bundle_deleted"))
                 self.assertFalse(hasattr(fake_pkg, "plugin_bundle_orphan"))
-                # Non-file stand-ins and PEP 302 None sentinels stay intact.
                 self.assertIn(key_standin, sys.modules)
                 self.assertIn(key_none, sys.modules)
                 self.assertIsNone(sys.modules[key_none])
@@ -988,36 +983,42 @@ class InstallAndRewriteTest(unittest.TestCase):
 
     def test_default_targets_and_workspace_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / _UTF8_TAG
-            home_dir = base / "home"
-            ws_dir = base / "ws"
-            src = build_plugin_source_tree(base / "src_plugin")
-            with _temp_home_and_cwd(home_dir, ws_dir):
-                rep_ws = pbi.install_harness_plugin(
-                    source_plugin_dir=src,
-                    scope="workspace",
-                    workspace_dir=ws_dir,
-                    cli_command="emu-dev-cli",
-                )
-                self.assertTrue(rep_ws["installed"], msg=str(rep_ws))
-                self.assertEqual(
-                    Path(rep_ws["plugin_dir"]),
-                    ws_dir / ".agent" / "plugins" / "aemu-harness",
-                )
+            old_umask = os.umask(0o002)
+            try:
+                base = Path(tmp) / _UTF8_TAG
+                home_dir = base / "home"
+                ws_dir = base / "ws"
+                src = build_plugin_source_tree(base / "src_plugin")
+                with _temp_home_and_cwd(home_dir, ws_dir):
+                    rep_ws = pbi.install_harness_plugin(
+                        source_plugin_dir=src,
+                        scope="workspace",
+                        workspace_dir=ws_dir,
+                        cli_command="emu-dev-cli",
+                    )
+                    self.assertTrue(rep_ws["installed"], msg=str(rep_ws))
+                    self.assertEqual(
+                        Path(rep_ws["plugin_dir"]),
+                        ws_dir / ".agent" / "plugins" / "aemu-harness",
+                    )
 
-                rep_global = pbi.install_harness_plugin(source_plugin_dir=src)
-                expected_global = (home_dir / ".gemini" / "config" / "plugins" /
-                                   "aemu-harness")
-                self.assertTrue(rep_global["installed"], msg=str(rep_global))
-                self.assertEqual(
-                    Path(rep_global["plugin_dir"]).resolve(),
-                    expected_global.resolve(),
-                )
-                st = pbi.get_harness_plugin_status(source_plugin_dir=src)
-                self.assertTrue(st["installed"])
-                rm = pbi.uninstall_harness_plugin()
-                self.assertTrue(rm["removed"])
-                self.assertFalse(expected_global.exists())
+                    rep_global = pbi.install_harness_plugin(
+                        source_plugin_dir=src)
+                    expected_global = (home_dir / ".gemini" / "config" /
+                                       "plugins" / "aemu-harness")
+                    self.assertTrue(rep_global["installed"],
+                                    msg=str(rep_global))
+                    self.assertEqual(
+                        Path(rep_global["plugin_dir"]).resolve(),
+                        expected_global.resolve(),
+                    )
+                    st = pbi.get_harness_plugin_status(source_plugin_dir=src)
+                    self.assertTrue(st["installed"])
+                    rm = pbi.uninstall_harness_plugin()
+                    self.assertTrue(rm["removed"])
+                    self.assertFalse(expected_global.exists())
+            finally:
+                os.umask(old_umask)
 
 
 class UninstallSafetyTest(unittest.TestCase):
@@ -1248,6 +1249,179 @@ class FaultEnvelopeTest(unittest.TestCase):
 
     def test_fresh_loader_fallback_returns_canonical_module(self) -> None:
         self.assertIs(_load_fresh_plugin_installer_module(None), pbi)
+
+    def test_is_plugin_bundle_module_includes_user_home_submodules(self) -> None:
+        self.assertTrue(pbi._is_plugin_bundle_module("install.user_home_fs"))
+        self.assertTrue(pbi._is_plugin_bundle_module("install.user_home_posix"))
+        self.assertFalse(pbi._is_plugin_bundle_module("install.plugin_bundle_installer"))
+        self.assertFalse(pbi._is_plugin_bundle_module("install.installer"))
+
+    def test_uninstall_harness_plugin_respects_injected_fs_and_pstack_readonly(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "plugins" / "aemu-harness"
+            dest.mkdir(parents=True)
+            (dest / "marker.txt").write_text("hi", encoding="utf-8")
+
+            calls: list[Path] = []
+            real_rmtree = pb.DEFAULT_FS.rmtree
+            fake_fs = types.SimpleNamespace(
+                lstat=os.lstat,
+                unlink=os.unlink,
+                rmtree=lambda p: (calls.append(Path(p)), real_rmtree(p)),
+            )
+            res = pbi.uninstall_harness_plugin(target_dir=dest, fs=fake_fs)
+            self.assertTrue(res["removed"])
+            self.assertEqual(calls, [dest])
+            self.assertFalse(dest.exists())
+
+            # Uninstall a symlink without deleting target directory.
+            tgt = base / "real_target"
+            tgt.mkdir()
+            (tgt / "keep.txt").write_text("safe", encoding="utf-8")
+            link = base / "plugins" / "link-harness"
+            os.symlink(tgt, link)
+            res_link = pbi.uninstall_harness_plugin(target_dir=link)
+            self.assertTrue(res_link["removed"])
+            self.assertFalse(link.is_symlink())
+            self.assertTrue((tgt / "keep.txt").is_file())
+
+            # Missing target is a clean no-op.
+            res_missing = pbi.uninstall_harness_plugin(
+                target_dir=base / "plugins" / "absent"
+            )
+            self.assertFalse(res_missing["removed"])
+
+            # Target home dir resolves explicit home_dir verbatim.
+            self.assertEqual(
+                pbi.get_default_plugin_dest_dir(home_dir=base),
+                base / ".gemini" / "config" / "plugins" / pbi.PLUGIN_DIR_NAME,
+            )
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks")
+    def test_symlinked_gemini_config_works_and_rejects_nested_symlinks(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "home"
+            x20_cfg = base / "x20_target" / "config"
+            x20_cfg.mkdir(parents=True, mode=0o700)
+            (home / ".gemini").mkdir(parents=True, mode=0o700)
+            os.symlink(str(x20_cfg), str(home / ".gemini" / "config"))
+            src = build_standard_reconciliation_fixture(base / "src")
+            cli_src = build_minimal_cli_src(base / "cli_src")
+
+            with _temp_home_and_cwd(home, base):
+                rep = pbi.install_harness_plugin(
+                    source_plugin_dir=src,
+                    cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src,
+                )
+                self.assertTrue(rep["installed"], msg=str(rep))
+                st = pbi.get_harness_plugin_status(
+                    source_plugin_dir=src, cli_src_dir=cli_src
+                )
+                self.assertTrue(st["installed"], msg=str(st))
+                self.assertEqual(st["refresh_due"], pb.REFRESH_NOT_DUE)
+
+                uninst = pbi.uninstall_harness_plugin()
+                self.assertTrue(uninst["removed"], msg=str(uninst))
+
+                # Symlink inside .gemini/config/plugins is rejected.
+                (x20_cfg / "plugins").rmdir()
+                escape_dir = base / "escape_plugins"
+                escape_dir.mkdir()
+                os.symlink(str(escape_dir), str(x20_cfg / "plugins"))
+                rep_bad = pbi.install_harness_plugin(
+                    source_plugin_dir=src,
+                    cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src,
+                )
+                self.assertFalse(rep_bad["installed"])
+                self.assertIn("Refused to follow symlink",
+                              rep_bad.get("error", ""))
+
+    def test_pstack_skills_preference_roundtrip_override_and_fault_fallback(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = build_standard_reconciliation_fixture(base / "src")
+            cli_src = build_minimal_cli_src(base / "cli_src")
+            state_file = base / "state.json"
+
+            p1 = base / "inst1" / "plugins"
+            (p1 / "pstack" / "skills" / "alpha").mkdir(parents=True)
+            (p1 / "pstack" / "plugin.json").write_text("{}\n", encoding="utf-8")
+            dest1 = p1 / "aemu-harness"
+            p2 = base / "inst2" / "plugins"
+            (p2 / "pstack" / "skills" / "alpha").mkdir(parents=True)
+            (p2 / "pstack" / "plugin.json").write_text("{}\n", encoding="utf-8")
+            dest2 = p2 / "aemu-harness"
+
+            prev_env = os.environ.get(psp.ENV_HARNESS_INSTALL_STATE_FILE)
+            os.environ[psp.ENV_HARNESS_INSTALL_STATE_FILE] = str(state_file)
+            try:
+                psp.write_pstack_skills_preference(dest1, "bundle", state_file=state_file)
+                rep1 = pbi.install_harness_plugin(
+                    target_dir=dest1, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills=None,
+                )
+                self.assertTrue(rep1["installed"], msg=str(rep1))
+                self.assertEqual(rep1["pstack_skills"]["requested_mode"], "bundle")
+                self.assertEqual(rep1["pstack_skills"]["effective_mode"], "bundle")
+                self.assertTrue((dest1 / "skills" / "alpha").is_dir())
+
+                st1 = pbi.get_harness_plugin_status(
+                    target_dir=dest1, source_plugin_dir=src, cli_src_dir=cli_src
+                )
+                self.assertEqual(st1["probed_mode"], "bundle")
+                self.assertEqual(st1["refresh_due"], pb.REFRESH_NOT_DUE)
+
+                # Different destination remains isolated and resolves auto -> omit.
+                rep2 = pbi.install_harness_plugin(
+                    target_dir=dest2, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills=None,
+                )
+                self.assertTrue(rep2["installed"], msg=str(rep2))
+                self.assertEqual(rep2["pstack_skills"]["effective_mode"], "omit")
+                self.assertFalse((dest2 / "skills" / "alpha").exists())
+
+                # Explicit auto overrides stored bundle for dest1.
+                rep1_auto = pbi.install_harness_plugin(
+                    target_dir=dest1, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills="auto",
+                )
+                self.assertTrue(rep1_auto["installed"])
+                self.assertEqual(rep1_auto["pstack_skills"]["effective_mode"], "omit")
+                self.assertFalse((dest1 / "skills" / "alpha").exists())
+
+                # Corrupt state JSON falls back safely to auto with named problem.
+                state_file.write_text("{corrupt", encoding="utf-8")
+                rep_corrupt = pbi.install_harness_plugin(
+                    target_dir=dest1, source_plugin_dir=src, cli_command="emu-dev-cli",
+                    cli_src_dir=cli_src, pstack_skills=None,
+                )
+                self.assertTrue(rep_corrupt["installed"])
+                self.assertEqual(rep_corrupt["pstack_skills"]["effective_mode"], "omit")
+                self.assertTrue(
+                    any(p["code"] == "invalid_preference_json"
+                        for p in rep_corrupt["pstack_skills"]["problems"])
+                )
+                st_corrupt = pbi.get_harness_plugin_status(
+                    target_dir=dest1, source_plugin_dir=src, cli_src_dir=cli_src
+                )
+                self.assertTrue(
+                    any(p["code"] == "invalid_preference_json" for p in st_corrupt["problems"])
+                )
+            finally:
+                if prev_env is None:
+                    os.environ.pop(psp.ENV_HARNESS_INSTALL_STATE_FILE, None)
+                else:
+                    os.environ[psp.ENV_HARNESS_INSTALL_STATE_FILE] = prev_env
 
 
 if __name__ == "__main__":

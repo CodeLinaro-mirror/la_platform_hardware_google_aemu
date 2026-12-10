@@ -30,7 +30,6 @@ from lib.formal.normalizer_types import ImportBinding, require_non_bool_int
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Recognizes both `#include` and ISO C/C++ digraph `%:include`.
 _INCLUDE_RE: Final[re.Pattern[str]] = re.compile(
     r'^(?:#|%:)\s*include\s*([<"])([^>"\r\n]+)[>"]')
 _GO_IDENT_RE: Final[re.Pattern[str]] = re.compile(r"^[^\W\d]\w*$")
@@ -147,8 +146,6 @@ def _extract_jvm_imports(
             elif (not is_kotlin and j + 1 < n and tokens[j].kind == "ident" and
                   tokens[j].value == "module" and
                   tokens[j + 1].kind == "ident"):
-                # Java 23/25 `import module <name>;` (JEP 476/511) imports a
-                # full module's exported public classes as a wildcard scope.
                 is_module, j = True, j + 1
             parts: list[str] = []
             alias_name: str | None = None

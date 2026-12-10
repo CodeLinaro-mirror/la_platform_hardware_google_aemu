@@ -274,9 +274,6 @@ def _load_state_file_unlocked(path: Path) -> WorkflowState:
         data = yaml.safe_load(f) or {}
     if not isinstance(data, dict):
         data = {}
-    # Backfill conversation_id and immutable created_at_ns from .summary.json
-    # so Turn-2 --state=<id> bash subprocesses (where conversation env vars
-    # are unset) retain session ownership and creation timestamp intact.
     summary = _read_summary_record(path)
     if summary is not None:
         _apply_preserved_fields(

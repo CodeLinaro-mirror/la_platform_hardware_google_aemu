@@ -65,7 +65,6 @@ class SkillManifest(NamedTuple):
         return self.fatal_problem is not None
 
 
-# Compatibility aliases for Plan Section 5.0.3 / P2 consumers.
 UpstreamEntry = SkillManifestEntry
 UpstreamManifest = SkillManifest
 
@@ -81,6 +80,7 @@ class SkillBundleManifest(NamedTuple):
     retired_skill_dirs: frozenset[str]
     problems: tuple[BundleProblem, ...]
     fatal_problem: BundleProblem | None = None
+    live_pstack_skill_dirs: frozenset[str] = frozenset()
 
     @property
     def fatal(self) -> bool:
@@ -90,12 +90,14 @@ class SkillBundleManifest(NamedTuple):
     @property
     def colliding_skill_dirs(self) -> frozenset[str]:
         """Returns skill directory names that collide with `pstack`."""
-        return self.upstream_skill_dirs | self.first_party_shared_skill_dirs
+        return (self.upstream_skill_dirs | self.first_party_shared_skill_dirs
+                | self.live_pstack_skill_dirs)
 
     @property
     def active_skill_dirs(self) -> frozenset[str]:
-        """Returns all active (colliding + native) skill directory names."""
-        return self.colliding_skill_dirs | self.native_skill_dirs
+        """Returns all declared active (bundled colliding + native) skill dirs."""
+        return (self.upstream_skill_dirs | self.first_party_shared_skill_dirs
+                | self.native_skill_dirs)
 
     def allowed_skill_dirs_for_mode(
         self,
@@ -103,7 +105,7 @@ class SkillBundleManifest(NamedTuple):
     ) -> frozenset[str]:
         """Returns skill directories permitted for installation in `mode`."""
         if mode == "omit":
-            return self.native_skill_dirs
+            return self.native_skill_dirs - self.live_pstack_skill_dirs
         return self.active_skill_dirs
 
     def prune_target_dirs_for_mode(
@@ -334,8 +336,10 @@ def parse_first_party_shared_manifest(
 def build_skill_bundle_manifest(
     upstream: SkillManifest,
     first_party: SkillManifest,
+    *,
+    live_pstack_skill_dirs: frozenset[str] = frozenset(),
 ) -> SkillBundleManifest:
-    """Combines upstream and first-party manifests into active/retired sets."""
+    """Combines upstream, first-party, and live personal `pstack` skill sets."""
     problems: list[BundleProblem] = list(upstream.problems) + list(
         first_party.problems)
     retired = upstream.retired_skill_dirs | first_party.retired_skill_dirs
@@ -353,6 +357,8 @@ def build_skill_bundle_manifest(
             ))
     upstream_active = raw_upstream - retired
     first_party_active = raw_first_party - retired
+    live_active = frozenset(n for n in live_pstack_skill_dirs
+                            if n not in retired)
     native_active = first_party.native_skill_dirs - retired
     for name in sorted(upstream_active & first_party_active):
         problems.append(
@@ -378,4 +384,5 @@ def build_skill_bundle_manifest(
         retired_skill_dirs=retired,
         problems=tuple(problems),
         fatal_problem=upstream.fatal_problem or first_party.fatal_problem,
+        live_pstack_skill_dirs=live_active,
     )

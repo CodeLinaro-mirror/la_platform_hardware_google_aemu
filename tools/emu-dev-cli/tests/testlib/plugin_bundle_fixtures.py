@@ -79,6 +79,8 @@ REQUIRED_PLUGIN_FIXTURE_FILES: Mapping[str, str] = {
         '{"id": "aemu_harness_ui"}\n',
     "sidecars/aemu_harness_ui/server.py":
         '#!/usr/bin/env python3\nSRC = "__EMU_DEV_CLI_SRC_DIR__"\n',
+    "sidecars/aemu_harness_ui/index.html":
+        "<!DOCTYPE html><html></html>\n",
     "sidecars/aemu_harness_ui/libs_catalog.json":
         "[]\n",
     "sidecars/aemu_gerrit_ui/sidecar.json":

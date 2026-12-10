@@ -47,8 +47,6 @@ try:
 except ImportError:
     _yaml = None  # type: ignore[assignment]
 
-# Hard upper bound applied to all STATE-*.yaml reads so corrupt or adversarial
-# multi-megabyte files fail closed instead of exhausting memory.
 MAX_STATE_YAML_BYTES = 1_048_576
 SUMMARY_SUFFIX = ".summary.json"
 STATE_LOCK_SUFFIX = ".state.lock"

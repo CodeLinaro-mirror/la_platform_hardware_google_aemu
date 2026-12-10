@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 from core.command import CommandResult
-from core.errors import EmuCliError
 from lib.output import format_markdown_table, print_result
 
 from .constants import (
@@ -114,7 +113,7 @@ def run_coverage_cmd(args: argparse.Namespace) -> CommandResult:
             list_files=list_files,
             include_generated=include_generated,
         )
-    except (EmuCliError, RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         return print_result(
             {
                 "status": "error",
@@ -202,7 +201,7 @@ def run_uncovered_cmd(args: argparse.Namespace) -> CommandResult:
             else normalize_emu_path
         )
         detail = parse_lcov_file_detail(lcov_path, target_file, normalizer)
-    except (EmuCliError, RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         return print_result(
             {
                 "status": "error",

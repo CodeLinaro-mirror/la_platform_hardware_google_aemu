@@ -191,7 +191,6 @@ def parse_declare_builtin(arg_tokens: Sequence[ShellToken]) -> EnvBuiltinDelta:
                 allow_append=True,
             )
             if env_op is None:
-                # Dynamic token before `--` may expand to `-x`/`-f`/`VAR=val`.
                 sticky = True
                 inv_home = True
                 idx += 1

@@ -525,7 +525,6 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
         for bad_lp in (("",), (":::",), ("a\x00b",), ("bad\ud800",)):
             with self.assertRaises(FormalGateError):
                 LeanRunner(lean_bin="lean", lean_path=bad_lp)
-        # Reject bare scalar str/bytes/PathLike passed as sequence (`#19`).
         for scalar in ("/opt/lean/lib", b"/opt/lean/lib", Path("/opt/lean")):
             with self.assertRaisesRegex(FormalGateError, "sequence"):
                 LeanRunner(lean_bin="lean",
@@ -706,8 +705,6 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
             t0 = time.monotonic()
             with self.assertRaisesRegex(FormalGateError, "regular file"):
                 lean_runner_io.read_lean_spec_file(fifo, max_bytes=1024)
-            # Also exercise TOCTOU direct open with O_NONBLOCK when symlink
-            # targets a FIFO (`allow_symlinks=True` skips lstat S_ISREG).
             fifo_link = Path(td) / "pipe_link.lean"
             fifo_link.symlink_to(fifo)
             with self.assertRaisesRegex(FormalGateError, "regular file"):
@@ -751,7 +748,6 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
                 with self.assertRaisesRegex(FormalGateError, "Failed to read"):
                     lean_runner_io.read_lean_spec_file(spec_s, max_bytes=1024)
 
-            # Fd-scoped `os.fstat` mock: only override exact target fd.
             target_fds: set[int] = set()
 
             def track_open(path: object, flags: int, *rest: object) -> int:
@@ -794,7 +790,6 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
         )
         self.assertEqual(lp_inh, f"{scratch}{sep}/opt/a{sep}/env/tail")
 
-        # Cross-platform `;` pathsep and case-insensitive Windows keys (`#25/#28`).
         win_env, win_lp = lean_runner_io.build_lean_env(
             Path("C:/scratch"),
             ("C:/lib;C:/std",),
@@ -816,7 +811,6 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
         self.assertEqual(win_lp_inh, "C:/scratch;C:/lib;C:/from_env")
         self.assertNotIn("Lean_Path", win_env_inh)
 
-        # Read-only SpecCandidate staged as 0o400 (not world-readable 0o444).
         with lean_runner_io.lean_scratch_dir() as d:
             created_dir = d
             ro = lean_runner_io.stage_lean_file(d,
@@ -836,13 +830,11 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
             os.chmod(nested, 0o500)
         self.assertFalse(created_dir.exists())
 
-        # Tolerates removed scratch dir & never masks inner exception (`#20`).
         with self.assertRaisesRegex(RuntimeError, "inner failure"):
             with lean_runner_io.lean_scratch_dir() as d_gone:
                 d_gone.rmdir()
                 raise RuntimeError("inner failure")
 
-        # Scoped chmod failure on a nested file & folder does not crash teardown.
         orig_chmod = os.chmod
         with mock.patch(
                 "os.chmod",
@@ -855,7 +847,6 @@ class TestConstructorArgsAndFileIO(unittest.TestCase):
                 (d3 / "sub").mkdir()
             self.assertFalse(d3.exists())
 
-        # Path-scoped write failure and lone UTF-16 surrogate in stage_lean_file.
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / "fail_stage.lean"
             orig_write = Path.write_text
@@ -1302,7 +1293,6 @@ class TestHarnessGenerator(unittest.TestCase):
             build_differential_harness(
                 _basic_diff_req(witness_args=("1",),
                                 counterexample_args=("1",)), v)
-        # Also fail closed when `domain_fidelity` is missing (`None`).
         no_fid = LeanSyntaxVerdict(
             ok=True,
             domain_arity=1,
@@ -1318,7 +1308,6 @@ class TestHarnessGenerator(unittest.TestCase):
                 fallback_reset_arg=None,
                 require_sensitivity=False,
                 require_cardinality=True)
-        # Non-wide finite fallback still fails closed when flag is True.
         fin_only = LeanSyntaxVerdict(
             ok=True,
             domain_arity=1,
@@ -1538,7 +1527,6 @@ class TestHarnessOutputParserAndVerify(unittest.TestCase):
         )
 
     def test_multiline_axiom_name_containing_right_bracket(self) -> None:
-        # `#27`: `]` inside quoted theorem name must not end axiom block early.
         raw = ("'foo]' depends on axioms: [propext,\n"
                "  Quot.sound]\n")
         parsed = parse_harness_stdout(raw)
@@ -1570,7 +1558,6 @@ class TestHarnessOutputParserAndVerify(unittest.TestCase):
             lean_runner_verify.verify_harness_axioms(bad_ax.axioms_stdout,
                                                      ("safe",))
 
-        # Whitespace-only stderr falls back to stdout preview (`#29`).
         self.assertEqual(
             lean_runner_output.format_diagnostic_preview(
                 (), "actual error line", "  \n\t  "),
@@ -1646,7 +1633,6 @@ class TestHarnessOutputParserAndVerify(unittest.TestCase):
         with self.assertRaisesRegex(FormalGateError, "reserved oracle"):
             lean_runner_verify.reject_reserved_namespace(evil,
                                                          display_path="x.lean")
-        # Mention inside comment or string literal must not trigger false error.
         benign = (f'-- mention of {KERNEL_BRIDGE_NAMESPACE} in comment\n'
                   f'def msg : String := "{KERNEL_BRIDGE_NAMESPACE}"\n')
         lean_runner_verify.reject_reserved_namespace(benign,
@@ -1754,7 +1740,6 @@ class TestHarnessOutputParserAndVerify(unittest.TestCase):
                 require_sensitivity=False,
                 require_cardinality=True,
             )
-        # Constant-reset in preflight turning non-constant after unfolding.
         v_rst = validate_lean_differential_spec(
             _DIFF_SPEC_RESET,
             precond_name="P",
@@ -1826,9 +1811,7 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
             max_heartbeats=500_000,
             max_rec_depth=2048,
         )
-        # Lex with zero errors & balanced delimiters (`#13`).
         self.assertTrue(_balanced_delims(src))
-        # Verified Lean v4.33.0 APIs (`#2`).
         self.assertIn("import Lean.Environment", src)
         self.assertIn("import Lean.Util.CollectAxioms", src)
         self.assertIn("import Lean.Message", src)
@@ -1873,7 +1856,6 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
         self.assertIn("let msg := sanitizeDiag rawMsg", src)
         self.assertIn(
             '((raw.replace "\\r" " ").replace "\\n" " ").replace "|" "/"', src)
-        # `#4` standard axiom allowlist & `.type.getUsedConstants` traversal.
         self.assertIn("private def isStdAxiom", src)
         self.assertIn('nameStr == "propext"', src)
         self.assertIn('nameStr == "Classical.choice"', src)
@@ -1882,11 +1864,9 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
         self.assertIn("d.type.getUsedConstants", src)
         self.assertIn("t.type.getUsedConstants", src)
         self.assertIn("other.type.getUsedConstants", src)
-        # `#5` structured `Kernel.Exception` constructor check.
         self.assertIn("| .deterministicTimeout => true", src)
         self.assertIn("| .deepRecursion => true", src)
         self.assertNotIn("isExhaustionErr", src)
-        # `#7` `_root_.` stripped & deduplicated, counters initialized before loop.
         self.assertNotIn('"_root_.safe"', src)
         self.assertEqual(src.count('"safe"'), 1)
         self.assertLess(src.index("let mut failed : Nat := 0"),
@@ -1941,7 +1921,6 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
         ):
             with self.assertRaises(FormalGateError):
                 build_bv_cert_check_source((bad_ax,))
-        # `@` passes `_SAFE_BV_STR_RE` (`#27`), classified by CL 3b-1 regex.
         with self.assertRaisesRegex(FormalGateError, "non-bv_decide axiom"):
             build_bv_cert_check_source(("Mod._@.0._native.bv_decide.ax_1",))
         with self.assertRaises(FormalGateError):
@@ -1978,7 +1957,6 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
         self.assertEqual(r_f.status, BvCertStatus.FAILED)
         self.assertEqual(r_f.failed_axioms, (ax,))
 
-        # Monotonicity + duplicate markers: FAIL beats OK regardless of order.
         r_dup1 = parse_bv_cert_output(
             f"BV_CERT_OK|{ax}|used=1\n"
             f"BV_CERT_FAIL|{ax}|closure|opaque_in_lhs:Foo\n"
@@ -1998,7 +1976,6 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
             timed_out=False)
         self.assertEqual(r_dup2.status, BvCertStatus.FAILED)
 
-        # Unlisted extra failure line with matching summary.
         r_extra = parse_bv_cert_output(
             f"BV_CERT_OK|{ax}|used=4\n"
             "BV_CERT_FAIL|Extra.ax_9|unlisted_axiom|safe\n"
@@ -2043,7 +2020,6 @@ class TestBvCertGeneratorAndParser(unittest.TestCase):
         self.assertEqual(r_lcnf_hb.status, BvCertStatus.INCONCLUSIVE_BOUNDARY)
         self.assertEqual(r_lcnf_hb.inconclusive_axioms, (ax,))
 
-        # Wall-clock `timed_out=True` MUST NEVER be masked by stderr exhaustion.
         r_to = parse_bv_cert_output("",
                                     "(deterministic) timeout at `addDeclCore`",
                                     expected_axioms=(ax,),
@@ -2257,7 +2233,6 @@ class TestLeanRunnerEndToEndFake(unittest.TestCase):
         self.assertFalse(seen_dirs[0].exists())
 
     def test_differential_and_equivalence_allow_and_intro_root(self) -> None:
-        # `#9`: `require_witness_saturation=True` + `allow_and_intro_root=True`.
         sat_wit = "And.intro trivial (And.intro d1 (safe 0 trivial))"
         with tempfile.TemporaryDirectory() as td:
             diff_spec = _write_spec(Path(td), "sat.lean", _DIFF_SPEC_TRIVIAL)
@@ -2542,7 +2517,6 @@ class TestLeanRunnerCompileAndHarnessErrors(unittest.TestCase):
             if call.args[-1].endswith(f"{SPEC_CANDIDATE_MODULE}.lean"):
                 _write_olean_if_requested(call)
                 return ProcessResult(args=call.args, returncode=0)
-            # Write a zero-byte `_OracleHarness.olean`.
             out_path = Path(call.args[call.args.index("-o") + 1])
             out_path.write_bytes(b"")
             return ProcessResult(args=call.args,
@@ -2775,8 +2749,6 @@ class TestBvCertEndToEndFake(unittest.TestCase):
 
     def test_bv_cert_omits_unbuilt_harness_module_even_with_ns_axiom(
             self) -> None:
-        # `#11`: when `uses_bv_decide` is False (`_OracleHarness.olean` absent),
-        # `_BvCertEnvCheck.lean` MUST NOT import `_OracleHarness`.
         ns_ax = f"{KERNEL_BRIDGE_NAMESPACE}.safe._native.bv_decide.ax_1"
         ok_cert = ProcessResult(
             args=(),
@@ -2878,7 +2850,6 @@ class TestSubprocessPgidReaping(unittest.TestCase):
                     spec, LeanStandaloneRequest(target_names=("inc",)))
             if pid_file.is_file() and pid_file.read_text().strip().isdigit():
                 child_pid = int(pid_file.read_text().strip())
-                # Give kernel brief window to reap signal-killed descendant.
                 deadline = time.monotonic() + 1.0
                 alive = True
                 while time.monotonic() < deadline:

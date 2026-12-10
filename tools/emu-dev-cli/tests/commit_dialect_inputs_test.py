@@ -74,7 +74,6 @@ class CommitDialectInputsTest(unittest.TestCase):
         )
         spec = DIALECT_SPECS[CommitDialect.STUDIO_BRACKET]
         self.assertIs(normalize_optional_dialect(spec), spec)
-        # Non-string bad types pass through so `coerce_commit_dialect` raises TypeError.
         self.assertEqual(normalize_optional_dialect(123), 123)
 
     def test_optional_repo_path(self) -> None:
@@ -157,19 +156,16 @@ class CommitDialectInputsTest(unittest.TestCase):
             spec, src = resolve_dialect_input()
             self.assertEqual((spec.dialect, src), (CommitDialect.AEMU_SEMANTIC, "default"))
 
-            # Explicit dialect wins without expanding repo_root.
             spec, src = resolve_dialect_input(
                 " studio_bracket ",
                 repo_root="~nosuchuser_999",
             )
             self.assertEqual((spec.dialect, src), (CommitDialect.STUDIO_BRACKET, "explicit_dialect"))
 
-            # Blank dialect falls back to repo_root / project_name / rel_path.
             spec, src = resolve_dialect_input("  ", repo_root=str(studio_repo))
             self.assertEqual(spec.dialect, CommitDialect.STUDIO_BRACKET)
             self.assertNotEqual(src, "default")
 
-            # Trailing whitespace on both str and Path repo_root is preserved.
             for raw_spaced in (str(spaced_repo), spaced_repo):
                 with self.subTest(spaced_type=type(raw_spaced).__name__):
                     s_spec, s_src = resolve_dialect_input(None, repo_root=raw_spaced)
@@ -182,7 +178,6 @@ class CommitDialectInputsTest(unittest.TestCase):
             spec, src = resolve_dialect_input(None, rel_path=" tools/base ")
             self.assertEqual((spec.dialect, src), (CommitDialect.STUDIO_BRACKET, "explicit_rel_path"))
 
-            # Non-string optional metadata ignored safely instead of AttributeError.
             spec, _ = resolve_dialect_input(
                 None,
                 repo_root=studio_repo,
@@ -191,7 +186,6 @@ class CommitDialectInputsTest(unittest.TestCase):
             )
             self.assertEqual(spec.dialect, CommitDialect.STUDIO_BRACKET)
 
-            # Invalid non-string dialect raises TypeError; unknown string raises ValueError.
             with self.assertRaises(TypeError):
                 resolve_dialect_input(123)
             with self.assertRaises(ValueError):
@@ -219,7 +213,6 @@ class CommitDialectInputsTest(unittest.TestCase):
                 )
                 self.assertEqual((spec.dialect, src), (CommitDialect.STUDIO_BRACKET, "explicit_rel_path"))
 
-        # Unmatched project_name must still fall through and validate/expand repo_root.
         with self.assertRaises(ValueError):
             resolve_dialect_input(
                 None,
@@ -338,7 +331,6 @@ class CommitDialectInputsTest(unittest.TestCase):
         )
 
     def test_resolve_dialect_input_expands_and_resolves_relative_paths(self) -> None:
-        # Unexpandable ~user and embedded NUL paths always raise ValueError.
         for bad_repo in ("~nosuchuser_999", "/tmp/bad\x00path"):
             with self.subTest(bad_repo=bad_repo):
                 with self.assertRaises(ValueError):

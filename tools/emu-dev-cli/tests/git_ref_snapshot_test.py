@@ -40,6 +40,8 @@ from lib.git_worktree_layout import (
     parse_packed_refs_with_peeled,
     read_head_raw,
     read_packed_refs_file,
+    recover_worktree_root,
+    resolve_gitdir_backref,
     resolve_symref_chain,
     scan_loose_refs,
 )
@@ -80,7 +82,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                         "refs/heads/café/feature-🚀": c1,
                     },
                     peeled={"refs/tags/v1": c1})
-                # Loose ref shadows stale packed-refs entry.
                 repo.write_loose_ref("refs/heads/shadow", c2)
                 repo.write_loose_ref("refs/remotes/m/emu-main-next",
                                      "ref: refs/heads/shadow")
@@ -108,7 +109,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                 self.assertFalse(snap.is_unborn)
                 self.assertEqual(snap.head_oid, c1)
                 self.assertIsNone(snap.head_branch)
-                # Cached O(1) MappingProxyType views.
                 self.assertIsInstance(snap.heads, MappingProxyType)
                 self.assertIs(snap.heads, snap.heads)
                 self.assertIsInstance(snap.remotes, MappingProxyType)
@@ -129,12 +129,10 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                 self.assertTrue(
                     any(b == "shadow" for b, _ in snap.iter_local_branches()))
 
-                # Loose tag clears stale packed peeled entry on shadow.
                 repo.write_loose_ref("refs/tags/v1", c2)
                 self.assertNotIn("refs/tags/v1",
                                  load_git_ref_snapshot(wt_path).peeled_tags)
 
-                # Linked worktree-local private ref under gitdir/refs.
                 wt_pin = snap.layout.gitdir / "refs" / "worktree" / "pin"
                 wt_pin.parent.mkdir(parents=True, exist_ok=True)
                 wt_pin.write_text(c2 + "\n", encoding="utf-8")
@@ -278,7 +276,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                 self.assertEqual(io_err.exception.error_code,
                                  "PACKED_REFS_READ_ERROR")
 
-            # Oversized / invalid UTF-8 / escaping symlink files are skipped.
             rdir = root / "refs" / "heads"
             rdir.mkdir(parents=True)
             (rdir / "binary").write_bytes(b"\xff\xfe\x00")
@@ -313,7 +310,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 with TempGitRepo(ref_format="files") as repo:
                     if mode == "extension":
-                        # Test missing repositoryformatversion append branch.
                         cfg = repo.resolve_common_dir() / "config"
                         cfg.write_text("[core]\n\tbare = false\n",
                                        encoding="utf-8")
@@ -411,15 +407,14 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
             fake = FakeProcessRunner()
             fake.queue_response(returncode=129,
                                 stderr="error: unknown option `ref-format'")
-            fake.queue_response(returncode=0)  # fallback init
-            fake.queue_response(returncode=0)  # user.name
-            fake.queue_response(returncode=0)  # user.email
+            fake.queue_response(returncode=0)
+            fake.queue_response(returncode=0)
+            fake.queue_response(returncode=0)
             svc = ProdGitService(process_runner=fake)
             old = TempGitRepo(root / "old", git_service=svc, ref_format="files")
             old.init(initial_commit_msg=None, initial_branch="main")
             self.assertEqual(fake.calls[1].args, ("git", "init", "-b", "main"))
 
-            # Non-ref-format init error raises rather than falling back.
             fake_err = FakeProcessRunner()
             fake_err.queue_response(returncode=128, stderr="permission denied")
             with self.assertRaises(Exception):
@@ -429,8 +424,6 @@ class GitWorktreeSnapshotTest(unittest.TestCase):
                     ref_format="files",
                 ).init(initial_commit_msg=None)
 
-            # Relative gitdir, auto-named linked worktrees, set_config --add,
-            # and write_symbolic_ref helper coverage.
             with TempGitRepo(ref_format="files") as r_helpers:
                 r_helpers.set_config("remote.m.url", "https://a.example/x")
                 r_helpers.set_config("remote.m.url",
@@ -481,12 +474,10 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             repo.create_branch("feat", checkout=True)
             c2 = repo.commit_file("a.txt", "1\n", "c2\n\nBug: 1\nTest: N/A")
             c3 = repo.commit_file("b.txt", "2\n", "c3\n\nBug: 1\nTest: N/A")
-            # Annotated tag pointing to c2 (tag object OID != commit OID c2!).
             repo.git.run_git(
                 ["tag", "-a", "v_annot", "-m", "annotated tag", c2],
                 cwd=repo.path,
                 check=True)
-            # Point mutable local @{upstream} at c2 (WRONG base!).
             repo.create_branch("fake-up", start_point=c2)
             repo.set_config("branch.feat.remote", "goog")
             repo.set_config("branch.feat.merge", "refs/heads/fake-up")
@@ -506,7 +497,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(r1.push_options, ("topic=t",))
             self.assertTrue(r1.is_forced_src)
 
-            # Annotated tag peels to commit c2 cleanly (both loose & packed!).
             rt_loose = resolve_remote_target_merge_base(snap, "goog",
                                                         "refs/for/studio-main",
                                                         "v_annot")
@@ -518,7 +508,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 "refs/tags/v_annot")
             self.assertEqual(rt_packed.src_oid, c2)
 
-            # Literal 40-hex commit OID MUST be verified against Git odb!
             r_oid = resolve_remote_target_merge_base(snap, "goog",
                                                      "refs/for/studio-main", c2)
             self.assertEqual(r_oid.src_oid, c2)
@@ -527,7 +516,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                                                  "refs/for/studio-main", SHA1_C)
             self.assertEqual(bogus_oid.exception.error_code, "INVALID_SRC_REV")
 
-            # Rewritten raw URL canonicalizes to `goog`.
             r2 = resolve_remote_target_merge_base(
                 snap,
                 "rpc://googleplex-android/platform/aemu.git",
@@ -537,7 +525,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(r2.remote_name, "goog")
             self.assertEqual(r2.src_oid, c2)
 
-            # Tier (a) MUST reject symref traversing out to refs/heads/*!
             repo.write_loose_ref("refs/remotes/goog/evil-branch",
                                  "ref: refs/heads/feat")
             snap_evil = load_git_ref_snapshot(repo.path)
@@ -547,7 +534,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(e_evil.exception.error_code,
                              "REMOTE_TARGET_NOT_FOUND")
 
-            # Reject leading '-' option injection & malformed src revs.
             for bad_src in ("", "^HEAD", "+", "-all", "--verify", "+--all",
                             "refs/heads/does_not_exist"):
                 with self.subTest(bad_src=bad_src):
@@ -557,7 +543,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     self.assertEqual(err.exception.error_code,
                                      "INVALID_SRC_REV")
 
-            # Branch tracking local self-remote aliases rejected.
             for bad_rem in (".", ".git", "sub/.."):
                 with self.subTest(bad_rem=bad_rem):
                     repo.set_config("branch.feat.remote", bad_rem)
@@ -596,10 +581,9 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
             self.assertEqual(by_branch["on_alt"].resolution.remote_name, "alt")
             self.assertEqual(by_branch["on_alt"].ahead_count, 1)
 
-            # Raises GitRefSnapshotError when `rev-list --count` fails.
             fake = FakeProcessRunner()
-            fake.queue_response(stdout=base_sha + "\n")  # main merge-base
-            fake.queue_response(stdout=base_sha + "\n")  # on_alt merge-base
+            fake.queue_response(stdout=base_sha + "\n")
+            fake.queue_response(stdout=base_sha + "\n")
             fake.queue_response(returncode=128, stderr="corrupt odb")
             with self.assertRaises(GitRefSnapshotError) as rl_err:
                 list_ahead_branches(snap,
@@ -669,8 +653,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(lookup_gerrit_project_name(ext_wt),
                                  "platform/hardware/google/aemu")
 
-                # Remote omitted + explicit dst_for_ref MUST auto-load .repo
-                # manifest & map alias="goog-alias"!
                 m_path = proj_git / "refs" / "remotes" / "m" / "emu-main-next"
                 m_path.parent.mkdir(parents=True, exist_ok=True)
                 m_path.write_text(c1 + "\n", encoding="utf-8")
@@ -681,8 +663,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(res_alias.resolution_tier, "manifest_m_ref")
                 self.assertEqual(res_alias.merge_base_oid, c1)
 
-                # Stale refs/remotes/m/ OID (c2 != pinned c1) MUST fall through
-                # to verified pinned `manifest_project.revision` c1!
                 m_path.write_text(c2 + "\n", encoding="utf-8")
                 res_stale = resolve_remote_target_merge_base(
                     load_git_ref_snapshot(ext_wt), "goog-alias",
@@ -691,7 +671,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                                  "manifest_pinned_revision")
                 self.assertEqual(res_stale.remote_target_oid, c1)
 
-                # 2-hop symref escaping to refs/heads/* MUST be rejected!
                 hop = proj_git / "refs" / "remotes" / "goog-alias" / "tmp"
                 hop.parent.mkdir(parents=True, exist_ok=True)
                 hop.write_text("ref: refs/heads/work\n", encoding="utf-8")
@@ -703,7 +682,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(res_hop_esc.resolution_tier,
                                  "manifest_pinned_revision")
 
-                # Wrong branch & wrong remote fail closed.
                 with self.assertRaises(GitRefSnapshotError) as wb:
                     resolve_remote_target_merge_base(snap, "goog-alias",
                                                      "refs/for/other-branch",
@@ -718,7 +696,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(wr.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
 
-                # Missing project remote (`proj_remote_name` None) fails closed.
                 no_rem_proj = RepoProject(name="p",
                                           path="hardware/google/aemu",
                                           revision=c1)
@@ -732,7 +709,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(nr_err.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
 
-                # Missing pinned OID fails closed.
                 miss_pin = RepoProject(name="p",
                                        path="hardware/google/aemu",
                                        remote="goog-alias",
@@ -746,7 +722,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(mp.exception.error_code,
                                  "PINNED_REVISION_NOT_FOUND")
 
-                # Valid multi-hop remote symref leaf checked against alias.
                 m_path.write_text("ref: refs/remotes/goog-alias/studio-main\n",
                                   encoding="utf-8")
                 msnap = load_repo_manifest_snapshot(ws)
@@ -767,7 +742,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 self.assertEqual(unp.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
 
-                # merge-base failure raises MERGE_BASE_NOT_FOUND.
                 fake_mb = FakeProcessRunner()
                 fake_mb.queue_response(returncode=1, stderr="unrelated")
                 with self.assertRaises(GitRefSnapshotError) as mb:
@@ -808,7 +782,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     lookup_gerrit_project_name(ext_wt,
                                                manifest_snapshot=m_empty))
 
-            # Explicit manifest_snapshot matched via commondir inside .repo.
             ws_repo = _make_repo_ws(
                 root / "ws_repo",
                 manifest_xml='<manifest><remote name="goog" fetch=".."/>'
@@ -831,7 +804,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     lookup_gerrit_project_name(ext_tag,
                                                manifest_snapshot=msnap_tag),
                     "platform/via-proj")
-                # Bare repo commondir with no manifest and no branch target.
                 bare_dir = root / "bare.git"
                 bare_dir.mkdir()
                 r_tag.git.run_git(
@@ -856,8 +828,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                                                      c_tag)
                 self.assertIn(bare_err.exception.error_code,
                               ("INVALID_SRC_REV", "MISSING_TARGET_BRANCH"))
-                # Negative/unmapped fetch refspec returns None in Tier (a)
-                # and unpinned tag revision fails closed in Tier (b).
                 t_snap = load_git_ref_snapshot(ext_tag)
                 with self.assertRaises(GitRefSnapshotError) as unmap_err:
                     resolve_remote_target_merge_base(
@@ -877,7 +847,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                         manifest_snapshot=msnap_tag)
                 self.assertEqual(tag_err.exception.error_code,
                                  "REMOTE_TARGET_NOT_FOUND")
-                # Missing target branch when no manifest exists.
                 with TempGitRepo(root / "plain_no_m", ref_format="files") as rp:
                     rp.set_config("remote.goog.url",
                                   "https://code.example/plain")
@@ -888,7 +857,6 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                     self.assertEqual(mb_err.exception.error_code,
                                      "REMOTE_TARGET_NOT_FOUND")
 
-            # Symlinked `commondir/config` inside `.repo/projects/...` fallback.
             ws2 = _make_repo_ws(
                 root / "ws2",
                 manifest_xml='<manifest>'
@@ -902,6 +870,232 @@ class ResolveRemoteTargetMergeBaseTest(unittest.TestCase):
                 os.symlink(real_cfg_dir / "config", gd / "config")
                 self.assertEqual(lookup_gerrit_project_name(r2.path),
                                  "platform/via-sym")
+
+    def test_orphaned_linked_worktree_gitdir_and_invalid_commondir(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with TempGitRepo(root / "main_repo", ref_format="files") as repo:
+                main_sha = repo.head_sha()
+                wt = repo.add_worktree(root / "wt_orphan", branch="wt-br")
+                dot_git = wt / ".git"
+                wt_gd = Path(
+                    dot_git.read_text(encoding="utf-8").split(
+                        "gitdir:", 1)[1].strip()
+                ).resolve()
+                wt_repo = TempGitRepo(wt)
+                wt_sha = wt_repo.commit_file(
+                    "wt.txt", "worktree edit\n", "feat: WT commit")
+                # Remove checkout `.git` file to simulate orphaned worktree.
+                dot_git.unlink()
+                layout = discover_worktree_layout(wt_gd)
+                self.assertEqual(layout.gitdir, wt_gd)
+                self.assertEqual(layout.commondir, repo.resolve_git_dir())
+                self.assertTrue(layout.is_linked_worktree)
+                self.assertFalse(layout.is_bare)
+                self.assertIsNone(layout.worktree_root)
+                snap = load_git_ref_snapshot(wt_gd)
+                self.assertEqual(snap.head_oid, wt_sha)
+                self.assertNotEqual(snap.head_oid, main_sha)
+
+            # Bogus dir with HEAD + commondir pointing at a non-git dir fails.
+            fake_common = root / "not_a_commondir"
+            fake_common.mkdir()
+            fake_wt = root / "fake_wt"
+            fake_wt.mkdir()
+            (fake_wt / "HEAD").write_text("ref: refs/heads/main\n",
+                                          encoding="utf-8")
+            (fake_wt / "commondir").write_text(str(fake_common) + "\n",
+                                               encoding="utf-8")
+            with self.assertRaises(GitRefSnapshotError) as err:
+                discover_worktree_layout(fake_wt)
+            self.assertEqual(err.exception.error_code, "INVALID_GIT_LAYOUT")
+            self.assertIn("expected a distinct directory containing 'objects/'",
+                          str(err.exception))
+            self.assertIsNotNone(err.exception.remediation)
+            assert err.exception.remediation is not None
+            self.assertIn("commondir", err.exception.remediation)
+
+            # Linked worktree gitdir of a bare repo nested inside an enclosing
+            # Git repo must resolve to the bare repo's worktree gitdir, not the
+            # enclosing repo's `.git`.
+            with TempGitRepo(root / "outer_repo", ref_format="files") as outer:
+                outer_sha = outer.head_sha()
+                bare_dir = outer.path / "bare.git"
+                outer.git.run_git(
+                    ["clone", "--bare", str(outer.path), str(bare_dir)],
+                    cwd=root,
+                    check=True,
+                )
+                nested_wt = root / "nested_bare_wt"
+                outer.git.run_git(
+                    [
+                        "--git-dir",
+                        str(bare_dir),
+                        "worktree",
+                        "add",
+                        "-b",
+                        "bare-wt",
+                        str(nested_wt),
+                        "HEAD",
+                    ],
+                    cwd=root,
+                    check=True,
+                )
+                wt_sha = TempGitRepo(nested_wt).commit_file(
+                    "bare_wt.txt", "nested\n", "feat: Bare WT commit")
+                wt1_gd = Path(
+                    (nested_wt / ".git").read_text(encoding="utf-8").split(
+                        "gitdir:", 1)[1].strip()).resolve()
+                lay_nested = discover_worktree_layout(wt1_gd)
+                self.assertEqual(lay_nested.gitdir, wt1_gd)
+                self.assertEqual(lay_nested.commondir, bare_dir.resolve())
+                self.assertTrue(lay_nested.is_linked_worktree)
+                self.assertFalse(lay_nested.is_bare)
+                self.assertIsNone(lay_nested.worktree_root)
+                snap_nested = load_git_ref_snapshot(wt1_gd)
+                self.assertEqual(snap_nested.head_oid, wt_sha)
+                self.assertNotEqual(snap_nested.head_oid, outer_sha)
+
+            # Non-bare working tree (and subdirs) containing regular files
+            # named `HEAD` and `commondir` alongside `.git/` must resolve to
+            # `.git/` rather than failing as a linked worktree gitdir.
+            with TempGitRepo(root / "tracked_files_repo",
+                             ref_format="files") as tracked:
+                (tracked.path / "HEAD").write_text("not a git HEAD\n",
+                                                   encoding="utf-8")
+                (tracked.path / "commondir").write_text("not a commondir\n",
+                                                        encoding="utf-8")
+                sub = tracked.path / "nested_sub"
+                sub.mkdir()
+                (sub / "HEAD").write_text("sub head\n", encoding="utf-8")
+                (sub / "commondir").write_text("sub commondir\n",
+                                               encoding="utf-8")
+                for probe in (tracked.path, sub):
+                    lay = discover_worktree_layout(probe)
+                    self.assertEqual(lay.gitdir, tracked.resolve_git_dir())
+                    self.assertEqual(lay.worktree_root,
+                                     tracked.path.resolve(strict=False))
+                    self.assertFalse(lay.is_bare)
+                    self.assertFalse(lay.is_linked_worktree)
+
+    def test_resolve_gitdir_backref_and_recover_worktree_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with TempGitRepo(root / "main_repo", ref_format="files") as repo:
+                # Direct `.git` dir override recovers main checkout root.
+                main_gd = repo.resolve_git_dir()
+                main_lay = discover_worktree_layout(main_gd)
+                self.assertEqual(
+                    recover_worktree_root(main_lay, override_gitdir=main_gd),
+                    repo.path.resolve(strict=False),
+                )
+
+                # Intact absolute linked worktree recovers checkout root.
+                wt_abs = repo.add_worktree(root / "wt_abs", branch="br-abs")
+                wt_abs_gd = Path(
+                    (wt_abs / ".git").read_text(encoding="utf-8").split(
+                        "gitdir:", 1)[1].strip()).resolve()
+                self.assertEqual(resolve_gitdir_backref(wt_abs_gd),
+                                 wt_abs.resolve(strict=False))
+                lay_abs = discover_worktree_layout(wt_abs_gd)
+                self.assertIsNone(lay_abs.worktree_root)
+                self.assertTrue(lay_abs.is_linked_worktree)
+                self.assertEqual(
+                    recover_worktree_root(lay_abs, override_gitdir=wt_abs_gd),
+                    wt_abs.resolve(strict=False),
+                )
+
+                # Intact `--relative-paths` linked worktree (UTF-8 path).
+                wt_rel = root / "wt_rel_täst_中文_🚀"
+                rel_proc = repo.git.run_git(
+                    [
+                        "worktree",
+                        "add",
+                        "--relative-paths",
+                        "-b",
+                        "br-rel",
+                        str(wt_rel),
+                        "HEAD",
+                    ],
+                    cwd=repo.path,
+                    check=False,
+                )
+                if rel_proc.returncode == 0:
+                    raw_rel = (wt_rel / ".git").read_text(
+                        encoding="utf-8").split("gitdir:", 1)[1].strip()
+                    wt_rel_gd = (wt_rel / raw_rel).resolve()
+                else:
+                    # Fallback for older Git versions lacking --relative-paths.
+                    wt_rel = repo.add_worktree(wt_rel, branch="br-rel")
+                    wt_rel_gd = Path(
+                        (wt_rel / ".git").read_text(encoding="utf-8").split(
+                            "gitdir:", 1)[1].strip()).resolve()
+                    (wt_rel / ".git").write_text(
+                        f"gitdir: {os.path.relpath(wt_rel_gd, wt_rel)}\n",
+                        encoding="utf-8",
+                    )
+                    (wt_rel_gd / "gitdir").write_text(
+                        f"{os.path.relpath(wt_rel / '.git', wt_rel_gd)}\n",
+                        encoding="utf-8",
+                    )
+                self.assertEqual(resolve_gitdir_backref(wt_rel_gd),
+                                 wt_rel.resolve(strict=False))
+                lay_rel = discover_worktree_layout(wt_rel_gd)
+                self.assertIsNone(lay_rel.worktree_root)
+                self.assertTrue(lay_rel.is_linked_worktree)
+                self.assertEqual(
+                    recover_worktree_root(lay_rel, override_gitdir=wt_rel_gd),
+                    wt_rel.resolve(strict=False),
+                )
+
+                # Forged backref (checkout `.git` points elsewhere) fails closed.
+                (wt_abs / ".git").write_text(f"gitdir: {wt_rel_gd}\n",
+                                             encoding="utf-8")
+                self.assertIsNone(resolve_gitdir_backref(wt_abs_gd))
+                self.assertEqual(
+                    recover_worktree_root(lay_abs, override_gitdir=wt_abs_gd),
+                    wt_abs_gd,
+                )
+
+                # Orphaned backref (checkout `.git` deleted) falls back to gitdir.
+                (wt_abs / ".git").unlink()
+                self.assertIsNone(resolve_gitdir_backref(wt_abs_gd))
+                self.assertEqual(
+                    recover_worktree_root(lay_abs, override_gitdir=wt_abs_gd),
+                    wt_abs_gd,
+                )
+
+            # `.repo/projects/` shared `objects/` recovery maps back to checkout.
+            ws = _make_repo_ws(root / "ws_shared_obj")
+            proj_wt = ws / "tools" / "shared"
+            proj_git = ws / ".repo" / "projects" / "tools" / "shared.git"
+            proj_git.parent.mkdir(parents=True)
+            with TempGitRepo(proj_wt, ref_format="files") as r_sh:
+                (proj_wt / ".git").rename(proj_git)
+                dot_git_dir = proj_wt / ".git"
+                dot_git_dir.mkdir()
+                os.symlink(proj_git / "objects", dot_git_dir / "objects")
+                lay_sh = discover_worktree_layout(proj_git)
+                self.assertEqual(
+                    recover_worktree_root(lay_sh, override_gitdir=proj_git),
+                    proj_wt.resolve(strict=False),
+                )
+
+            # Bare repo named `host/.git` (`core.bare = true`) stays bare.
+            bare_dot_git = root / "bare_host" / ".git"
+            bare_dot_git.parent.mkdir(parents=True)
+            r_bare = TempGitRepo(bare_dot_git, ref_format="files")
+            r_bare.git.run_git(["init", "--bare", str(bare_dot_git)],
+                               cwd=bare_dot_git.parent,
+                               check=True)
+            lay_bare_dot = discover_worktree_layout(bare_dot_git)
+            self.assertEqual(
+                recover_worktree_root(lay_bare_dot,
+                                      override_gitdir=bare_dot_git),
+                bare_dot_git.resolve(strict=False),
+            )
 
     def test_public_facade_exports_match_module_all(self) -> None:
         for sym in grs.__all__:

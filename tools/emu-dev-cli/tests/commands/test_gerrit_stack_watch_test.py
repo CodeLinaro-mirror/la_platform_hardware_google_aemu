@@ -91,7 +91,6 @@ from testlib.gerrit_fakes import (
 TOPIC = "emu-dev-cli-gerrit-stack-phase3"
 POLL = 60
 HOST = "https://googleplex-android-review.git.corp.google.com"
-# No Presubmit-Verified requirement, so the presubmit state comes from the labels alone.
 NEEDS_REVIEW = submit_requirements(review_enforcement="UNSATISFIED", code_review="UNSATISFIED")
 APPROVED = submit_requirements(review_enforcement="SATISFIED", code_review="SATISFIED")
 CONFLICT = {"mergeable": False, "conflicts": ["src/测试_🚀_é.py"]}
@@ -231,7 +230,6 @@ class StackWatchPingTest(WatchTestCase):
         self.assertEqual(len(ledger), 6)
         self.assertIn(PingLedger.key(HOST, 951, ERWIN), ledger)
 
-        # A rerun, even on a new patch set, does not ping the same reviewers again.
         client.changes[952] = _green(952, patch_set=2, parent_commit="sha_951_ps1", extra={"topic": TOPIC})
         rerun = _watch(client).execute(self._args(cl="952", once=True, ping_reviewers=True), ctx)
         self.assertTrue(rerun.ok)
@@ -283,7 +281,6 @@ class StackWatchPingTest(WatchTestCase):
             ),
         )
         self.assertEqual(result.data.query, {"mode": "topic", "input": TOPIC, "host": HOST})
-        # ag/965 has a -2, which needs the author, so the stack needs attention.
         self.assertEqual(result.data.outcome, OUTCOME_ATTENTION)
 
     def test_reviewers_who_cannot_get_a_dm_are_skipped_without_attention(self) -> None:

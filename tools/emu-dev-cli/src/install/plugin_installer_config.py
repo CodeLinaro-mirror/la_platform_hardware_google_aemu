@@ -16,9 +16,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import inspect
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
+import sys
 from typing import Any, Protocol
 
 _SIDECAR_IDS: tuple[str, ...] = ("aemu_harness_ui", "aemu_gerrit_ui")
@@ -45,14 +49,34 @@ def candidate_plugin_dirs_for_root(root: Path) -> list[Path]:
     ]
 
 
+def _accepts_kwarg(fn: Callable[..., Any], kwarg_name: str) -> bool:
+    """Returns True when `fn` accepts keyword argument `kwarg_name`."""
+    side_effect = getattr(fn, "side_effect", None)
+    if callable(side_effect) and not isinstance(side_effect, type):
+        return _accepts_kwarg(side_effect, kwarg_name)
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == kwarg_name and param.kind in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
 def find_bundled_plugin_source_dir(
     explicit_source_dir: Path | str | None,
     *,
     module_file: Path,
     home_dir: Path,
     cwd_fn: Callable[[], Path],
-    get_source_dir_fn: Callable[[str], str | None],
-    get_all_source_dirs_fn: Callable[[], Iterable[Any]],
+    get_source_dir_fn: Callable[..., str | None],
+    get_all_source_dirs_fn: Callable[..., Iterable[Any]],
 ) -> Path | None:
     """Locates the bundled `harness/plugin` directory from explicit or workspace roots."""
     if explicit_source_dir is not None:
@@ -60,8 +84,6 @@ def find_bundled_plugin_source_dir(
         if not explicit_str:
             return None
         for cand in candidate_plugin_dirs_for_root(Path(explicit_str)):
-            # Use lexists so broken-symlink or directory `plugin.json` entries
-            # reach strict validation.
             if os.path.lexists(cand / "plugin.json"):
                 return cand
         return None
@@ -78,16 +100,30 @@ def find_bundled_plugin_source_dir(
     except OSError:
         pass
 
+    pass_home_get = _accepts_kwarg(get_source_dir_fn, "home_dir")
     for branch in _KNOWN_BRANCHES:
         try:
-            branch_src = get_source_dir_fn(branch)
+            if pass_home_get:
+                try:
+                    branch_src = get_source_dir_fn(branch, home_dir=home_dir)
+                except TypeError:
+                    branch_src = get_source_dir_fn(branch)
+            else:
+                branch_src = get_source_dir_fn(branch)
         except Exception:
             branch_src = None
         if branch_src:
             candidates.extend(candidate_plugin_dirs_for_root(Path(branch_src)))
 
     try:
-        for entry in get_all_source_dirs_fn():
+        if _accepts_kwarg(get_all_source_dirs_fn, "home_dir"):
+            try:
+                entries = get_all_source_dirs_fn(home_dir=home_dir)
+            except TypeError:
+                entries = get_all_source_dirs_fn()
+        else:
+            entries = get_all_source_dirs_fn()
+        for entry in entries:
             src_str = entry.get("path") if isinstance(entry, dict) else entry
             if src_str and isinstance(src_str, str):
                 candidates.extend(candidate_plugin_dirs_for_root(Path(src_str)))
@@ -135,5 +171,42 @@ def enable_plugin_and_sidecar_in_config(
                 entry["enabled"] = True
         fs.write_text(config_json, json.dumps(data, indent=2) + "\n")
     except (OSError, ValueError, TypeError, RecursionError):
-        # Best-effort so a corrupt or read-only user config never fails install.
         pass
+
+
+def uninstall_plugin_entry(dest_dir: Path, fs: Any) -> dict[str, Any]:
+    """Removes installed plugin directory or symlink without following links."""
+    try:
+        st = fs.lstat(dest_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        return {"removed": False, "plugin_dir": str(dest_dir)}
+    if stat.S_ISLNK(st.st_mode):
+        fs.unlink(dest_dir)
+        return {"removed": True, "plugin_dir": str(dest_dir)}
+    if stat.S_ISDIR(st.st_mode):
+        fs.rmtree(dest_dir)
+        return {"removed": True, "plugin_dir": str(dest_dir)}
+    return {"removed": False, "plugin_dir": str(dest_dir)}
+
+
+def resolve_emu_dev_cli_command_for_home(
+    home_dir: Path,
+    *,
+    module_file: Path,
+) -> str:
+    """Resolves the best executable command for invoking `emu-dev-cli`."""
+    which_bin = shutil.which("emu-dev-cli")
+    if which_bin:
+        return which_bin
+    for rel in (
+            ".android/bin/emu-dev-cli",
+            ".local/bin/emu-dev-cli",
+            ".android/emu-dev-cli/emu-dev-cli",
+    ):
+        candidate = home_dir / rel
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    main_py = module_file.parents[1] / "__main__.py"
+    if main_py.is_file():
+        return f"{sys.executable} {main_py}"
+    return "emu-dev-cli"

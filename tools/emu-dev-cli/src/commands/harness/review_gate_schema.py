@@ -261,8 +261,6 @@ def _normalize_blob_lines(
         if tok.kind == "asi_semi":
             continue
         if tok.line != tok.end_line:
-            # Tag spanned lines with spanning opaque kind so literals never
-            # collide with preprocessor/cgo blocks or raw-fallback blobs.
             tag = tok.opaque_kind or tok.kind
             for ln_i in range(max(0, tok.line - 1), min(count, tok.end_line)):
                 multi.setdefault(ln_i, set()).add(tag)

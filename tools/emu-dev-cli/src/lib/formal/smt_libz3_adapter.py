@@ -36,8 +36,6 @@ __FORBIDDEN_DOTTED_IMPORTS__: Final[tuple[str,
                                           ...]] = ("lib.formal.toolchains",)
 
 _ERR_CB_TYPE: Any = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int)
-# Serializes Z3 global `gparams` mutations (`memory_max_size` / `rlimit`)
-# alongside `Z3_eval_smtlib2_string` in the same process.
 _GLOBAL_PARAM_LOCK: Final[threading.Lock] = threading.Lock()
 
 _REQUIRED_SYMBOLS: Final[tuple[str, ...]] = (
@@ -345,7 +343,6 @@ class LibZ3Adapter:
             ctx_alive = [True]
             interrupted = [False]
             callback_errors: list[int] = []
-            # Pin the CFUNCTYPE callback until after `Z3_del_context`.
             err_cb: Any = _ERR_CB_TYPE(
                 lambda _c, code: callback_errors.append(int(code)))
             timer: threading.Timer | None = None
@@ -368,7 +365,6 @@ class LibZ3Adapter:
                 with ctx_lock:
                     ctx_alive[0] = False
                     lib.Z3_del_context(ctx)
-                # Keep `err_cb` alive past `Z3_del_context` so GC cannot race C.
                 _ = err_cb
         return LibZ3EvalResult(
             stdout=raw_out,

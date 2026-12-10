@@ -109,7 +109,6 @@ def discover_recent_minidumps(
         seen_real.add(real_base)
         try:
             for root, dirs, files in os.walk(base_dir):
-                # Limit recursion depth to avoid scanning deep unrelated temp trees
                 rel_depth = os.path.relpath(root, base_dir).count(os.sep)
                 if rel_depth >= 3:
                     dirs[:] = []

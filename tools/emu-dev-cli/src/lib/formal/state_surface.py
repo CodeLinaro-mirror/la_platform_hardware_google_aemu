@@ -200,7 +200,6 @@ def _analyze_single_file(
     canonical_path = span.canonical_path
     old_label = span.old_path or canonical_path
 
-    # Step 1: Subtree-scoped verifier self-modification screen (before filters).
     is_self_mod = (boundary.matches(span.old_path) or
                    boundary.matches(span.new_path))
     is_code_or_wf = (is_code_or_workflow_path(span.old_path) or
@@ -208,20 +207,16 @@ def _analyze_single_file(
     if is_self_mod and not is_code_or_wf:
         return _make_self_mod_decision(span, canonical_path)
 
-    # Step 2: Tier A non-code / non-workflow extension screen.
     if not is_code_or_wf:
         return _fast_skip(span, canonical_path, "non_code_non_workflow_path",
                           "tier_a")
 
-    # Step 3: Pure empty-line-delta screen (never skips `-`, binary, dels,
-    # renames, or copies).
     if (not is_self_mod and not span.is_binary and
             not span.pre_removed_lines and not span.post_added_lines and
             not span.is_deletion and not span.is_addition and
             not span.is_rename and not span.is_copy):
         return _fast_skip(span, canonical_path, "empty_line_delta", "tier_a")
 
-    # Step 4: Tier B third_party/prebuilts and non-protected test-only paths.
     non_null_paths = tuple(p for p in (span.old_path, span.new_path) if p)
     if not is_self_mod and all(
             is_third_party_or_prebuilt(p) for p in non_null_paths):
@@ -230,10 +225,6 @@ def _analyze_single_file(
     if not is_self_mod and all(is_test_path(p) for p in non_null_paths):
         return _fast_skip(span, canonical_path, "test_only_path", "tier_b")
 
-    # Step 5: Full-image token normalizer fast-skip (<= 1 MiB).
-    # Moving or copying token-identical stateful code into or out of an
-    # exempted test/third_party/prebuilts path alters the production state
-    # surface and must fall through to Step 7 rather than fast-skipping.
     pair = _verify_pair_against_hunk_lines(
         reader.read_pair(span.old_path, span.new_path),
         span,
@@ -250,7 +241,6 @@ def _analyze_single_file(
         return _fast_skip(span, canonical_path, "token_normalized_equivalent",
                           "tier_b")
 
-    # Step 6: Pure LOG(...) / UI error-string wording fast-skip (Tier B).
     if (not is_self_mod and not crossed_boundary and not pair.oversize_blob and
             not pair.read_error and is_pure_log_wording_edit(
                 rel_path=canonical_path,
@@ -268,7 +258,6 @@ def _analyze_single_file(
             fallback_reason=fallback_reason,
         )
 
-    # Step 7: Two-ring per-hunk detection + companion/sibling checks.
     is_workflow = (is_workflow_spec_path(span.new_path) or
                    is_workflow_spec_path(span.old_path))
     ring, tokens, companions, stateful_hunks, fail_closed_detail = (

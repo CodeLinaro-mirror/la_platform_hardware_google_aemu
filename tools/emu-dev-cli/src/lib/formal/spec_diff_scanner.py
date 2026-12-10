@@ -139,12 +139,9 @@ def _has_sibling_tla(
                     sha, f"{stem}{ext}", encoding_errors="replace") is not None:
                 return True
         except (BlobTooLargeError, PathContainmentError):
-            # Fail closed on oversized/uncontained .tla so .cfg is screened.
             return True
         except CommitFileProviderError as exc:
             if exc.error_code == "COMMIT_NOT_FOUND":
-                # Missing/unresolvable commit ref has no sibling .tla; propagate
-                # real git/decode errors instead of masking them as absent.
                 return False
             raise
     return False

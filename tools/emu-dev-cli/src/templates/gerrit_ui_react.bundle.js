@@ -704,6 +704,47 @@
       }
     );
   }
+  var AI_QUICK_PROMPT_CHIP_DEFS = Object.freeze([
+    {
+      key: "how",
+      label: "/how",
+      title: "Ask Agent to explain how this CL works end-to-end",
+      buildPrompt: (num) => `/how Explain how ag/${num} works end-to-end: entry points, control flow, data flow, and key callers.`
+    },
+    {
+      key: "why",
+      label: "/why",
+      title: "Ask Agent why this CL was designed this way",
+      buildPrompt: (num) => `/why Explain why ag/${num} was designed this way: motivation, history, linked bugs, and constraints.`
+    },
+    {
+      key: "blast-radius",
+      label: "/blast-radius",
+      title: "Ask Agent to trace callers, subsystems, and impact scope",
+      buildPrompt: (num) => `/blast-radius Trace the blast radius of ag/${num}: affected callers, subsystems, rollout risks, and untouched paths.`
+    },
+    {
+      key: "statechart",
+      label: "Show Statechart / Invariants",
+      title: "Ask Agent to summarize state transitions and invariants",
+      buildPrompt: (num) => `Show the statechart, state transitions, and key invariants introduced or relied upon by ag/${num}.`
+    }
+  ]);
+  function AiQuickPromptChipsBar(props) {
+    let safeNum = Number(props.num);
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-quick-prompt-chips", role: "group", "aria-label": "Quick analysis prompts", children: AI_QUICK_PROMPT_CHIP_DEFS.map((chip) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "ai-intangibles-btn ai-quick-chip-btn",
+        "data-chip-key": chip.key,
+        onClick: `openAiQuickPromptChip(${safeNum}, '${chip.key}')`,
+        title: chip.title,
+        children: chip.label
+      },
+      chip.key
+    )) });
+  }
   function CommitAiAnalysisPanel(props) {
     let {
       num,
@@ -714,12 +755,27 @@
       analyzedByLdap = "",
       shared = !1,
       bottomLineHtml = "",
+      inYourOwnWordsHtml = "",
       underlyingProblemHtml = "",
       chosenSolutionHtml = "",
+      blastRadiusHtml = "",
+      stateMachineDeltaHtml = "",
+      swarmStatus = null,
+      formalGateFailed = !1,
+      formalGateDegraded = !1,
+      formalGateMode = "",
+      formalGateReason = "",
+      wouldBlockUnderEnforce = !1,
       tradeoffsHtmlList = [],
       alternativesCount = 0,
       alternativesCardsHtml = ""
-    } = props;
+    } = props, effectiveSwarm = swarmStatus || (!!(formalGateFailed || formalGateDegraded || formalGateMode || formalGateReason || wouldBlockUnderEnforce) ? {
+      verified_mode: formalGateMode || void 0,
+      formal_gate_failed: formalGateFailed || void 0,
+      formal_gate_degraded: formalGateDegraded || void 0,
+      formal_gate_reason: formalGateReason || void 0,
+      would_block_under_enforce: wouldBlockUnderEnforce || void 0
+    } : null), gateMeta = resolveFormalGateMeta(effectiveSwarm);
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
       "div",
       {
@@ -731,6 +787,7 @@
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-head-left", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "ai-intangibles-title", children: `\u{1F9E0} Problem & Alternatives \xB7 ag/${num}` }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `ai-scope-badge tone-${scopeTone}`, children: `${scopeIcon} ${scopeLabel}` }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "pg-formal-gate-slot", "data-formal-gate-cl": String(num), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateBadge, { sw: effectiveSwarm }) }),
               analyzedByLdap || shared ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
                 "span",
                 {
@@ -773,7 +830,19 @@
             ] })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-body", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "div",
+              {
+                className: "pg-formal-gate-banner-slot",
+                "data-formal-gate-banner-cl": String(num),
+                children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateStatusBanner, { meta: gateMeta })
+              }
+            ),
             bottomLineHtml ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-bottom-line", dangerouslySetInnerHTML: { __html: bottomLineHtml } }) : null,
+            inYourOwnWordsHtml ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-box ai-intangibles-own-words", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-intangibles-box-label", children: "In Your Own Words" }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { dangerouslySetInnerHTML: { __html: inYourOwnWordsHtml } })
+            ] }) : null,
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-grid", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-box", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-intangibles-box-label", children: "Underlying Problem" }),
@@ -783,8 +852,17 @@
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-intangibles-box-label", children: "Chosen Solution & Tradeoffs" }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { dangerouslySetInnerHTML: { __html: chosenSolutionHtml } }),
                 tradeoffsHtmlList.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "ai-tradeoff-list", children: tradeoffsHtmlList.map((itemHtml, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { dangerouslySetInnerHTML: { __html: itemHtml } }, idx)) }) : null
-              ] })
+              ] }),
+              blastRadiusHtml ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-box ai-intangibles-blast-radius", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-intangibles-box-label", children: "Blast Radius" }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { dangerouslySetInnerHTML: { __html: blastRadiusHtml } })
+              ] }) : null,
+              stateMachineDeltaHtml ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "ai-intangibles-box ai-intangibles-state-delta", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-intangibles-box-label", children: "State Machine Delta" }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { dangerouslySetInnerHTML: { __html: stateMachineDeltaHtml } })
+              ] }) : null
             ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AiQuickPromptChipsBar, { num }),
             alternativesCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "ai-alt-section-title", children: `Alternative Solutions (${alternativesCount})` }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -800,21 +878,100 @@
       }
     );
   }
+  var PASSING_VERIFIED_MODES = /* @__PURE__ */ new Set([
+    "state_transition_proof",
+    "equivalence_proof",
+    "verified",
+    "not_state_mutating",
+    "stateless_fast_skip"
+  ]), FAILED_VERIFIED_MODES = /* @__PURE__ */ new Set([
+    "failed_counterexample",
+    "rejected"
+  ]), DEGRADED_VERIFIED_MODES = /* @__PURE__ */ new Set([
+    "inconclusive_boundary",
+    "advisory_unverified"
+  ]), FAILED_STATUS_VALUES = /* @__PURE__ */ new Set([
+    "failed",
+    "rejected",
+    "failed_counterexample"
+  ]);
+  function resolveFormalGateMeta(sw) {
+    let receipt = sw && sw.formal_proof_receipt ? sw.formal_proof_receipt : null, verifiedMode = String(
+      sw && sw.verified_mode || receipt && receipt.verified_mode || ""
+    ).trim().toLowerCase(), statusVal = String(receipt && receipt.status || "").trim().toLowerCase(), wouldBlock = !!(sw && sw.would_block_under_enforce === !0 || receipt && receipt.would_block_under_enforce === !0), explicitFailed = !!(sw && sw.formal_gate_failed === !0 || receipt && receipt.failed === !0 || FAILED_VERIFIED_MODES.has(verifiedMode) || FAILED_STATUS_VALUES.has(statusVal)), explicitDegraded = !!(sw && sw.formal_gate_degraded === !0 || receipt && receipt.degraded === !0 || DEGRADED_VERIFIED_MODES.has(verifiedMode) || statusVal === "degraded"), reason = String(
+      sw && sw.formal_gate_reason || receipt && receipt.degraded_reason || ""
+    ).trim(), hasReceipt = !!(receipt || verifiedMode || explicitFailed || explicitDegraded || wouldBlock || sw && sw.state === "formal_receipt"), isFailed = explicitFailed, isVerified = !!(hasReceipt && !isFailed && !explicitDegraded && !wouldBlock && PASSING_VERIFIED_MODES.has(verifiedMode)), isDegraded = !!(hasReceipt && !isFailed && !isVerified), parts = [];
+    return verifiedMode ? parts.push(`mode: ${verifiedMode}`) : isDegraded && parts.push("mode: unverified"), wouldBlock && parts.push("would block under ENFORCE"), reason && parts.push(reason), {
+      hasReceipt,
+      verifiedMode,
+      isVerified,
+      isDegraded,
+      isFailed,
+      wouldBlock,
+      reason,
+      title: parts.join(" \xB7 ") || "Formal State Gate status"
+    };
+  }
+  function FormalGateBadge(props) {
+    let meta = resolveFormalGateMeta(props.sw);
+    return meta.hasReceipt ? meta.isFailed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "span",
+      {
+        className: "slot slot-swarm-failed",
+        "data-formal-gate": "failed",
+        title: meta.title,
+        children: "\u2715 [Formal State Gate: FAILED]"
+      }
+    ) : meta.isDegraded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "span",
+      {
+        className: "slot slot-swarm-degraded",
+        "data-formal-gate": "degraded",
+        title: meta.title,
+        children: "\u26A0 [Formal State Gate: DEGRADED]"
+      }
+    ) : null : null;
+  }
+  function FormalGateStatusBanner(props) {
+    let { meta } = props;
+    if (!meta.isFailed && !meta.isDegraded) return null;
+    let cls = meta.isFailed ? "formal-gate-banner is-failed" : "formal-gate-banner is-degraded", label = meta.isFailed ? "\u2715 [Formal State Gate: FAILED]" : "\u26A0 [Formal State Gate: DEGRADED]";
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: cls, role: "status", "data-formal-gate": meta.isFailed ? "failed" : "degraded", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: label }),
+      meta.verifiedMode ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "formal-gate-meta", children: meta.verifiedMode }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "formal-gate-meta", children: "unverified" }),
+      meta.wouldBlock ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "formal-gate-meta is-block", children: "would block under ENFORCE" }) : null,
+      meta.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "formal-gate-reason", children: meta.reason }) : null
+    ] });
+  }
   function ClSwarmBadge(props) {
     let { sw, elapsedSec = 0 } = props;
     if (!sw) return null;
+    let gateMeta = resolveFormalGateMeta(sw), gateBadge = gateMeta.isDegraded || gateMeta.isFailed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateBadge, { sw }) : null;
     if (sw.state === "running") {
-      let done = Number(sw.completed_specialists || 0), total = Number(sw.total_specialists || 8);
-      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "slot slot-swarm-running", children: [
+      let done = Number(sw.completed_specialists || 0), total = Number(sw.total_specialists || 8), runSpan = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "slot slot-swarm-running", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "swarm-spinner" }),
         ` Review Swarm \xB7 ${done}/${total} (${elapsedSec}s)`
       ] });
+      return gateBadge ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        runSpan,
+        " ",
+        gateBadge
+      ] }) : runSpan;
     }
     if (sw.state === "completed") {
-      let findings = Number(sw.total_findings || (sw.findings ? sw.findings.length : 0)), wall = sw.wall_clock_sec ? `${Number(sw.wall_clock_sec).toFixed(1)}s` : "done";
-      return findings === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "slot slot-swarm-clean", children: `\u2713 Swarm Clean (${wall})` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "slot slot-swarm-findings", children: `\u2605 Swarm: ${findings} finding${findings === 1 ? "" : "s"} (${wall})` });
+      let findings = Number(sw.total_findings || (sw.findings ? sw.findings.length : 0)), wall = sw.wall_clock_sec ? `${Number(sw.wall_clock_sec).toFixed(1)}s` : "done", doneSpan = findings === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "slot slot-swarm-clean", children: `\u2713 Swarm Clean (${wall})` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "slot slot-swarm-findings", children: `\u2605 Swarm: ${findings} finding${findings === 1 ? "" : "s"} (${wall})` });
+      return gateBadge ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        doneSpan,
+        " ",
+        gateBadge
+      ] }) : doneSpan;
     }
-    return null;
+    if (sw.state === "formal_receipt") {
+      if (gateBadge) return gateBadge;
+      if (gateMeta.isVerified)
+        return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "slot slot-swarm-clean", "data-formal-gate": "verified", title: gateMeta.title, children: `\u2713 Formal: ${gateMeta.verifiedMode}` });
+    }
+    return gateBadge;
   }
   function SpecialistChips(props) {
     let { agents, isRunning = !1, defaultSpecialists = [] } = props, list = Array.isArray(agents) && agents.length > 0 ? agents : defaultSpecialists;
@@ -873,6 +1030,7 @@
   function CommitSwarmPanel(props) {
     let { clNum, sw, elapsedSec = 0, defaultSpecialists = [] } = props;
     if (!sw) return null;
+    let gateMeta = resolveFormalGateMeta(sw);
     if (sw.state === "running") {
       let done = Number(sw.completed_specialists || 0), total = Math.max(1, Number(sw.total_specialists || 8)), pct = Math.min(96, Math.max(10, Math.round(done / total * 88) + 8)), phaseLabel = sw.phase === "auditing" ? `Auditing Diff in Parallel \xB7 ${done}/${total} Specialists Done \xB7 ${elapsedSec}s` : `Preparing Bundle & Launching 8 Specialists \xB7 ${done}/${total} \xB7 ${elapsedSec}s`;
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "swarm-live-panel", children: [
@@ -884,6 +1042,7 @@
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: "11.5px", fontWeight: 600, color: "var(--g-muted)" }, children: phaseLabel })
         ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateStatusBanner, { meta: gateMeta }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "swarm-specialist-grid", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           SpecialistChips,
           {
@@ -895,7 +1054,7 @@
       ] });
     }
     if (sw.state === "completed") {
-      let findings = Array.isArray(sw.findings) ? sw.findings : [], fCnt = Number(sw.total_findings != null ? sw.total_findings : findings.length), wall = sw.wall_clock_sec ? `${Number(sw.wall_clock_sec).toFixed(1)}s` : "", speedup = sw.parallel_speedup ? ` \xB7 ${Number(sw.parallel_speedup).toFixed(2)}x parallel speedup` : "", cleanCls = fCnt === 0 ? "completed-clean" : "", headline = fCnt === 0 ? "\u2713 8-Specialist Review Swarm Clean (0 findings)" : `\u2605 8-Specialist Review Swarm Complete \xB7 ${fCnt} Verified Finding${fCnt === 1 ? "" : "s"}`, headColor = fCnt === 0 ? "#96d9ab" : "#d2c4f0";
+      let findings = Array.isArray(sw.findings) ? sw.findings : [], fCnt = Number(sw.total_findings != null ? sw.total_findings : findings.length), wall = sw.wall_clock_sec ? `${Number(sw.wall_clock_sec).toFixed(1)}s` : "", speedup = sw.parallel_speedup ? ` \xB7 ${Number(sw.parallel_speedup).toFixed(2)}x parallel speedup` : "", cleanCls = fCnt === 0 && !gateMeta.isDegraded && !gateMeta.isFailed ? "completed-clean" : "", headline = fCnt === 0 ? "\u2713 8-Specialist Review Swarm Clean (0 findings)" : `\u2605 8-Specialist Review Swarm Complete \xB7 ${fCnt} Verified Finding${fCnt === 1 ? "" : "s"}`, headColor = fCnt === 0 ? gateMeta.isFailed ? "#fecaca" : gateMeta.isDegraded ? "#fde68a" : "#96d9ab" : "#d2c4f0";
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `swarm-live-panel ${cleanCls}`, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "swarm-panel-header", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
@@ -921,6 +1080,7 @@
             )
           ] })
         ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateStatusBanner, { meta: gateMeta }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "swarm-specialist-grid", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           SpecialistChips,
           {
@@ -930,6 +1090,13 @@
           }
         ) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SwarmFindingsList, { clNum, findings })
+      ] });
+    }
+    if (sw.state === "formal_receipt" && gateMeta.hasReceipt) {
+      let stateCls = gateMeta.isFailed ? "formal-failed" : gateMeta.isDegraded ? "formal-degraded" : "completed-clean";
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `swarm-live-panel ${stateCls}`, "data-formal-gate-panel": "true", children: [
+        gateMeta.isVerified ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "swarm-panel-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { style: { color: "#96d9ab" }, children: `\u2713 Formal State Gate Verified \xB7 ${gateMeta.verifiedMode}` }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateStatusBanner, { meta: gateMeta }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "swarm-specialist-grid", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AiQuickPromptChipsBar, { num: clNum }) })
       ] });
     }
     return null;
@@ -1225,6 +1392,12 @@
   }
   function renderClSwarmBadgeHtml(sw, elapsedSec = 0) {
     return sw ? renderReactToHtml(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ClSwarmBadge, { sw, elapsedSec })) : "";
+  }
+  function renderFormalGateBadgeHtml(sw) {
+    return sw ? renderReactToHtml(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateBadge, { sw })) : "";
+  }
+  function renderFormalGateStatusBannerHtml(sw) {
+    return sw ? renderReactToHtml(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(FormalGateStatusBanner, { meta: resolveFormalGateMeta(sw) })) : "";
   }
   function renderSpecialistChipsHtml(agents, isRunning = !1, defaultSpecialists = []) {
     return renderReactToHtml(
@@ -6462,10 +6635,13 @@
     QueueBatchSelectStrip,
     QueueFilterBanner,
     SidebarHydratingPill,
+    AI_QUICK_PROMPT_CHIP_DEFS,
     AiAnalysisStatusBanner,
     AiAlternativeCard,
+    AiQuickPromptChipsBar,
     CommitAiAnalysisPanel,
     ClSwarmBadge,
+    FormalGateBadge,
     SpecialistChips,
     SwarmFindingsList,
     CommitSwarmPanel,
@@ -6532,6 +6708,8 @@
     renderAiAlternativeCardHtml,
     renderCommitAiAnalysisPanelHtml,
     renderClSwarmBadgeHtml,
+    renderFormalGateBadgeHtml,
+    renderFormalGateStatusBannerHtml,
     renderSpecialistChipsHtml,
     renderSwarmFindingsListHtml,
     renderCommitSwarmPanelHtml,

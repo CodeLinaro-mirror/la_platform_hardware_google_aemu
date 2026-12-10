@@ -24,8 +24,6 @@ from core.errors import FormalGateError
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Must stay ordered longest-prefix-first so e.g. `<=>` matches ahead of `<=`,
-# `|->` ahead of `->`, and `<->` ahead of `<-`.
 _MULTI_CHAR_OPS: Final[tuple[str, ...]] = (
     "|->",
     "<=>",

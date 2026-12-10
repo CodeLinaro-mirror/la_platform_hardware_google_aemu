@@ -271,13 +271,10 @@ def split_raw_gerrit_path(
     if any(seg == "" for seg in parts):
         return (None,
                 f"Empty path segment ('//' or trailing '/') in {raw_path!r}.")
-    # Strip at most one optional leading literal `/a/` auth prefix.
     if parts[0] == "a":
         parts = parts[1:]
         if not parts:
             return (None, "Empty Gerrit REST mutation path '/a'.")
-    # Audit every raw segment structurally BEFORE length/template matching so
-    # traversal, `%25`, `%00`, `%5c`, or malformed `%` fail closed everywhere.
     for raw_seg in parts:
         _, err = validate_and_decode_segment(raw_seg, allow_encoded_slash=True)
         if err is not None:

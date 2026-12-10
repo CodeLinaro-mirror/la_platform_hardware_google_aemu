@@ -102,8 +102,6 @@ class StampSensitivityCompletenessAndStatusParityTest(unittest.TestCase):
             pb_stamp.UPSTREAM_MANIFEST_RELPATH,
             pb_stamp.FIRST_PARTY_SHARED_MANIFEST_RELPATH,
         }
-        # Files digested inside UPSTREAM.json / first_party_shared_manifest.json
-        # are transitively covered because both manifests' raw bytes are hashed.
         for manifest_rel in (
                 pb_stamp.UPSTREAM_MANIFEST_RELPATH,
                 pb_stamp.FIRST_PARTY_SHARED_MANIFEST_RELPATH,
@@ -325,7 +323,6 @@ class StampSensitivityCompletenessAndStatusParityTest(unittest.TestCase):
         )
         self.assertNotEqual(s1, s2)
 
-        # Non-matching extension under ui/gerrit/styles does NOT affect stamp.
         v_files[v_cli / "ui" / "gerrit" / "styles" / "ignore.txt"] = b"skip-2"
         s3 = pb.compute_expected_plugin_stamp(
             v_src,

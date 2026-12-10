@@ -148,7 +148,6 @@ class ParsersAndPathHelpersTest(unittest.TestCase):
         self.assertFalse(is_test_filename("pkg/foo_test.py"))
 
     def test_strip_clike_comments_edge_cases(self) -> None:
-        # Keeps strings, triple-quoted Kotlin strings, nested block comments.
         kt = ('val a = """/* keep */ // keep"""\n'
               'val b = "hello // keep"\n'
               '/* outer /* inner */ still outer\nline2 */\n'
@@ -164,7 +163,6 @@ class ParsersAndPathHelpersTest(unittest.TestCase):
         self.assertNotIn("trailing comment", cleaned)
         self.assertIn("unterminated", cleaned)
 
-        # Backslash escape and newline break inside single/double quotes.
         esc = 'a = "hi\\"//not"\n// real\nb = `raw\\`\n// after`'
         out_ts = strip_clike_comments(esc,
                                       allow_backtick_strings=True,
@@ -173,7 +171,6 @@ class ParsersAndPathHelpersTest(unittest.TestCase):
         self.assertNotIn("real", out_ts)
         self.assertIn("// after", out_ts)
 
-        # Go raw backticks do NOT escape closing backtick with backslash.
         go_raw = 'p := `C:\\dir\\` // drop comment\nimport "pkg/a"'
         out_go = strip_clike_comments(go_raw,
                                       allow_backtick_strings=True,
@@ -181,7 +178,6 @@ class ParsersAndPathHelpersTest(unittest.TestCase):
         self.assertNotIn("drop comment", out_go)
         self.assertIn('import "pkg/a"', out_go)
 
-        # C++17 digit separators must not start a fake char literal.
         cpp = "int n = 1'000; // comment\n#include \"real.h\"\n"
         out_cpp = strip_clike_comments(cpp,
                                        allow_backtick_strings=False,
@@ -210,7 +206,6 @@ class ParsersAndPathHelpersTest(unittest.TestCase):
                 PythonImportSpec(0, "late_mod"),
             ),
         )
-        # Verify frozen PythonImportSpec and syntax-error regex fallback.
         with self.assertRaises(FrozenInstanceError):
             specs[0].module = "mutated"  # type: ignore[misc]
         broken = ("from __future__ import annotations\n"
@@ -305,7 +300,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertIsNone(view.read_text("missing.py"))
         with self.assertRaises(TypeError):
             view.blob_oids["a.py"] = "bad"  # type: ignore[index]
-        # Explicit blob OIDs and default _read_none path.
         v_oid = TreeSnapshotView.from_texts({"a.py": "hi"},
                                             blob_oids={"a.py": "AABB"})
         self.assertEqual(v_oid.blob_oids["a.py"], "aabb")
@@ -339,8 +333,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertEqual(idx_root.ancestor_roots("a.py"), ("",))
 
     def test_python_nested_build_bazel_import_priority_order(self) -> None:
-        # Exact `BUILD.bazel` `imports = ["src", ".", "workflows"]` priority:
-        # pkg_dir/src -> pkg_dir/. -> pkg_dir/workflows -> root src -> . -> wf.
         base_files = {
             "tools/emu-dev-cli/BUILD.bazel": "",
             "tools/emu-dev-cli/src/lib/entry.py":
@@ -380,7 +372,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertIn("tools/emu-dev-cli/src/pkg/__init__.py", deps)
         self.assertIn("tools/emu-dev-cli/src/pkg/sub.py", deps)
 
-        # Drop pkg_dir/src/shared.py -> pkg_dir/shared.py (`.`) wins.
         f2 = dict(base_files)
         del f2["tools/emu-dev-cli/src/shared.py"]
         r2 = ImportSpecifierResolver(TreeSnapshotView.from_texts(f2))
@@ -389,7 +380,6 @@ class IndexAndResolutionTest(unittest.TestCase):
                                      PythonImportSpec(0, "shared")),
             ("tools/emu-dev-cli/shared.py",),
         )
-        # Drop pkg_dir/shared.py -> pkg_dir/workflows/shared.py wins.
         del f2["tools/emu-dev-cli/shared.py"]
         r3 = ImportSpecifierResolver(TreeSnapshotView.from_texts(f2))
         self.assertEqual(
@@ -397,7 +387,6 @@ class IndexAndResolutionTest(unittest.TestCase):
                                      PythonImportSpec(0, "shared")),
             ("tools/emu-dev-cli/workflows/shared.py",),
         )
-        # Drop pkg_dir/workflows/shared.py -> repo-root src/shared.py wins.
         del f2["tools/emu-dev-cli/workflows/shared.py"]
         r4 = ImportSpecifierResolver(TreeSnapshotView.from_texts(f2))
         self.assertEqual(
@@ -405,7 +394,6 @@ class IndexAndResolutionTest(unittest.TestCase):
                                      PythonImportSpec(0, "shared")),
             ("src/shared.py",),
         )
-        # `.pyi` fallback & empty module resolution.
         r_pyi = ImportSpecifierResolver(
             TreeSnapshotView.from_texts({"stub.pyi": "def f(): ...\n"}))
         self.assertEqual(
@@ -450,11 +438,11 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertEqual(
             set(res.dependency_paths),
             {
-                "emu/src/foo.hh",  # hop 1 companion
-                "emu/libs/base/include/goldfish/state.h",  # hop 1 include
-                "emu/src/state_types.inl",  # hop 2
-                "emu/include/emu_inc.hpp",  # hop 2
-                "emu/src/deep_hop3.inc",  # hop 3
+                "emu/src/foo.hh",
+                "emu/libs/base/include/goldfish/state.h",
+                "emu/src/state_types.inl",
+                "emu/include/emu_inc.hpp",
+                "emu/src/deep_hop3.inc",
             },
         )
         self.assertNotIn("emu/src/beyond_hop4.h", res.dependency_paths)
@@ -505,13 +493,13 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertEqual(
             set(res.dependency_paths),
             {
-                "ui/barrel/index.ts",  # hop 1
-                "ui/widget.tsx",  # hop 1 (.js -> .tsx remap)
-                "ui/view.tsx",  # hop 1 (.jsx -> .tsx remap)
-                "ui/sub/index.tsx",  # hop 1 (trailing slash dir index)
-                "ui/data.ts",  # hop 1 (exact match)
-                "ui/barrel/Base128Stream.ts",  # hop 2 barrel re-export
-                "ui/barrel/wire_defs.d.ts",  # hop 3 .d.ts resolution
+                "ui/barrel/index.ts",
+                "ui/widget.tsx",
+                "ui/view.tsx",
+                "ui/sub/index.tsx",
+                "ui/data.ts",
+                "ui/barrel/Base128Stream.ts",
+                "ui/barrel/wire_defs.d.ts",
             },
         )
         resolver = ImportSpecifierResolver(view)
@@ -558,7 +546,6 @@ class IndexAndResolutionTest(unittest.TestCase):
                 "pkg/src/com/acme/wild/Alpha.kt",
             }),
         )
-        # Edge case empty/wildcard resolver lookups.
         r = ImportSpecifierResolver(view)
         self.assertEqual(r.resolve_jvm_import("a.kt", "").targets, ())
         self.assertEqual(r.resolve_jvm_import("a.kt", ".*").targets, ())
@@ -586,8 +573,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         }
         view = TreeSnapshotView.from_texts(files)
         deps = stateful_dependency_paths(view, ["svc/cmd/main.go"])
-        # Note: external "github.com/pkg/errors" must NOT match unrelated
-        # single-leaf directory "internal/errors/err.go".
         self.assertEqual(
             deps,
             frozenset({
@@ -606,7 +591,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertEqual(r.resolve_go_import("caller.go", "").targets, ())
 
     def test_same_directory_siblings_cap_and_fail_closed_marker(self) -> None:
-        # Exactly MAX_PACKAGE_SIBLINGS (64) other siblings -> NOT exceeded.
         files_64 = {
             f"pkg/S{i:03d}.kt": f"class S{i:03d}\n"
             for i in range(MAX_PACKAGE_SIBLINGS + 1)
@@ -618,7 +602,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         self.assertEqual(len(res_64.dependency_paths), MAX_PACKAGE_SIBLINGS)
         self.assertNotIn(DEP_CAP_EXCEEDED, res_64.paths_with_markers)
 
-        # Adding sibling #65 -> triggers fail-closed DEP_CAP_EXCEEDED!
         files_65 = dict(files_64)
         files_65["pkg/S065.kt"] = "class S065 // v1\n"
         view_65_v1 = TreeSnapshotView.from_texts(files_65)
@@ -632,8 +615,6 @@ class IndexAndResolutionTest(unittest.TestCase):
                                              include_cap_marker=False)
         self.assertNotIn(DEP_CAP_EXCEEDED, deps_raw)
 
-        # Digest distinguishes uncapped vs capped, AND changes when the 65th
-        # sibling beyond the cap changes!
         d_64 = dependency_tree_digest(view_64, ["pkg/S000.kt"])
         info_65_v1 = dependency_tree_digest_info(view_65_v1, ["pkg/S000.kt"])
         self.assertTrue(info_65_v1.dep_cap_exceeded)
@@ -648,11 +629,9 @@ class IndexAndResolutionTest(unittest.TestCase):
             TreeSnapshotView.from_texts(files_65_v2), ["pkg/S000.kt"])
         self.assertNotEqual(info_65_v1.digest, d_65_v2)
 
-        # Uncapped tagged_digest returns raw hex digest.
         info_64 = dependency_tree_digest_info(view_64, ["pkg/S000.kt"])
         self.assertEqual(info_64.tagged_digest, info_64.digest)
 
-        # Go / JVM wildcard cap trigger using custom small limit.
         sibs = SameDirectoryPackageSiblings.from_paths((
             "",
             "g/a.go",
@@ -669,7 +648,6 @@ class IndexAndResolutionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sibs.siblings_for("g/a.go", max_package_siblings=-1)
 
-        # Also test wildcard JVM cap & Go import cap propagation.
         wc_files = {
             "a/Use.kt": "import com.big.*\n",
             "com/big/A.kt": "",
@@ -742,10 +720,8 @@ class GraphTraversalAndDigestTest(unittest.TestCase):
         self.assertEqual(res.dependency_paths, ("b.py", "c.py", "d.py"))
         self.assertNotIn("a.py", res.dependency_paths)
         self.assertEqual(res.all_paths, ("a.py", "b.py", "c.py", "d.py"))
-        # d.py is at hop 3 == MAX_DEP_HOPS, so it is NOT opened to read e.py!
         self.assertEqual(read_counts, {"a.py": 1, "b.py": 1, "c.py": 1})
 
-        # Overlapping seeds exclude both seeds from `dependency_paths`.
         ov = resolve_dependency_graph(view, ["a.py", "b.py"], max_hops=1)
         self.assertEqual(ov.dependency_paths, ("c.py",))
 
@@ -779,11 +755,9 @@ class GraphTraversalAndDigestTest(unittest.TestCase):
         res = resolve_dependency_graph(view, ["src/a.py"])
         self.assertEqual(res.dependency_paths, ("src/b.py",))
         self.assertEqual(res.unreadable_paths, ("src/b.py",))
-        # Digest handles missing blob OID and unreadable `read_text_fn` -> None.
         digest = dependency_tree_digest(view, ["src/a.py"])
         self.assertEqual(len(digest), 64)
 
-        # max_hops=0 and empty seed_paths fast paths.
         z = resolve_dependency_graph(view, ["src/a.py"], max_hops=0)
         self.assertEqual(z.dependency_paths, ())
         self.assertEqual(z.all_paths, ("src/a.py",))
@@ -791,14 +765,12 @@ class GraphTraversalAndDigestTest(unittest.TestCase):
         self.assertEqual(empty.seed_paths, ())
         self.assertEqual(empty.dependency_paths, ())
 
-        # Validation guards.
         with self.assertRaises(ValueError):
             resolve_dependency_graph(view, ["src/a.py"], max_hops=-1)
         with self.assertRaises(ValueError):
             resolve_dependency_graph(view, ["src/a.py"],
                                      max_package_siblings=-1)
 
-        # Verify deep-frozen result collections.
         self.assertIsInstance(res, DependencyGraphResult)
         with self.assertRaises(TypeError):
             res.hop_depths["x"] = 9  # type: ignore[index]
@@ -850,15 +822,12 @@ class QaReviewRegressionTest(unittest.TestCase):
                          r_b.capped_sibling_paths["pkg"])
         self.assertGreater(len(expected_union), 0)
 
-        # Two JVM seeds in same capped directory keep both seeds' siblings.
         r_multi = resolve_dependency_graph(view, ["pkg/S00.kt", "pkg/S01.kt"],
                                            max_package_siblings=2)
         self.assertIn("pkg/S01.kt", r_multi.capped_sibling_paths["pkg"])
         self.assertIn("pkg/S00.kt", r_multi.capped_sibling_paths["pkg"])
         self.assertIn("pkg/S03.kt", r_multi.capped_sibling_paths["pkg"])
 
-        # Mutating an overflow `.kt` file changes mixed-lang digest even when
-        # `.go` seed was also scanned in the same directory.
         files_mut = dict(files)
         files_mut["pkg/S03.kt"] = "class S03 // changed\n"
         d1 = dependency_tree_digest(view, ["pkg/S00.kt", "pkg/g0.go"],
@@ -908,7 +877,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                 "app/com/acme/SelfTest.java",
             }),
         )
-        # Same-directory implicit sibling lookup STILL excludes test-named files.
         sib_deps = stateful_dependency_paths(view, ["app/com/acme/Sibling.kt"],
                                              max_hops=1)
         self.assertEqual(sib_deps, frozenset())
@@ -928,7 +896,6 @@ class QaReviewRegressionTest(unittest.TestCase):
             ("./after_regex", "./unspaced_export", "./unspaced_import",
              "./type_dep"),
         )
-        # Empty block comment emits separator space instead of pasting tokens.
         stripped = strip_clike_comments("import/**/com.acme.Foo;")
         self.assertEqual(stripped, "import com.acme.Foo;")
         self.assertEqual(
@@ -966,7 +933,6 @@ class QaReviewRegressionTest(unittest.TestCase):
             dependency_tree_digest(v1, ["a.py", "b.py"]),
             dependency_tree_digest(v2, ["a.py", "b.py"]),
         )
-        # Independent seed edit (`c.py` not imported by `a.py`) keeps cross list empty.
         g_single = resolve_dependency_graph(v1, ["a.py"])
         self.assertEqual(g_single.cross_imported_seeds, ())
 
@@ -1039,7 +1005,6 @@ class QaReviewRegressionTest(unittest.TestCase):
                              blob_oids=_MutableMap({"a.py": "1" * 40}))
 
     def test_digest_nul_framing_prevents_tab_newline_aliasing(self) -> None:
-        # Distinct graphs whose embedded \t/\n would collide under \t/\n framing.
         v1 = TreeSnapshotView(
             paths=frozenset({"s.py", "a\tb.py"}),
             blob_oids={
@@ -1074,7 +1039,6 @@ class QaReviewRegressionTest(unittest.TestCase):
             extract_ts_js_specifiers,
             normalize_repo_path,
         )
-        # Error messages echo offending values & constraints.
         view = TreeSnapshotView.from_texts({"a.py": ""})
         with self.assertRaisesRegex(ValueError, r"max_hops=-2.*>= 0"):
             resolve_dependency_graph(view, ["a.py"], max_hops=-2)
@@ -1091,7 +1055,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\.\./secret.*POSIX path"):
             normalize_repo_path("../secret")
 
-        # Long JS comment (>32 chars) between `return` and regex containing `/*`.
         js_src = (
             "function f() {\n"
             "  return /* a very long comment exceeding thirty-two bytes!! */ /foo/*bar/g;\n"
@@ -1100,7 +1063,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         )
         self.assertEqual(extract_ts_js_specifiers(js_src), ("./real_dep",))
 
-        # Multiline parenthesized Python fallback `from . import (...)`.
         py_broken = (
             "from . import (\n"
             "    sib_a,  # first\n"
@@ -1112,7 +1074,6 @@ class QaReviewRegressionTest(unittest.TestCase):
         self.assertEqual(len(py_specs), 1)
         self.assertEqual(py_specs[0].imported_names, ("sib_a", "sib_b"))
 
-        # Java 15+ text blocks (including escaped `\"`) & C++11 raw strings.
         java_src = (
             "import real.RealDep;\n"
             "class T {\n"

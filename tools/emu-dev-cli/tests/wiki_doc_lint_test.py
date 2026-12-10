@@ -102,7 +102,6 @@ class LayeringAndExportsTest(unittest.TestCase):
                              ["ARCHITECTURE.md"])
             self.assertEqual(report["files_checked"], 1)
             self.assertEqual(report["issues"], [])
-            # Sequence of PathLike is accepted cleanly.
             self.assertEqual(
                 len(docs_cmd.discover_wiki_documents((root,))),
                 1,
@@ -277,14 +276,12 @@ class WikiDocDiscoveryHelpersTest(unittest.TestCase):
             (pb_dir / "nested" / "deep.md").write_text("# Deep\n",
                                                        encoding="utf-8")
             (pb_dir / "readme.txt").write_text("skip\n", encoding="utf-8")
-            # Sibling dir sharing `docs/playbooks` prefix must NOT be captured.
             extra_pb = aemu / "docs" / "playbooks_extra"
             extra_pb.mkdir(parents=True)
             (extra_pb / "note.md").write_text("# Not a playbook\n",
                                               encoding="utf-8")
             (aemu / "DESIGN.md").write_text("# AEMU\n", encoding="utf-8")
 
-            # Excluded directories & nested children must both be pruned.
             for skipped in (
                     aemu / ".git",
                     aemu / "bazel-out",
@@ -308,7 +305,6 @@ class WikiDocDiscoveryHelpersTest(unittest.TestCase):
                 ],
             )
 
-            # Standalone root skips `agents/` and `agents/nested/`.
             standalone = Path(tmp) / "standalone_测试_🚀_é"
             (standalone / "agents" / "nested").mkdir(parents=True)
             (standalone / "agents" / "AGENTS.md").write_text("# Skip\n",
@@ -352,7 +348,6 @@ class BazelLabelResolutionTest(unittest.TestCase):
             ):
                 self.assertIsNone(wdl.resolve_bazel_pkg_dir(ignored, gf, ws))
 
-            # Explicit alias matches on disk.
             self.assertEqual(
                 wdl.resolve_bazel_pkg_dir("@goldfish//emulator/net:lib", gf,
                                           ws),
@@ -366,7 +361,6 @@ class BazelLabelResolutionTest(unittest.TestCase):
                 wdl.resolve_bazel_pkg_dir("@qemu//google/gfx:lib", gf, ws),
                 tp_qemu / "google" / "gfx",
             )
-            # Standalone alias fallback matches own repo, not unrelated repo.
             empty_ws = Path(tmp) / "empty_ws"
             empty_ws.mkdir()
             self.assertEqual(
@@ -379,25 +373,21 @@ class BazelLabelResolutionTest(unittest.TestCase):
                 empty_ws / "third_party" / "qemu" / "google" / "missing",
             )
 
-            # `//` label existing under workspace_root.
             self.assertEqual(
                 wdl.resolve_bazel_pkg_dir(
                     "//hardware/google/aemu/tools/cli:app", aemu, ws),
                 aemu / "tools" / "cli",
             )
-            # Un-checked-out cross-repo `//external/qemu` must NOT map to `gf`.
             self.assertEqual(
                 wdl.resolve_bazel_pkg_dir("//external/qemu", gf, ws),
                 ws / "external" / "qemu",
             )
-            # Root-package `//:target` prefers doc_repo_root, then workspace.
             self.assertEqual(wdl.resolve_bazel_pkg_dir("//:root", gf, ws), gf)
             (ws / "BUILD.bazel").write_text("# ws\n", encoding="utf-8")
             self.assertEqual(wdl.resolve_bazel_pkg_dir("//:root", gf, ws), ws)
             (gf / "BUILD").write_text("# gf\n", encoding="utf-8")
             self.assertEqual(wdl.resolve_bazel_pkg_dir("//:root", gf, ws), gf)
 
-            # Standalone checkout (`//hardware/generic/goldfish` stripped).
             self.assertEqual(
                 wdl.resolve_bazel_pkg_dir("//hardware/generic/goldfish:all", gf,
                                           gf),
@@ -455,14 +445,12 @@ class BazelLabelResolutionTest(unittest.TestCase):
                 wdl.bazel_label_target_exists("defs.bzl", 'name = "rule"', pkg))
             self.assertFalse(
                 wdl.bazel_label_target_exists("gone.bzl", 'name = "rule"', pkg))
-            # Reject absolute and `..` target paths even with stub BUILD files.
             self.assertFalse(
                 wdl.bazel_label_target_exists("/etc/hosts", "# stub\n", pkg))
             self.assertFalse(
                 wdl.bazel_label_target_exists("../secret.h", 'name = "r"', pkg))
             self.assertFalse(
                 wdl.bazel_label_target_exists("..", 'name = "r"', pkg))
-            # Reject external symlink target and gracefully handle symlink loops.
             esc_link = pkg / "escape.bzl"
             os.symlink(outside, esc_link)
             self.assertFalse(
@@ -497,7 +485,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
             wdl._resolve_workspace_root(outside, [ws]),
             outside.parent,
         )
-        # No double-slash interpolation at repo root (`norm_expected == ""`).
         locs = wdl._valid_location_strings("", "hardware/generic/goldfish",
                                            "ARCHITECTURE.md")
         self.assertTrue(all("//" not in v for v in locs), msg=str(locs))
@@ -525,7 +512,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Non-goldfish root doc tests `**Scope:** **`.
             aemu_root = root / "hardware" / "google" / "aemu"
             aemu_root.mkdir(parents=True)
             (aemu_root / "AGENTS.md").write_text(
@@ -533,7 +519,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Playbook inside aemu must NOT count toward files_checked.
             pb_dir = (aemu_root / "tools" / "emu-dev-cli" / "docs" /
                       "playbooks")
             pb_dir.mkdir(parents=True)
@@ -542,7 +527,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # AEMU subpackage doc with stale Location & Scope and non-goldfish label.
             aemu_sub = aemu_root / "sub"
             aemu_sub.mkdir(parents=True)
             (aemu_sub / "BUILD.bazel").write_text('py_library(name = "real")\n',
@@ -555,7 +539,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Goldfish subsystem with every issue type + duplicate/wildcard label.
             sub = gf / "emulator" / "plugin" / "hal"
             sub.mkdir(parents=True)
             (sub / "BUILD.bazel").write_text('cc_library(name = "hal_lib")\n',
@@ -601,7 +584,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
             self.assertNotIn("//:gf_root", labels_flagged)
             self.assertNotIn("@goldfish//:gf_root", labels_flagged)
 
-            # Verify --fix rewrites Location/Scope and is strictly idempotent.
             fix_report = wdl.lint_wiki_documents([str(root)], fix=True)
             self.assertEqual(
                 sorted(fix_report["fixed_files"]),
@@ -631,14 +613,12 @@ class LintWikiDocumentsTest(unittest.TestCase):
             self.assertIn("**Location:** `sub/`", aemu_design)
             self.assertIn("**Scope:** `sub/**`", aemu_design)
 
-            # Re-lint after --fix MUST have zero `stale_location` issues!
             relint = wdl.lint_wiki_documents([str(root)], fix=False)
             stale_after = [
                 iss for iss in relint["issues"]
                 if iss["kind"] == "stale_location"
             ]
             self.assertEqual(stale_after, [], msg=str(stale_after))
-            # code_guardrails must accept the rewritten root headers too.
             self.assertIsNone(
                 evaluate_goldfish_doc_drift(str(gf / "ARCHITECTURE.md"),
                                             gf_arch_text))
@@ -697,7 +677,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                     "escape_link.md",
                 },
             )
-            # Same containment is enforced inside `code_guardrails.py`.
             for bad_link in ("/etc/hosts", "../../../../../../etc/hosts"):
                 verdict = evaluate_goldfish_doc_drift(
                     str(doc_path),
@@ -705,7 +684,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                 )
                 self.assertIsNotNone(verdict, msg=bad_link)
                 self.assertFalse(verdict[0])  # type: ignore[index]
-            # Parent traversal in Bazel label blocked by `code_guardrails.py`.
             trav_verdict = evaluate_goldfish_doc_drift(
                 str(doc_path),
                 "# HAL\n\nDup `//emulator/hal:hal_core` "
@@ -714,7 +692,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
             self.assertIsNotNone(trav_verdict)
             self.assertFalse(trav_verdict[0])  # type: ignore[index]
             self.assertIn("..", trav_verdict[1])  # type: ignore[index]
-            # `resolve()` failure on a broken/loop symlink returns False.
             real_resolve = Path.resolve
 
             def _guarded_resolve(self_p: Path, strict: bool = False) -> Path:
@@ -753,7 +730,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
             escaping_symlink.parent.mkdir()
             os.symlink(outside, escaping_symlink)
 
-            # Targeted path-scoped fault injection using resolved Path objects.
             real_read_text = Path.read_text
             real_write_text = Path.write_text
             counts = {"read_err": 0, "write_err": 0}
@@ -783,11 +759,9 @@ class LintWikiDocumentsTest(unittest.TestCase):
             self.assertEqual(by_file["sub/AGENTS.md"], "invalid_utf8")
             self.assertEqual(by_file["sym/DESIGN.md"], "write_error")
             self.assertNotIn("DESIGN.md", by_file)
-            # Neither external symlink target nor invalid UTF-8 bytes mutated.
             self.assertEqual(outside.read_text(encoding="utf-8"), outside_orig)
             self.assertEqual(bad_utf8_doc.read_bytes(), bad_utf8_raw)
 
-            # Now permit writing `root_arch` and verify idempotent re-lint.
             escaping_symlink.unlink()
             bad_utf8_doc.unlink()
             unreadable_doc.unlink()
@@ -845,7 +819,6 @@ class LintWikiDocumentsTest(unittest.TestCase):
                 3,
             )
 
-            # Empty list and missing metadata coverage.
             self.assertEqual(wdl.discover_wiki_documents([]), [])
             missing_meta = wdd.extract_doc_metadata(gf / "DESIGN.md", root)
             self.assertEqual(missing_meta["title"], "DESIGN.md")

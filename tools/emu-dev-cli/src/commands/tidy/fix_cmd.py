@@ -66,7 +66,6 @@ def _run_tidy_fix_single_level(
     actor_policy = ctx.actor_policy if ctx is not None else None
     process_runner = ctx.process_runner if ctx is not None else None
 
-    # 1. Handle --abort
     if getattr(args, "abort", False):
         return handle_abort_transaction(
             source_dir,
@@ -76,7 +75,6 @@ def _run_tidy_fix_single_level(
             tx_cls=GitTransactionContext,
         )
 
-    # 2. Handle --continue
     if continue_tx:
         repo_dir, tx, active = find_active_transaction_repo(
             source_dir, target, ctx, tx_cls=GitTransactionContext
@@ -172,9 +170,6 @@ def _run_tidy_fix_single_level(
         level=level,
     )
 
-    # =========================================================================
-    # LEVEL 1: Deterministic Native AST Fixes
-    # =========================================================================
     if level == 1:
         l1_engine = Level1RefactoringEngine(runner, oracle, dispatcher, source_dir)
         l1_engine.run_level1_remediation(
@@ -210,9 +205,6 @@ def _run_tidy_fix_single_level(
             metadata={META_KEY_ALREADY_RENDERED: True},
         )
 
-    # =========================================================================
-    # LEVELS 2-4: Compiler-Guided Git-Native Transaction Loop
-    # =========================================================================
     print_status(
         f"\n[Phase 1] Building diagnostic report for {report_target}...",
         json_mode=json_mode,
@@ -248,7 +240,6 @@ def _run_tidy_fix_single_level(
     )
     level_diags = [d for d in active_diags if d.level == level]
 
-    # Process from the end of the file backwards to prevent offset desyncs on sequential commits
     level_diags.sort(
         key=lambda d: (d.file_path, -d.replacements[0].offset if d.replacements else 0)
     )
@@ -384,7 +375,6 @@ def handle_tidy_fix(
 
     target_level = normalize_tidy_level(getattr(args, "level", 1))
 
-    # Sequentially execute levels
     last_result = CommandResult.success(
         action="tidy fix",
         metadata={META_KEY_ALREADY_RENDERED: True},

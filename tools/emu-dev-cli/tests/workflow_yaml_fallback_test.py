@@ -483,8 +483,6 @@ class DifferentialYamlFallbackTest(unittest.TestCase):
         self.assertEqual(parsed["dquoted_true"], "true")
         self.assertIs(parsed["metadata"]["_parent_state_id"], False)
 
-        # Unquoted `_parent_state_id: false` must NOT mark a top-level workflow
-        # as a child sub-workflow when PyYAML is unavailable.
         sf = self.tmp_dir / "wf-bool" / "STATE-bool.yaml"
         sf.parent.mkdir(parents=True, exist_ok=True)
         sf.write_text(raw_doc, encoding="utf-8")

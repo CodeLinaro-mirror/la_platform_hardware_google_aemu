@@ -286,7 +286,6 @@ class FinalizeMetricsRecordTest(unittest.TestCase):
         )
         self.assertTrue(overridden_true["would_block_under_enforce"])
 
-        # Active diff-bounded blocking stays True even if override=False.
         active_blocking = rgm.finalize_metrics_record(
             {},
             [],
@@ -325,7 +324,6 @@ class FinalizeMetricsRecordTest(unittest.TestCase):
             "specialist": "stage0-deterministic",
             "findings": [{"severity": "blocking"}],
         }]
-        # Active stage0_blocking stays True even when kwarg or manifest passes False.
         rec_s0_kw = rgm.build_wave_metrics_record(
             {"target_type": "git_commit", "target_id": "a"},
             s0_raw,
@@ -343,7 +341,6 @@ class FinalizeMetricsRecordTest(unittest.TestCase):
             change_key="Ia",
         )
         self.assertTrue(rec_s0_manifest["would_block_under_enforce"])
-        # Active final_diff_bounded_blocking in stage_funnel stays True despite False.
         rec_funnel = rgm.build_wave_metrics_record(
             {"would_block_under_enforce": False, "verified_mode": "equivalence_proof"},
             [],
@@ -356,7 +353,6 @@ class FinalizeMetricsRecordTest(unittest.TestCase):
         self.assertTrue(rec_funnel["would_block_under_enforce"])
         self.assertEqual(rec_funnel["verified_mode"], "equivalence_proof")
         self.assertEqual(rec_funnel["stage_funnel"]["final_diff_bounded_blocking"], 2)
-        # Non-blocking wave obeys manifest/kwarg verified_mode and explicit bool flags.
         rec_clear_override = rgm.build_wave_metrics_record(
             {"would_block_under_enforce": True, "verified_mode": "not_state_mutating"},
             [],

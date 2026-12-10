@@ -52,9 +52,6 @@ DEFAULT_CODESEARCH_URLS: Mapping[str, str] = MappingProxyType({
         ("https://source.corp.google.com/h/googleplex-android/platform/"
          "superproject/main/+/main:"),
 })
-# Workspace-relative checkout directories for each Bazel repository alias, in
-# lookup order. qemu-next lives in third_party/qemu (emu-main-next) and QEMU2
-# lives in external/qemu (emu-main-dev).
 BAZEL_REPO_DIRS: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "@goldfish//": ("hardware/generic/goldfish",),
     "@aemu//": ("hardware/google/aemu",),

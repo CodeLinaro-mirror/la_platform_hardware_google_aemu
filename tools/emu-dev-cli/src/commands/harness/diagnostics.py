@@ -29,13 +29,7 @@ _MISSING_HEADER_MARKERS: Tuple[str, ...] = (
     "file not found",
     "undeclared inclusion",
 )
-# A header token must start at a token boundary, which keeps the scan linear on long
-# `[\w./+-]` runs, and must not be followed by `:LINE`, which marks a diagnostic
-# location or an `In file included from` frame rather than the missing header.
 _HEADER_TOKEN_PATTERN = re.compile(r"(?<![\w./+-])[\w./+-]+\.h\b(?!:\d)")
-# Jetski prefixes failed `run_command` results with this line; successful commands
-# (for example `sed` or `grep` over test files) can quote failure strings verbatim.
-# `[ \t]*` instead of `\s*` keeps `^` from scanning across runs of blank lines.
 _FAILED_EXIT_CODE_PATTERN = re.compile(r"(?m)^[ \t]*(?:Command )?exited with code [1-9]\d*\b")
 
 

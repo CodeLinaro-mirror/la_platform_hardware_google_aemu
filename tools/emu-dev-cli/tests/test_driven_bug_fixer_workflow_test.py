@@ -28,7 +28,6 @@ _WORKFLOWS_DIR = os.path.join(_EMU_DEV_CLI_DIR, "workflows")
 _SRC_DIR = os.path.join(_EMU_DEV_CLI_DIR, "src")
 
 
-
 from commands.workflow import find_workflow_target, list_available_workflows
 from core.process import FakeProcessRunner
 from workflows.core.yaml_runner import (
@@ -212,7 +211,6 @@ class TestTestDrivenBugFixerWorkflow(unittest.TestCase):
             self.assertFalse(runner.calls[0].check)
             self.assertTrue(runner.calls[0].kill_process_group)
 
-            # Timeout returns exit code 1 with redacted diagnostic & next step.
             runner.queue_response(
                 returncode=124,
                 timed_out=True,
@@ -236,7 +234,6 @@ class TestTestDrivenBugFixerWorkflow(unittest.TestCase):
             self.assertNotIn("topsecret123", msg)
             self.assertIn("<REDACTED>", msg)
 
-            # Non-zero exit falls back stderr -> stdout -> generic message.
             runner.queue_response(returncode=7, stderr="err_你好_🚀\n")
             err_buf = io.StringIO()
             with mock.patch("sys.stderr", err_buf):
@@ -258,7 +255,6 @@ class TestTestDrivenBugFixerWorkflow(unittest.TestCase):
             self.assertEqual(rc_empty_out, 9)
             self.assertIn("Exited with code 9", err_buf.getvalue())
 
-            # Runner exception is caught and returns 1.
             boom_runner = mock.Mock()
             boom_runner.run.side_effect = RuntimeError("runner boom")
             err_buf = io.StringIO()
@@ -270,7 +266,6 @@ class TestTestDrivenBugFixerWorkflow(unittest.TestCase):
             self.assertEqual(rc_exc, 1)
             self.assertIn("failed to execute: runner boom", err_buf.getvalue())
 
-            # Direct main(argv) execution routes to verify_compile cleanly.
             self.assertEqual(
                 verify_compile_main(["--cmd", "true", "--cwd", tmpdir]), 0)
 

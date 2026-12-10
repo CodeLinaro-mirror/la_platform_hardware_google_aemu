@@ -173,7 +173,6 @@ class IndexedBlockingCandidateTest(unittest.TestCase):
                                                       (c0,)),
             {},
         )
-        # False equals 0 in Python int semantics; must never match/drop c0.
         mapped_ignored = stc_cand.map_verifier_decisions_by_origin(
             {
                 "decisions": [
@@ -204,7 +203,6 @@ class IndexedBlockingCandidateTest(unittest.TestCase):
         )
         self.assertEqual(mapped_ignored, {})
 
-        # Unknown and empty actions normalize conservatively to keep_blocking.
         unknown = stc_cand.map_verifier_decisions_by_origin(
             {
                 "decisions": [{
@@ -477,7 +475,6 @@ class TreeHydrationAndSafetyTest(unittest.TestCase):
         stub = _StubCommitProvider({})
         self.assertEqual(stc.require_commit_sha(stub, "  HEAD  "), "HEAD")
 
-        # Explicit commit_sha without a provider MUST fail closed with detail.
         with self.assertRaisesRegex(ValueError,
                                     r"commit_sha='abc123'.*live-disk fallback"):
             stc.require_commit_sha(None, "abc123")
@@ -489,7 +486,6 @@ class TreeHydrationAndSafetyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"must not be None"):
             stc.resolve_goldfish_prefix(None, None)  # type: ignore[arg-type]
 
-        # Provider without valid string commit_sha MUST include `got <repr>`.
         for bad, expected in (
             (None, r"got None"),
             ("", r"got ''"),
@@ -587,7 +583,6 @@ class TreeHydrationAndSafetyTest(unittest.TestCase):
         (esc_root / "emulator").symlink_to(outside_emu)
         self.assertIsNone(stc.resolve_goldfish_root(esc_root))
 
-        # Targeted Path.resolve error isolated strictly to `loop_emu`.
         loop_repo = Path(self._tmp.name) / "loop_repo"
         loop_emu = loop_repo / "emulator"
         loop_emu.mkdir(parents=True)
@@ -952,7 +947,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                         check=True)
         sha_c2 = repo.head_sha()
 
-        # Plant dirty/broken files on live disk to prove SHA isolation.
         (repo.path / "emulator/pkg/BUILD.bazel").write_text(
             "BROKEN SYNTAX ((\n", encoding="utf-8")
         (repo.path / "emulator/pkg/widget.h").unlink()
@@ -1101,7 +1095,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             [],
         )
 
-        # Unreadable disk header handles OSError cleanly without crashing.
         target_hdr = hdr_dir / "net_测试_🚀_é.h"
         orig_read = Path.read_text
 
@@ -1408,7 +1401,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
         include_globs = [
             p for p in stub.glob_calls if p == "emulator/**/include/**"
         ]
-        # Looked up once across both duplicate added lines and the full TU.
         self.assertEqual(len(include_globs), 1)
 
     def test_worktree_read_error_degrades_and_other_errors_propagate(
@@ -1485,7 +1477,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                     [],
                 )
 
-        # Fatal provider error codes MUST re-raise fail-closed at all 3 sites.
         fatal_stub = _StubCommitProvider(
             blobs={
                 "pkg/a.cc": "x",
@@ -1538,12 +1529,10 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                 "reason": "unverified",
             }]
         }
-        # Direct callers fail closed to `keep_blocking` by default.
         self.assertEqual(
             stc_cand.map_verifier_decisions_by_origin(payload, (c0,)),
             {0: ("keep_blocking", "unverified")},
         )
-        # Explicit pre_existing_verifier approves when returning True.
         self.assertEqual(
             stc_cand.map_verifier_decisions_by_origin(
                 payload,
@@ -1552,7 +1541,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             ),
             {0: ("downgrade_pre_existing", "unverified")},
         )
-        # Explicit opt-out (`verify_pre_existing=False`) preserves raw action.
         self.assertEqual(
             stc_cand.map_verifier_decisions_by_origin(
                 payload,
@@ -1643,7 +1631,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                 "stage2_dropped": 0,
             },
         )
-        # Specialist output variant returns matching counts without mutating caller dicts.
         outs, spec_counts = stc_cand.apply_decisions_to_specialist_outputs_with_counts(
             [{"specialist": "concurrency-and-safety-auditor", "findings": stage1}],
             verdict,
@@ -1690,10 +1677,7 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             stc_io.read_commit_pre_post_texts(happy_stub, "HEAD", "old.cc", "new.cc"),
             (True, "int x = 1;\n", "int x = 2;\n"),
         )
-        # Re-exported through the public `stage0_tree_checks` facade.
         self.assertIs(stc.read_commit_pre_post_texts, stc_io.read_commit_pre_post_texts)
-        # Correlated mount-prefix lookup: deleting subproject file must NOT read
-        # an unrelated root file with the same suffix.
         sub_del_stub = _StubCommitProvider(
             blobs={"foo.cc": "root_file();\n"},
             pre_blobs={
@@ -1710,7 +1694,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             ),
             (True, "sub_old();\n", None),
         )
-        # Conversely, unprefixed diff inside prefixed repo probes only prefixed post.
         add_prefix_stub = _StubCommitProvider(
             blobs={"foo.cc": "unrelated_root();\n"},
             pre_blobs={"hardware/generic/goldfish/foo.cc": "sub_old();\n"},
@@ -1719,8 +1702,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             stc.read_commit_pre_post_texts(add_prefix_stub, "HEAD", "foo.cc", "foo.cc"),
             (True, "sub_old();\n", None),
         )
-        # Cross-mount rename and path-escape post_rel_path MUST fail closed
-        # (`(False, None, None)`), not look like a whole-file deletion.
         strip_stub = _StubCommitProvider(
             blobs={},
             pre_blobs={"old.cc": "int x = 1;\n"},
@@ -1805,7 +1786,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
         self.assertEqual(resolved[3]["severity"], "nit")
         self.assertNotIn("pre_existing", resolved[3])
         self.assertIsNot(resolved[3], spoofed_nit)
-        # Original caller dicts must remain untouched (no in-place mutation).
         self.assertTrue(spoofed_warn["pre_existing"])
         self.assertTrue(spoofed_nit["pre_existing"])
 
@@ -1859,8 +1839,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             ),
             (False, None, None),
         )
-        # `.git` and escaping post_rel_path must fail closed both when pre_text
-        # is populated AND when pre_text is missing or whitespace-only.
         for pre_p in ("real.cc", "blank.cc", "missing.cc"):
             for bad_post in (
                 ".git/config",
@@ -1884,7 +1862,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                 "hardware/generic/goldfish/",
             )
         )
-        # Ambiguous unprefixed pre_rel_path across both mount prefixes fails closed.
         ambig = _StubCommitProvider(
             pre_blobs={
                 "hardware/generic/goldfish/dup.cc": "int a = 1;\n",
@@ -1895,7 +1872,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
             stc_io.read_commit_pre_post_texts(ambig, "HEAD", "dup.cc", "dup.cc"),
             (False, None, None),
         )
-        # Newly added mounted file must not strip and alias unrelated root blob.
         added_mount = _StubCommitProvider(
             blobs={
                 "guard.cc": "legacy();\n",
@@ -1933,7 +1909,6 @@ class Stage0ChecksDiskAndGitRepoTest(unittest.TestCase):
                 ),
                 (True, "int v = 1;\n", "int v = 2;\n"),
             )
-            # `.git/config` post path MUST return (False, None, None), not look deleted.
             self.assertEqual(
                 stc_io.read_commit_pre_post_texts(
                     provider, head, unicode_rel, ".git/config"

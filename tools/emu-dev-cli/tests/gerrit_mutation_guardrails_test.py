@@ -25,10 +25,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from commands.harness.command_rewrite import (
-    can_rewrite_gerrit_comments_publish,
-    rewrite_command_if_needed,
-)
+from commands.harness.command_rewrite import rewrite_command_if_needed
 from commands.harness.constants import HookDecision, HookEvent
 from commands.harness.curl_authority import (
     RestTargetCategory,
@@ -65,35 +62,41 @@ from commands.harness.curl_route_matcher import (
     validate_gerrit_readonly_path,
     verify_review_notify_owner_payload,
 )
-from commands.harness.gerrit_cli_guards import (
+from commands.harness.external_cli_guards import (
     evaluate_chat_cli_command,
     evaluate_critique_command,
-    evaluate_gerrit_subcommand,
     evaluate_gerrilla_command,
 )
+from commands.harness import git_global_scan
+from commands.harness.gerrit_cli_guards import evaluate_gerrit_subcommand
 from commands.harness.gerrit_mutation_guardrails import (
     evaluate_gerrit_mutation_command,)
+from commands.harness.git_global_scan import scan_git_global_tokens
 from commands.harness.guardrails import (
     dispatch_hook_event,
     evaluate_gerrit_command,
     evaluate_git_commit_command,
 )
 from commands.harness.ledger import SessionLedgerStore
+from commands.harness.publish_rewrite_offset import (
+    find_gerrit_publish_insert_offset,
+)
 from commands.harness.upload_guardrails import (
     evaluate_upload_command,
     first_regex_group,
     resolve_command_cwd,
     resolve_command_repo_dir,
 )
-from commands.harness import git_global_scan
-from commands.harness.git_global_scan import scan_git_global_tokens
+from commands.harness.upload_command_paths import (
+    extract_emu_repo_arg,
+    try_resolve_relative_path,
+)
 from commands.harness.upload_segment_checks import (
     check_commit_segment_security,
     check_git_global_dynamic_tokens,
     check_git_role_email_override,
     check_global_segment_security,
     check_repo_global_dynamic_tokens,
-    extract_emu_repo_arg,
     git_segment_abs_repo_flags,
     git_segment_has_explicit_abs_repo,
     track_windows_cd_shadow,
@@ -182,7 +185,6 @@ class CurlAuthorityTest(unittest.TestCase):
             canonicalize_authority_host("[::1]"),
             ("[::1]", None),
         )
-        # Fullwidth dot and IDNA Unicode label normalization.
         self.assertEqual(
             canonicalize_authority_host(
                 "android-review\uff0egooglesource\u3002com\uff61"),
@@ -235,7 +237,6 @@ class CurlAuthorityTest(unittest.TestCase):
                 host, err = canonicalize_authority_host(raw)
                 self.assertIsNone(host)
                 self.assertIsNotNone(err)
-        # Non-str fail closed.
         self.assertIsNone(
             canonicalize_authority_host(None)[0])  # type: ignore[arg-type]
         self.assertTrue(has_control_chars("x\x00y"))
@@ -333,20 +334,17 @@ class CurlAuthorityTest(unittest.TestCase):
         self.assertEqual(p.query, "o=ALL")
         self.assertEqual(p.fragment, "f")
 
-        # Schemeless curl URLs default to http.
         p2, err2 = parse_curl_url(
             "android-review.googlesource.com:443/a/changes/123")
         self.assertIsNone(err2)
         assert p2 is not None
         self.assertEqual(p2.canonical_host, "android-review.googlesource.com")
 
-        # IPv6 URL host brackets are allowed without -g.
         p3, err3 = parse_curl_url("http://[::1]:8080/health")
         self.assertIsNone(err3)
         assert p3 is not None
         self.assertEqual(p3.canonical_host, "[::1]")
 
-        # Backslash-escaped glob in path passes; unescaped fails without -g.
         _, err_esc = parse_curl_url(r"https://example.com/a/\{x\}")
         self.assertIsNone(err_esc)
         _, err_glob = parse_curl_url("https://example.com/{a,b}")
@@ -487,7 +485,6 @@ class CurlRouteMatcherTest(unittest.TestCase):
         self.assertIsNone(split_raw_gerrit_path("/a\x00b")[0])
         self.assertIsNone(split_raw_gerrit_path("/a\\b")[0])
 
-        # Read-only path checks tolerate trailing slash (`GET /a/changes/`).
         self.assertIsNone(validate_gerrit_readonly_path(""))
         self.assertIsNone(validate_gerrit_readonly_path("/"))
         self.assertIsNone(validate_gerrit_readonly_path("/a/changes/"))
@@ -536,12 +533,10 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         self.assertTrue(units[2].has_get)
         self.assertEqual(len(units[2].urls), 2)
 
-        # Standalone short `:` unit splitter inside cluster and invalid tail.
         c_units = tokenize_curl_units(["-s:x", "https://example.com"])
         self.assertEqual(len(c_units), 2)
         self.assertTrue(c_units[1].unknown_flags)
 
-        # Missing operands & unknown flags fail closed.
         u_miss = tokenize_curl_units(["-X"])
         self.assertTrue(u_miss[0].unknown_flags)
         u_miss_l = tokenize_curl_units(["--header"])
@@ -553,7 +548,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         u_dyn_l = tokenize_curl_units(["--$FLAG"], dynamic_indices={0})
         self.assertTrue(u_dyn_l[0].unknown_flags)
 
-        # Value roles and @file indirection.
         u_at = tokenize_curl_units([
             "-H",
             "@hdrs.txt",
@@ -581,7 +575,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         self.assertTrue(u_at[0].denied_reasons)
         self.assertTrue(u_at[0].has_dynamic_flag_value)
 
-        # Missing/eq denied flags & proxy/dns prefixes.
         u_den = tokenize_curl_units([
             "--connect-to",
             "a:443:b:443",
@@ -605,7 +598,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         self.assertTrue(u_den[0].denied_reasons)
         self.assertTrue(u_den[0].opaque_denied_reasons)
 
-        # Empty check for `CurlTransferUnit`.
         self.assertTrue(CurlTransferUnit(index=0).is_empty())
 
     def test_effective_method_precedence_and_conflicts(self) -> None:
@@ -618,7 +610,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         self.assertTrue(is_gob_curl_executable("gob_curl"))
         self.assertIsNone(clf.classify_invocation("echo", ["hi"], _HUMAN))
 
-        # Precedence matrix.
         self.assertEqual(
             resolve_effective_method(tokenize_curl_units(["-T", "f"])[0])[:2],
             ("PUT", True),
@@ -651,7 +642,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
             ("GET", False),
         )
 
-        # Conflicts with -G or -I or -X GET + body.
         for bad_args in (
             ["-G", "-T", "f"],
             ["-G", "-F", "a=b"],
@@ -676,7 +666,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                 self.assertIsNone(m)
                 self.assertIsNotNone(err)
 
-        # Conflicting Host headers.
         hdr_unit = tokenize_curl_units(
             ["-H", "Host: a.com", "-H", ":authority: b.com"])[0]
         self.assertIsNotNone(unit_authority_headers(hdr_unit)[1])
@@ -691,7 +680,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
 
     def test_classifier_human_and_autonomous_policies(self) -> None:
         clf = CurlRestRequestClassifier()
-        # Safe read-only queries pass under BOTH HUMAN and AMBIGUOUS.
         for exe, args in (
             ("gob-curl", ["-sSL", f"{_GERRIT_HOST}/a/changes/123/comments"]),
             ("gob-curl", ["-sSI", f"{_AOSP_HOST}/a/changes/123/detail"]),
@@ -720,7 +708,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                         self.assertIsNotNone(v)
                         self.assertTrue(v[0], msg=str(v))  # type: ignore[index]
 
-        # Non-protected static hosts return None (allowed untouched).
         self.assertIsNone(
             clf.classify_invocation(
                 "curl",
@@ -728,8 +715,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                 _HUMAN,
             ))
 
-        # Locked HUMAN and AMBIGUOUS deny ALL non-GET/HEAD, even allowlisted
-        # Gerrit review/reviewer/attention/topic/hashtag routes.
         for pol in (_HUMAN_LOCKED, _AMBIGUOUS):
             for exe, args in (
                 ("gob-curl",
@@ -754,8 +739,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                     self.assertIsNotNone(v)
                     self.assertFalse(v[0])  # type: ignore[index]
 
-        # Interactive HUMAN denies non-allowlisted Gerrit routes (ready, submit),
-        # missing notify=OWNER, non-Gerrit protected hosts, and smuggling vectors.
         for pol in (_HUMAN, _HUMAN_LOCKED, _AMBIGUOUS):
             for exe, args in (
                 ("gob-curl",
@@ -832,8 +815,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                     self.assertIsNotNone(v)
                     self.assertFalse(v[0])  # type: ignore[index]
 
-        # Interactive HUMAN and AUTONOMOUS_AGENT ENFORCE both allow the exact
-        # Gerrit review route table with mandatory notify=OWNER.
         for pol in (_HUMAN, _AUTO_ENFORCE):
             ok_review = clf.classify_invocation(
                 "gob-curl",
@@ -860,15 +841,12 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                 pol,
             )
             self.assertFalse(bad_redir[0])  # type: ignore[index]
-        # Non-Gerrit host mutation blocked under ENFORCE.
         bad_chat = clf.classify_invocation(
             "curl",
             ["-X", "POST", "https://chat.googleapis.com/v1/spaces/s/messages"],
             _AUTO_ENFORCE,
         )
         self.assertFalse(bad_chat[0])  # type: ignore[index]
-        # Autonomous ADVISORY permits non-Gerrit and unlisted routes, but STILL
-        # requires notify=OWNER on Gerrit /review POST.
         ok_adv = clf.classify_invocation(
             "curl",
             ["-X", "POST", "https://chat.googleapis.com/v1/spaces/s/messages"],
@@ -885,7 +863,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         )
         self.assertFalse(bad_adv_rev[0])  # type: ignore[index]
 
-        # Direct `classify_rest_invocation` edge checks.
         self.assertFalse(
             classify_rest_invocation(f"{_AOSP_HOST}/a/changes/1", "", False,
                                      False, _HUMAN).allowed)
@@ -913,7 +890,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
         self.assertFalse(
             classify_rest_invocation(f"{_AOSP_HOST}/a//changes", "GET", False,
                                      False, _HUMAN).allowed)
-        # Dynamic URL, payload, and user credential checks.
         self.assertFalse(
             clf.classify_invocation(
                 "gob-curl",
@@ -935,7 +911,6 @@ class CurlTokenizerAndClassifierTest(unittest.TestCase):
                 _HUMAN,
                 dynamic_indices={0},
             )[0])  # type: ignore[index]
-        # Second unit fails after first unit passes (no short-circuit).
         self.assertFalse(
             clf.classify_invocation(
                 "gob-curl",
@@ -994,14 +969,36 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
                 self.assertIsNotNone(v)
                 self.assertFalse(v[0])  # type: ignore[index]
 
-        # Depth overflow (> MAX_SUBSTITUTION_DEPTH=8).
         deep = "echo " + "$(echo " * 10 + "x" + ")" * 10
         v_deep = evaluate_gerrit_mutation_command(deep, actor_policy=_HUMAN)
         self.assertIsNotNone(v_deep)
         self.assertFalse(v_deep[0])  # type: ignore[index]
 
+    def test_dynamic_double_dash_flags_allowed_on_non_cli_commands(self) -> None:
+        for pol in (_HUMAN, _AUTO_ENFORCE, _AMBIGUOUS):
+            for ok_cmd in (
+                'echo --"$X"',
+                "git log --{oneline,stat}",
+                "ls --a*",
+                'git diff --"$OPT" HEAD',
+            ):
+                with self.subTest(pol=pol.actor_kind.value, ok_cmd=ok_cmd):
+                    v = evaluate_gerrit_mutation_command(ok_cmd, actor_policy=pol)
+                    self.assertTrue(v is None or v[0], msg=str(v))
+                    u = evaluate_upload_command(ok_cmd, actor_policy=pol)
+                    self.assertTrue(u is None or u[0], msg=str(u))
+            for bad_cmd in (
+                'emu-dev-cli --"$X" gerrit list',
+                'gerrit --"$X" list',
+                "emu-dev-cli --{actor-policy,json}=autonomous gerrit list",
+                "gerrit --a* list",
+            ):
+                with self.subTest(pol=pol.actor_kind.value, bad_cmd=bad_cmd):
+                    v = evaluate_gerrit_mutation_command(bad_cmd, actor_policy=pol)
+                    self.assertIsNotNone(v)
+                    self.assertFalse(v[0], msg=str(v))  # type: ignore[index]
+
     def test_gerrit_critique_gerrilla_and_chat_cli_matrix(self) -> None:
-        # Allowed read-only invocations even under HUMAN.
         for ok_cmd in (
                 "gerrit list",
                 "gerrit --help",
@@ -1024,8 +1021,6 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
                                                      actor_policy=_HUMAN)
                 self.assertTrue(v is None or v[0], msg=str(v))
 
-        # Safe non-destructive Gerrit review ops allowed under verified HUMAN,
-        # blocked under locked HUMAN (AEMU_DISABLE_REMOTE_MUTATION=1) and AMBIGUOUS.
         for review_cmd in (
                 "gerrit reply 123",
                 "emu-dev-cli --json gerrit reply 123",
@@ -1048,7 +1043,6 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
                     self.assertIsNotNone(v_no)
                     self.assertFalse(v_no[0], msg=str(v_no))  # type: ignore[index]
 
-        # Always blocked under HUMAN (`not can_mutate_remote`).
         for deny_cmd in (
                 "emu-dev-cli cr ping-for-review 123",
                 "gerrit ping-for-review 123",
@@ -1074,7 +1068,6 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
                 self.assertIsNotNone(v)
                 self.assertFalse(v[0])  # type: ignore[index]
 
-        # Keyed checks under AUTONOMOUS_AGENT.
         self.assertTrue(
             evaluate_gerrit_mutation_command(
                 "gerrit reply 123",
@@ -1115,7 +1108,6 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
             evaluate_gerrit_mutation_command(
                 "gchat send hi",
                 actor_policy=_AUTO_ENFORCE)[0])  # type: ignore[index]
-        # Leading flag handling & unrecognized leading flag fail-closed checks.
         bad_lead = evaluate_gerrit_subcommand(
             "gerrit",
             ScannedShellSegment(raw_text="gerrit", start=0, end=6),
@@ -1135,7 +1127,6 @@ class GerritCliAndMutationGuardrailsTest(unittest.TestCase):
                 actor_policy=_AUTO_ENFORCE,
                 allow_missing_notify_rewrite=True,
             )[0])  # type: ignore[index]
-        # Multi-segment no short-circuit: first ALLOW, second DENY!
         chained = ("gerrit comments publish --notify=OWNER 123 && "
                    "gerrit vote 456 Code-Review=1")
         self.assertFalse(
@@ -1181,7 +1172,6 @@ class CommandRewriteAndPreToolOrderTest(unittest.TestCase):
             )[0],  # type: ignore[index]
             "emu-dev-cli --json gerrit comments publish --notify=OWNER 99",
         )
-        # Skip lookup queries (`command -v`/`-V`), quoted args, existing flags.
         for untouched in (
                 "command -v bazel",
                 "command -V gerrit",
@@ -1202,23 +1192,24 @@ class CommandRewriteAndPreToolOrderTest(unittest.TestCase):
                                               actor_policy=_AUTO_ENFORCE))
         seg = list(
             iter_normalized_shell_segments("gerrit comments publish 1"))[0]
-        self.assertFalse(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _HUMAN_LOCKED))
-        self.assertFalse(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _AMBIGUOUS))
-        self.assertTrue(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _HUMAN))
-        self.assertTrue(
-            can_rewrite_gerrit_comments_publish("gerrit comments publish 1",
-                                                seg, _AUTO_ENFORCE))
+        self.assertIsNotNone(
+            find_gerrit_publish_insert_offset("gerrit comments publish 1", seg))
+        self.assertIsNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_HUMAN_LOCKED))
+        self.assertIsNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_AMBIGUOUS))
+        self.assertIsNotNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_HUMAN))
+        self.assertIsNotNone(
+            rewrite_command_if_needed("gerrit comments publish 1",
+                                      actor_policy=_AUTO_ENFORCE))
 
     def test_pre_tool_denies_before_rewrite(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             store = SessionLedgerStore(base_dir=Path(td))
-            # Deny chained bad commit BEFORE rewriting `gerrit comments publish`.
             out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
                 {
@@ -1237,8 +1228,6 @@ class CommandRewriteAndPreToolOrderTest(unittest.TestCase):
             self.assertEqual(out["decision"], HookDecision.DENY.value)
             self.assertNotIn("overwrite", out)
 
-            # Nested `bash -c 'gerrit comments publish 1'` cannot be rewritten
-            # safely and MUST deny immediately.
             nested_out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
                 {
@@ -1291,9 +1280,40 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
             check=True,
             capture_output=True,
         )
+        base_oid = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "remote", "add", "goog",
+             "https://googleplex-android.googlesource.com/platform/test"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "update-ref", "refs/remotes/goog/main", base_oid],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "branch.main.remote", "goog"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "branch.main.merge", "refs/heads/main"],
+            cwd=str(self.repo),
+            check=True,
+            capture_output=True,
+        )
         self.cache_root = self.base / "cache"
-        # Seed clean payload in cache via first blocked probe (no code files ->
-        # auto-passes stage0_only when README/txt).
         (self.repo / "foo.py").write_text("x = 1\n", encoding="utf-8")
         subprocess.run(
             ["git", "add", "foo.py"],
@@ -1368,10 +1388,8 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
                 self.assertTrue(v[0], msg=str(v))  # type: ignore[index]
 
         unsafe_cmds = (
-            # Hoisted POSIX function (upload BEFORE commit in lexical order).
             f'f() {{ git -C "{self.repo}" push goog HEAD:refs/for/main; }}; '
             f'git -C "{self.repo}" commit --amend --no-edit && f',
-            # Upload before arbitrary sibling mutator.
             f'cd "{self.repo}" && repo upload --cbr -y . && rm -f foo.py',
             f'cd "{self.repo}" && git restore --staged foo.py && repo upload --cbr -y .',
             f'cd "{self.repo}" && git checkout -b newbr && repo upload --cbr -y .',
@@ -1396,7 +1414,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
 
     def test_push_option_policy_and_prohibited_modes_and_repo_flags(
             self) -> None:
-        # Allowed restricted push options across BOTH `git push` and `repo upload`.
         ok_push = (
             f'git -C "{self.repo}" push '
             "-o wip -o private -o remove-private -o nokeycheck "
@@ -1419,7 +1436,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
                 actor_policy=_HUMAN,
             )[0])  # type: ignore[index]
 
-        # Blocked options/modes/configs across git push, repo upload, emu-dev-cli.
         for bad in (
                 f'git -C "{self.repo}" push --all goog',
                 f'git -C "{self.repo}" push --branches goog',
@@ -1458,7 +1474,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
                 f'emu-dev-cli gerrit upload --repo="{self.repo}" --label=Code-Review+2',
                 f'emu-dev-cli flakiness fix --upload --push-option=ready',
                 f'emu-dev-cli tidy fix --upload -l Code-Review+2',
-                # Second upload blocked after first passes (no short-circuit!).
                 f'git -C "{self.repo}" push goog HEAD:refs/for/main && '
                 f'git -C "{self.repo}" push goog HEAD:refs/for/main%submit',
         ):
@@ -1472,7 +1487,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
                 self.assertFalse(v[0])  # type: ignore[index]
 
     def test_tainted_cwd_and_enforce_bypass_rejection(self) -> None:
-        # Bypass allowed under ADVISORY (HUMAN), rejected under ENFORCE.
         with mock.patch.dict(os.environ, {"AEMU_SKIP_REVIEW_SWARM": "1"}):
             ok_adv = evaluate_upload_command(
                 f'git -C "{self.repo}" push goog HEAD:refs/for/main',
@@ -1485,7 +1499,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
             )
             self.assertFalse(bad_enf[0])  # type: ignore[index]
 
-        # Tainted cwd checks across git push, repo upload, emu-dev-cli, mise, commit.
         for bad in (
                 'cd "$DIR" && git push goog HEAD:refs/for/main',
                 'cd - && repo upload --cbr -y .',
@@ -1499,7 +1512,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
                     actor_policy=_HUMAN)
                 self.assertFalse(v[0])  # type: ignore[index]
 
-        # Commit taint / unsafe config / role email checks.
         for bad_c in (
                 'cd "$DIR" && git commit --amend --no-edit',
                 'GIT_DIR=$X git commit --amend --no-edit',
@@ -1512,14 +1524,12 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
                 self.assertIsNotNone(v)
                 self.assertFalse(v[0])  # type: ignore[index]
 
-        # Explicit absolute -C bypasses tainted cwd for commit cleanly.
         ok_c = evaluate_git_commit_command(
             f'cd "$DIR" && git -C "{self.repo}" commit --amend --no-edit',
             actor_policy=_HUMAN,
         )
         self.assertTrue(ok_c and ok_c[0], msg=ok_c)
 
-        # Standalone helper edge branches.
         self.assertIsNone(evaluate_upload_command("", actor_policy=_HUMAN))
         self.assertIsNone(evaluate_upload_command("   ", actor_policy=_HUMAN))
         self.assertEqual(resolve_command_repo_dir(f'cd "{self.repo}"'),
@@ -1542,7 +1552,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
             extract_emu_repo_arg(["--repo-dir", "/tmp/r2"]),
             "/tmp/r2",
         )
-        # validate_upload_segment explicit Windows cd /d shadow tracking.
         win_segs = list(
             iter_normalized_shell_segments(
                 f'cd /d "{self.repo}" & repo.cmd upload --cbr -y .',
@@ -1561,7 +1570,6 @@ class UploadGuardrailsAndSiblingPolicyTest(unittest.TestCase):
         self.assertIsNotNone(
             validate_upload_segment(win_segs[1], UploadSegmentKind.REPO_UPLOAD,
                                     True, _HUMAN))
-        # Direct `git_segment_has_explicit_abs_repo` via GIT_DIR / -C / --git-dir.
         for gcmd, exp in (
             ("GIT_DIR=/abs/.git git status", True),
             ("git -C/abs status", True),
@@ -1599,31 +1607,25 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
     """Closes remaining security, parser, and helper edge-case branches."""
 
     def test_curl_and_route_residual_branches(self) -> None:
-        # Empty piece in mentions_protected_host_in_spec.
         self.assertIsNotNone(
             mentions_protected_host_in_spec(
                 "::android-review.googlesource.com::"))
-        # Read-only path rejects `//`.
         self.assertIsNotNone(validate_gerrit_readonly_path("//"))
         self.assertIsNotNone(validate_gerrit_readonly_path("/a//changes/1"))
-        # Globoff `-g` / `--globoff` and bare denied-prefix flag at end of argv.
         u_glob = tokenize_curl_units(
             ["-g", "--globoff", "https://example.com/{1,2}"])
         self.assertTrue(u_glob[0].has_globoff)
         u_bare_pfx = tokenize_curl_units(["--proxy-insecure"])
         self.assertTrue(u_bare_pfx[0].denied_reasons)
-        # unit_authority_headers malformed Host header error path.
         u_bad_hdr = tokenize_curl_units(
             ["-H", "Host: user@android-review.googlesource.com"])
         _, h_err = unit_authority_headers(u_bad_hdr[0])
         self.assertIsNotNone(h_err)
-        # unit_targets_protected_or_dynamic_host with hostless dynamic URL.
         u_dyn_url = tokenize_curl_units(["$U"], dynamic_indices={0})
         in_scope, sc_err = unit_targets_protected_or_dynamic_host(
             u_dyn_url[0], is_gob_curl=False)
         self.assertTrue(in_scope)
         self.assertIsNotNone(sc_err)
-        # Autonomous ENFORCE review POST missing notify=OWNER returns deny.
         dec_no_notify = classify_rest_invocation(
             "https://android-review.googlesource.com/a/changes/1/revisions/1/review",
             "POST",
@@ -1637,7 +1639,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             dec_no_notify.matched_route,
             "POST /changes/{id}/revisions/{rev}/review",
         )
-        # gob-curl against non-googlesource host maps to protected GERRIT.
         dec_gob = classify_rest_invocation(
             "https://mirror.example.internal/a/changes/1/submit",
             "POST",
@@ -1648,7 +1649,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         )
         self.assertFalse(dec_gob.allowed)
         self.assertTrue(dec_gob.is_protected)
-        # Mismatched Host header against protected URL.
         dec_mismatch = classify_rest_invocation(
             "https://android-review.googlesource.com/a/changes/1",
             "GET",
@@ -1658,7 +1658,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             header_hosts=(("Host", "other.example.com"),),
         )
         self.assertFalse(dec_mismatch.allowed)
-        # Classifier unit checks: bad Host header + conflicting method flags.
         clf = CurlRestRequestClassifier()
         bad_hdr_res = clf.classify_invocation(
             "curl",
@@ -1685,8 +1684,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(bad_method_res[0])
 
     def test_gerrit_cli_help_bypasses_and_mutation_facade(self) -> None:
-        # Help-flag bypasses after `--` or after value flags MUST NOT be
-        # mistaken for pure `--help`!
         for bypass in (
                 "gerrit submit 12345 -- --help",
                 "gerrit abandon 12345 -m --help",
@@ -1715,13 +1712,12 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(locked_res)
                 self.assertFalse(locked_res[0], msg=str(locked_res))
 
-        # Pure `--help` invocations allowed, plus leading bool flag before help.
         for ok_help in (
                 "gerrit --help",
                 "gerrit -v --help",
                 "gerrit reply --help",
                 "gerrit comments publish --help",
-                "gerrit stack watch -- --ping",
+                "gerrit stack watch --no-rebase -- --ping",
                 "critique --help",
                 "critique readonly view --cl=123",
                 "gerrilla --help",
@@ -1732,7 +1728,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                                                        actor_policy=_HUMAN)
                 self.assertIsNone(res, msg=str(res))
 
-        # End-to-end curl/gob-curl via `evaluate_gerrit_mutation_command`.
         ok_get = evaluate_gerrit_mutation_command(
             "gob-curl -g 'https://android-review.googlesource.com/a/changes/1'",
             actor_policy=_HUMAN,
@@ -1752,7 +1747,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         )
         self.assertIsNotNone(bad_py_dyn)
         self.assertFalse(bad_py_dyn[0])
-        # Defensive indirect_exec branch with empty indirect_exec_reasons.
         base_seg = list(iter_normalized_shell_segments("echo hi"))[0]
         fake_ind = replace(base_seg,
                            is_indirect_exec=True,
@@ -1764,7 +1758,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         )
         self.assertIsNotNone(ind_res)
         self.assertFalse(ind_res[0])
-        # More than 3 tokens before --help is treated as non-help.
         res_long = evaluate_gerrit_mutation_command("gerrilla a b c d --help",
                                                     actor_policy=_HUMAN)
         self.assertIsNotNone(res_long)
@@ -1780,13 +1773,11 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             rewrite_command_if_needed("gerrit status 123",
                                       actor_policy=_AUTO_ENFORCE))
-        # Span mismatch guard inside `_find_gerrit_publish_insert_offset`.
         gseg = list(
             iter_normalized_shell_segments("gerrit comments publish 12345"))[0]
-        self.assertFalse(
-            can_rewrite_gerrit_comments_publish("gerrit comments xxxxxxx 12345",
-                                                gseg, _AUTO_ENFORCE))
-        # Bazel startup flags + `--test_output=errors` injection.
+        self.assertIsNone(
+            find_gerrit_publish_insert_offset("gerrit comments xxxxxxx 12345",
+                                              gseg))
         rw = rewrite_command_if_needed(
             "bazel --output_base=/tmp/b test //a:t",
             actor_policy=_HUMAN,
@@ -1796,7 +1787,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             rw[0],
             "bazel --output_base=/tmp/b test --test_output=errors //a:t",
         )
-        # Bazel with empty / flag-only / quoted-span-mismatch / dynamic arg.
         self.assertIsNone(
             rewrite_command_if_needed("bazel --version", actor_policy=_HUMAN))
         self.assertIsNone(
@@ -1821,12 +1811,10 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             ))
 
     def test_upload_sibling_policy_branches(self) -> None:
-        # `>&file` non-fd redirect is file-writing.
         self.assertTrue(
             has_file_writing_redirect(
                 list(iter_normalized_shell_segments("echo hi >&out.log"))
                 [0].redirects))
-        # Windows `cd /d` rejection paths.
         for bad_cd in (
                 "cd /x /tmp",
                 "cd /d $DIR",
@@ -1837,10 +1825,8 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             with self.subTest(bad_cd=bad_cd):
                 s = list(iter_normalized_shell_segments(bad_cd))[0]
                 self.assertIsNone(extract_windows_cd_slash_d_target(s))
-        # Valid `cd /d` through `is_static_cd_builtin`.
         win_ok = list(iter_normalized_shell_segments('cd /d "/tmp/repo"'))[0]
         self.assertTrue(is_static_cd_builtin(win_ok)[0])
-        # `popd` safe and unsafe forms.
         for pcmd, ok in (
             ("popd", True),
             ("popd -n", True),
@@ -1851,7 +1837,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             with self.subTest(pcmd=pcmd):
                 s = list(iter_normalized_shell_segments(pcmd))[0]
                 self.assertEqual(is_static_cd_builtin(s)[0], ok)
-        # `cd` / `pushd` flags and error branches.
         for ccmd, ok in (
             ("cd -L -- /tmp", True),
             ("pushd -n /tmp", True),
@@ -1865,7 +1850,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             with self.subTest(ccmd=ccmd):
                 s = list(iter_normalized_shell_segments(ccmd))[0]
                 self.assertEqual(is_static_cd_builtin(s)[0], ok)
-        # Synthetic glob char unquoted path.
         s_glob = list(iter_normalized_shell_segments("cd /tmp/a"))[0]
         s_glob_bad = replace(
             s_glob,
@@ -1877,7 +1861,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             ),),
         )
         self.assertFalse(is_static_cd_builtin(s_glob_bad)[0])
-        # `strip_emu_cli_globals` branches (`--actor-policy`, `--`, unknown flag).
         rem_ap, saw_ap = strip_emu_cli_globals(
             ["--actor-policy=autonomous", "status"])
         self.assertTrue(saw_ap)
@@ -1886,7 +1869,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertEqual(rem_dd, ("--", "status"))
         rem_unk, _ = strip_emu_cli_globals(["--unknown", "status"])
         self.assertEqual(rem_unk, ("--unknown", "status"))
-        # `classify_upload_segment` help & non-help bypass checks.
         for hcmd in (
                 "emu-dev-cli gerrit upload --help",
                 "mise --help",
@@ -1901,7 +1883,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             classify_upload_segment(s_emu_bypass),
             UploadSegmentKind.EMU_GERRIT_UPLOAD,
         )
-        # `_is_readonly_emu_cli_segment` branches via `check_sibling`.
         for ecmd, ok in (
             ("emu-dev-cli --actor-policy=auto status", False),
             ("emu-dev-cli", True),
@@ -1913,7 +1894,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             with self.subTest(ecmd=ecmd):
                 s = list(iter_normalized_shell_segments(ecmd))[0]
                 self.assertEqual(DEFAULT_SIBLING_POLICY.check_sibling(s)[0], ok)
-        # Direct `check_sibling` defensive guards via `replace`.
         base = list(iter_normalized_shell_segments("echo hi"))[0]
         for bad_seg in (
                 replace(base, exceeded_max_depth=True),
@@ -1939,7 +1919,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(DEFAULT_SIBLING_POLICY.check_sibling(r_unk)[0])
 
     def test_upload_segment_checks_and_guardrails_branches(self) -> None:
-        # `check_git_global_dynamic_tokens` `--` and attached dynamic flags.
         s_dd = list(iter_normalized_shell_segments("git -- status"))[0]
         self.assertIsNone(check_git_global_dynamic_tokens(s_dd))
         for gdyn in (
@@ -1950,14 +1929,11 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             with self.subTest(gdyn=gdyn):
                 s = list(iter_normalized_shell_segments(gdyn))[0]
                 self.assertIsNotNone(check_git_global_dynamic_tokens(s))
-        # Dynamic tokens in the pre-subcommand/subcommand slot must fail closed,
-        # while post-subcommand dynamic operands remain untouched.
         s_dyn_subcmd = list(
             iter_normalized_shell_segments('git "$FOO" status'))[0]
         self.assertIsNotNone(check_git_global_dynamic_tokens(s_dyn_subcmd))
         s_dyn_arg = list(iter_normalized_shell_segments('git status "$FOO"'))[0]
         self.assertIsNone(check_git_global_dynamic_tokens(s_dyn_arg))
-        # `git_segment_has_explicit_abs_repo` edge cases.
         self.assertFalse(
             git_segment_has_explicit_abs_repo(
                 list(iter_normalized_shell_segments("echo hi"))[0]))
@@ -1966,9 +1942,7 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 list(
                     iter_normalized_shell_segments(
                         "git -C rel --no-pager status"))[0]))
-        # `extract_emu_repo_arg` returns None when absent.
         self.assertIsNone(extract_emu_repo_arg(["upload", "--json"]))
-        # `check_global_segment_security` defensive paths via `replace`.
         base = list(iter_normalized_shell_segments("echo hi"))[0]
         assign = list(iter_normalized_shell_segments("FOO=bar"))[0]
         self.assertIsNotNone(
@@ -2002,7 +1976,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             iter_normalized_shell_segments(
                 "emu-dev-cli --actor-policy=auto status"))[0]
         self.assertIsNotNone(check_global_segment_security(s_ap, _HUMAN))
-        # `validate_upload_segment` branches for emu-dev-cli, mise, git push.
         s_push = list(
             iter_normalized_shell_segments(
                 "git push goog HEAD:refs/for/main"))[0]
@@ -2053,14 +2026,12 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNotNone(
             validate_upload_segment(s_mise, UploadSegmentKind.MISE_UPLOAD, True,
                                     _HUMAN))
-        # `check_commit_segment_security` `--help` skipped cleanly.
         self.assertIsNone(
             check_commit_segment_security(
                 "git commit --help",
                 block_prefix="Blocked",
                 initial_cwd="/tmp",
             ))
-        # `upload_guardrails.py` public repo-dir & payload validation paths.
         import re as _re
         self.assertIsNone(first_regex_group(_re.match(r"(a)?", "")))
         with tempfile.TemporaryDirectory() as tmp:
@@ -2092,7 +2063,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                                          default_cwd=tpath),
                 Path,
             )
-            # Non-git dir causes `prepare_review_swarm_bundle` fail-closed.
             nongit = tpath / "nongit"
             nongit.mkdir()
             for cmd_ng, cwd_ng in (
@@ -2107,7 +2077,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                                                      actor_policy=_HUMAN)
                     self.assertIsNotNone(res_ng)
                     self.assertFalse(res_ng[0])
-            # Clean empty-command & payload shape validation via public API.
             self.assertIsNone(evaluate_upload_command("", default_cwd=tpath))
             self.assertIsNone(evaluate_upload_command("   ", default_cwd=tpath))
             cache_dir = tpath / "cache"
@@ -2173,7 +2142,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
 
     def test_qa_1c1_regression_fixes(self) -> None:
         clf = CurlRestRequestClassifier()
-        # #1: Case-insensitive curl long options & `--NEXT`.
         case_evasion_cmds = (
             ("curl", ["-X", "POST", f"--URL={_AOSP_HOST}/a/changes/1/submit"]),
             ("curl", ["--CONFIG=evil.cfg"]),
@@ -2205,7 +2173,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(verdict)
                 self.assertFalse(verdict[0])
 
-        # #5: Dynamic expansions in `--connect-to` / `--resolve` fail closed.
         for dyn_spec in (
             [
                 "-X", "POST", "--connect-to", "ex.com:443:${HOST}:443",
@@ -2229,7 +2196,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNotNone(v_dyn_idx)
         self.assertFalse(v_dyn_idx[0])
 
-        # #2, #3, #6: Global flags, gerrit/gchat subcommand swallowing, py flags.
         for blocked_cmd in (
                 "emu-dev-cli --enforce-formal-state-gate gerrit vote 123",
                 "gerrit --raw submit 12345",
@@ -2244,7 +2210,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(v)
                 self.assertFalse(v[0])
 
-        # #2: Upload gate catches `--enforce-formal-state-gate` and `--host`.
         for up_cmd in (
                 "emu-dev-cli --enforce-formal-state-gate gerrit upload",
                 f"emu-dev-cli gerrit --host {_AOSP_HOST} upload",
@@ -2257,7 +2222,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                     UploadSegmentKind.EMU_GERRIT_UPLOAD,
                 )
 
-        # #4: `cd /d "<repo>" & git push` from non-git cwd resolves `<repo>`.
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
             repo = tpath / "win_repo"
@@ -2281,6 +2245,27 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 ],
                 cwd=str(repo),
                 env=_GIT_ENV,
+                check=True,
+                capture_output=True,
+            )
+            win_base = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout.strip()
+            subprocess.run(
+                ["git", "remote", "add", "goog",
+                 "https://googleplex-android.googlesource.com/platform/win"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "update-ref", "refs/remotes/goog/main", win_base],
+                cwd=str(repo),
                 check=True,
                 capture_output=True,
             )
@@ -2320,17 +2305,27 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertTrue(rel_c[0], msg=str(rel_c))
 
     def test_bot_review_43989840_fixes(self) -> None:
-        from commands.harness import command_rewrite, gerrit_cli_guards
+        from commands.harness import (
+            gerrit_cli_tables,
+            gerrit_mutation_guardrails,
+            publish_rewrite_offset,
+        )
         from commands.harness.upload_segment_checks import (
             check_common_segment_security,)
         from core import git_argv
 
-        # #1 & #3: Shared constants and helpers.
-        self.assertIs(command_rewrite.GERRIT_CLI_EXES,
-                      gerrit_cli_guards.GERRIT_CLI_EXES)
+        self.assertIs(
+            publish_rewrite_offset.GERRIT_CLI_EXES,
+            gerrit_cli_tables.GERRIT_CLI_EXES,
+        )
+        self.assertIs(
+            gerrit_mutation_guardrails.GERRIT_CLI_EXES,
+            gerrit_cli_tables.GERRIT_CLI_EXES,
+        )
+        self.assertIn("gerrit", gerrit_cli_tables.GERRIT_CLI_EXES)
+        self.assertIn("gemini-agents-gerrit", gerrit_cli_tables.GERRIT_CLI_EXES)
         self.assertIs(has_control_chars, git_argv.has_control_chars)
 
-        # #2: Leading gerrit global flags stripped before comments publish rewrite.
         rw_host = rewrite_command_if_needed(
             f"gerrit --host={_AOSP_HOST} --staging comments publish --change=123",
             actor_policy=_AUTO_ENFORCE,
@@ -2339,7 +2334,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIn("comments publish --notify=OWNER --change=123",
                       rw_host[0])  # type: ignore[index]
 
-        # #4: Userinfo & query/fragment redaction across URL error sites.
         secret_tok = "SECRET_TOKEN_XYZ"
         _, auth_err = canonicalize_authority_host(
             f"user:{secret_tok}@android-review.googlesource.com")
@@ -2378,7 +2372,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(v_dyn_u[0])  # type: ignore[index]
         self.assertNotIn(secret_tok, v_dyn_u[1])  # type: ignore[index]
 
-        # #5: Flag values never echoed in @file or dynamic payload errors.
         u_sec = tokenize_curl_units([
             "-H", "@hdr_secret_token",
             "-b", "@cookie_secret_token",
@@ -2402,7 +2395,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(v_dyn_p[0])  # type: ignore[index]
         self.assertNotIn("MY_SECRET_PAYLOAD", v_dyn_p[1])  # type: ignore[index]
 
-        # #7: normalize_exe_base handles .exe/.par and python script dispatch.
         self.assertTrue(is_curl_executable("curl.exe"))
         self.assertTrue(is_curl_executable("gob-curl.par"))
         for py_cmd in (
@@ -2415,7 +2407,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertIsNotNone(v, msg=py_cmd)
             self.assertFalse(v[0], msg=py_cmd)  # type: ignore[index]
 
-        # #8: Dynamic/-H @file headers on non-protected URLs fail closed.
         for hdr_bypass in (
             ("curl", ["-H", "Host: $TARGET", "-X", "POST",
                       "https://127.0.0.1/a/changes/1/submit"], {1}),
@@ -2430,7 +2421,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             v = clf.classify_invocation(exe, args, _HUMAN, dynamic_indices=dyn)
             self.assertIsNotNone(v, msg=str(args))
             self.assertFalse(v[0], msg=str(args))  # type: ignore[index]
-        # Non-authority dynamic header on unprotected host remains allowed.
         self.assertIsNone(
             clf.classify_invocation(
                 "curl",
@@ -2440,7 +2430,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 dynamic_indices={1},
             ))
 
-        # #9: Globbing `{}`/`[]` (non-IPv6) & `%` in authority fail closed.
         for glob_url in (
             "https://android-review.googlesource.{com,net}/a/changes/1/submit",
             "https://android-review.googlesource.c%6fm/a/changes/1/submit",
@@ -2458,12 +2447,10 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         )
         self.assertIsNotNone(v_pct_globoff)
         self.assertFalse(v_pct_globoff[0])  # type: ignore[index]
-        # Valid IPv6 on non-protected host stays allowed.
         self.assertIsNone(
             clf.classify_invocation(
                 "curl", ["-X", "POST", "http://[::1]:8080/health"], _HUMAN))
 
-        # #11: `--message "--notify=OWNER"` cannot spoof `--notify=OWNER`.
         v_spoof = evaluate_gerrit_command(
             'gerrit comments publish --change=123 --message "--notify=OWNER"',
             actor_policy=_AUTO_ENFORCE,
@@ -2472,7 +2459,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNotNone(v_spoof)
         self.assertFalse(v_spoof[0])  # type: ignore[index]
 
-        # #12, #13, #14: Gerrit global flags, mutating subcmds, legacy critique.
         for blocked in (
             "gerrit --gerrit-addr blade:gerrit vote Code-Review 1 --change=123",
             "gerrit --gitiles-addr=https://g submit 123",
@@ -2480,8 +2466,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             "gerrit commit-message set --change=123 --message=hi",
             "gerrit findings post --change=123 --message=hi",
             "gerrit findings upload --change=123 --payload=/tmp/f.json",
-            "gerrit topic my-topic --change=123",
-            "gerrit hashtags --change=123 --add=tag",
             "gerrit upload-rationale --change=123 --payload=/tmp/r.json",
             "critique mail --cl=123",
             "critique submit --cl=123",
@@ -2492,14 +2476,14 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertIsNotNone(v, msg=blocked)
             self.assertFalse(v[0], msg=blocked)  # type: ignore[index]
 
-        # Interactive Gerrit review/reviewer/attention/comment-update CLI calls
-        # are allowed under verified HUMAN, denied under locked HUMAN / AMBIGUOUS.
         for interactive_cmd in (
             "gerrit reviewers add --change=123 alice@google.com",
             "gerrit reviewers remove --change=123 alice@google.com",
             "gerrit reviewers --change=123 --ready",
             "gerrit attention add --change=123 --user=alice@google.com",
             "gerrit attention remove --change=123 --user=alice@google.com",
+            "gerrit topic my-topic --change=123",
+            "gerrit hashtags --change=123 --add=tag",
             "gerrit comments update --change=123 --comment-id=c1 --message=x",
         ):
             v_ok = evaluate_gerrit_mutation_command(
@@ -2533,13 +2517,11 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 msg=allowed_ro,
             )
 
-        # #15: Shared `check_common_segment_security` honors caller prefix.
         bad_sudo = list(iter_normalized_shell_segments("sudo git status"))[0]
         _, c_err = check_common_segment_security(bad_sudo, "CUSTOM_PREFIX")
         self.assertIsNotNone(c_err)
         self.assertTrue((c_err or "").startswith("CUSTOM_PREFIX:"))
 
-        # #16-#20: Upload gate bypass regressions.
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
             audited = tpath / "audited"
@@ -2554,6 +2536,53 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                                cwd=str(rdir),
                                check=True,
                                capture_output=True)
+                (rdir / "base.txt").write_text("base\n", encoding="utf-8")
+                subprocess.run(["git", "add", "base.txt"],
+                               cwd=str(rdir),
+                               check=True,
+                               capture_output=True)
+                subprocess.run(
+                    ["git", "commit", "-m",
+                     "docs(a): Base\n\nBody.\n\nBug: 1\nTest: unit\n"
+                     f"Change-Id: I{idx_r}000000000000000000000000000000000000000"],
+                    cwd=str(rdir),
+                    env=_GIT_ENV,
+                    check=True,
+                    capture_output=True,
+                )
+                rbase = subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                ).stdout.strip()
+                subprocess.run(
+                    ["git", "remote", "add", "goog",
+                     f"https://googleplex-android.googlesource.com/p/{idx_r}"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "update-ref", "refs/remotes/goog/main", rbase],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "config", "branch.main.remote", "goog"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "config", "branch.main.merge", "refs/heads/main"],
+                    cwd=str(rdir),
+                    check=True,
+                    capture_output=True,
+                )
                 (rdir / fname).write_text(f"x = {idx_r + 1}\n", encoding="utf-8")
                 subprocess.run(["git", "add", fname],
                                cwd=str(rdir),
@@ -2570,7 +2599,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 )
             nongit.mkdir()
             cache = tpath / "cache"
-            # Seed clean cache ONLY for `audited`.
             seed = evaluate_upload_command(
                 f'git -C "{audited}" push goog HEAD:refs/for/main',
                 review_swarm_cache_root=cache,
@@ -2583,7 +2611,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # #16: `--git-dir` / `GIT_DIR` targeting unaudited repo fails closed.
             for gd_cmd in (
                 f'git --git-dir="{unaudited / ".git"}" push goog HEAD:refs/for/main',
                 f'GIT_DIR="{unaudited / ".git"}" git push goog HEAD:refs/for/main',
@@ -2598,7 +2625,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(v, msg=gd_cmd)
                 self.assertFalse(v[0], msg=gd_cmd)  # type: ignore[index]
 
-            # #17: Multi-project & unresolvable repo upload fails closed.
             for ru_cmd in (
                 f'repo upload --cbr -y "{audited}" "{unaudited}"',
                 "repo upload --cbr -y platform/hardware/generic/goldfish",
@@ -2613,7 +2639,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(v, msg=ru_cmd)
                 self.assertFalse(v[0], msg=ru_cmd)  # type: ignore[index]
 
-            # #18: Short-circuited `||`/`&&` `cd /d` taints cwd.
             for sc_cmd in (
                 f'true || cd /d "{audited}"; git push goog HEAD:refs/for/main',
                 f'false && cd /d "{audited}"; git push goog HEAD:refs/for/main',
@@ -2627,7 +2652,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(v, msg=sc_cmd)
                 self.assertFalse(v[0], msg=sc_cmd)  # type: ignore[index]
 
-            # #19: Dynamic tokens in EMU_*_UPLOAD and MISE_UPLOAD fail closed.
             for dyn_up in (
                 f'emu-dev-cli gerrit upload --repo "{audited}" -o "$OPT"',
                 f'emu-dev-cli gerrit upload --repo "{audited}" "$SKIP"',
@@ -2644,7 +2668,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 self.assertIsNotNone(v, msg=dyn_up)
                 self.assertFalse(v[0], msg=dyn_up)  # type: ignore[index]
 
-            # #20: `printf -v` / `-v<name>` before `--` rejected; `-- -v` allowed.
             for bad_pf in (
                 f'printf -v GIT_SSH_COMMAND %s evil && git -C "{audited}" push goog HEAD:refs/for/main',
                 f'printf -vGIT_SSH_COMMAND %s evil && git -C "{audited}" push goog HEAD:refs/for/main',
@@ -2667,7 +2690,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertTrue(ok_pf and ok_pf[0], msg=str(ok_pf))
 
     def test_bot_review_43989840_ps5_quoted_dynamic_bypasses(self) -> None:
-        # #1: Quoted dynamic, globbed, and percent-encoded URLs fail closed.
         self.assertEqual(
             try_extract_static_host_category('"https://$HOST/a/1"'),
             (None, None, True),
@@ -2696,7 +2718,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 actor_policy=_HUMAN,
             ))
 
-        # #2: Quoted dynamic @file operands fail closed on protected/global checks.
         for at_cmd in (
             f'curl -b "@$COOKIE" {_AOSP_HOST}/a/changes/1',
             f'curl -w "@$FMT" {_AOSP_HOST}/a/changes/1',
@@ -2713,7 +2734,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 actor_policy=_HUMAN,
             ))
 
-        # #3: Dynamic curl flag names fail closed even on non-protected URLs.
         for dyn_flag_cmd in (
             f"curl -X POST --$OPT={_AOSP_HOST}/a/changes/1 http://127.0.0.1:8080",
             "curl --$FLAG /tmp/curl_cfg.txt http://127.0.0.1:8080",
@@ -2731,7 +2751,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 actor_policy=_HUMAN,
             ))
 
-        # #4: Quoted dynamic -H / --header authority headers fail closed.
         for dyn_hdr_cmd in (
             'curl -X POST -H "Host: $TARGET" http://127.0.0.1:8080/a/changes/1',
             'curl -X POST -H ":authority: $TARGET" http://127.0.0.1:8080/a/changes/1',
@@ -2748,7 +2767,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 actor_policy=_HUMAN,
             ))
 
-        # #5: Dynamic gerrit/critique subcommands and grouped actions fail closed.
         for dyn_cli_cmd in (
             "gerrit $SUB 123",
             'gerrit "$SUB" 123',
@@ -2782,7 +2800,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 msg=ok_ro,
             )
 
-        # #6: Quoted dynamic git global flags fail closed on upload & commit gates.
         for dyn_git_cmd in (
             'git "--git-dir=$D" push goog HEAD:refs/for/main',
             'git "-cuser.email=$E" commit -m "wip"',
@@ -2801,7 +2818,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertFalse(vc[0], msg=dyn_git_cmd)  # type: ignore[index]
 
     def test_shared_upload_policy_and_global_scan_helpers(self) -> None:
-        # Unicode digits (e.g. superscript `²`) must NOT look like safe fds.
         cmds = lex_shell_command(
             "cmd > a >> b >| c >& d >&2 >&- >&$FD >&² < r").commands[0]
         self.assertEqual(
@@ -2809,13 +2825,11 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             [True, True, True, True, False, False, True, True, False],
         )
 
-        # `is_safe_printf_builtin` rejects dynamic flags and `-v`.
         p_dyn = list(iter_normalized_shell_segments('printf "$F" X ok'))[0]
         self.assertFalse(is_safe_printf_builtin(p_dyn)[0])
         p_safe = list(iter_normalized_shell_segments('printf "%s" "-v"'))[0]
         self.assertTrue(is_safe_printf_builtin(p_safe)[0])
 
-        # `scan_git_global_tokens` stops early on query flags and tracks `-C`.
         for q_cmd in (
                 'git --version "$X"',
                 'git -v "$X"',
@@ -2840,7 +2854,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertEqual([f for f, _, _ in dv_scan.dir_value_tokens],
                          ["-C", "--git-dir", "--work-tree"])
 
-        # `git_segment_abs_repo_flags` preserves `git.c` ordering.
         def flags_for(cmd: str) -> tuple[bool, bool]:
             segs = list(iter_normalized_shell_segments(cmd,
                                                        initial_cwd="/base"))
@@ -2872,8 +2885,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertEqual(flags_for("GIT_DIR=/abs/.git git-commit -m hi"),
                          (True, False))
 
-        # Dynamic expansion after a value-flag operand `"--"` must NOT pass
-        # `is_static_git_help` (for sibling commit or `git push`).
         for dyn_help in (
                 'X=""; git commit -m "wip" -m $X -h',
                 'X=""; git commit -m "wip" -m -- -m $X -h',
@@ -2924,8 +2935,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNotNone(sc_tok.cli_work_tree_token)
 
     def test_repo_dynamic_help_and_global_option_bypass_blocked(self) -> None:
-        # `repo upload` value options carrying a dynamic operand before `-h`
-        # must still classify as REPO_UPLOAD and fail closed.
         for cmd in (
                 'X=""; repo upload --cbr -y -o submit --topic $X -h .',
                 'X=""; repo upload --cbr -y --push-option $X -h .',
@@ -2951,8 +2960,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 assert verdict is not None
                 self.assertFalse(verdict[0], msg=cmd)
 
-        # Pre-subcommand `repo` global value options with dynamic operands must
-        # fail closed even when followed by `-h`, `-ph`, or `status upload`.
         for cmd in (
                 'X=""; repo --event-log $X -h upload --cbr -y .',
                 'X=""; repo --event-log $X -ph upload --cbr -y .',
@@ -2970,7 +2977,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 assert verdict is not None
                 self.assertFalse(verdict[0], msg=cmd)
 
-        # Sibling check rejects dynamic global before `-h` when chained.
         dyn_glob_seg = list(
             iter_normalized_shell_segments(
                 'repo --event-log $X -h upload --cbr -y .'))[0]
@@ -2979,7 +2985,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("help flag", why)
 
-        # Pure static help/query invocations and post-early-exit args stay allowed.
         for ok_cmd in (
                 'repo -h "$X"',
                 'repo --help "$X"',
@@ -2996,8 +3001,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                     evaluate_upload_command(ok_cmd, actor_policy=_HUMAN))
 
     def test_conditional_cd_slash_d_tilde_dash_c_and_amp_gt_sink(self) -> None:
-        # Subsequent tilde `-C` clears `has_abs_dash_c` because Bash expands
-        # `~+` / `~-` / `~/` against `$PWD`/`$OLDPWD`/`$HOME`.
         for cmd, expected in (
             ("git -C /tmp/neutral -C ~+ push origin HEAD:refs/for/main", False),
             ("git -C /tmp/neutral -C ~- push origin HEAD:refs/for/main", False),
@@ -3017,7 +3020,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 msg=cmd,
             )
 
-        # Conditional `-C /tmp/neutral -C ~+` stays blocked as tainted cwd.
         tilde_v = evaluate_upload_command(
             "true || cd /tmp/target; git -C /tmp/neutral -C ~+ "
             "push origin HEAD:refs/for/main",
@@ -3028,7 +3030,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertFalse(tilde_v[0])
         self.assertIn("tainted directory change", tilde_v[1])
 
-        # Conditional or compound `cd /d` preserves taint instead of setting CWD.
         for cond_cmd in (
             "true || { :; cd /d /tmp/other; }; "
             "git push origin HEAD:refs/for/main",
@@ -3047,7 +3048,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
             self.assertFalse(v[0])
             self.assertIn("tainted directory change", v[1])
 
-        # `>&N-` fd-move and `>&/dev/null` shorthand are non-file-writing.
         move_r = lex_shell_command(
             "cmd 2>&1- >&/dev/null 2>&/dev/null >&-- >&out.txt").commands[0]
         self.assertEqual(
@@ -3069,8 +3069,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
 
     def test_a2_word_expansion_quoted_fd_move_tilde_git_dir_and_cwd_fallback(
             self) -> None:
-        # Unquoted Bash brace/glob expansions in `git` global/subcommand slots
-        # must fail closed across `scan_git_global_tokens` and upload gating.
         for gcmd in (
                 "git {commit,--allow-empty,-m,wip}",
                 "git {-c,core.hooksPath=/tmp/h} commit -m wip",
@@ -3090,7 +3088,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 assert verdict is not None
                 self.assertFalse(verdict[0], msg=gcmd)
 
-        # Unquoted brace/glob expansions in `repo` global/subcommand slots fail.
         for rcmd in (
                 "repo --event-log {/tmp/a,upload,--cbr,-y,.} status",
                 "repo --submanifest-path {/tmp/a,upload,-y,.} status",
@@ -3106,7 +3103,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 assert verdict is not None
                 self.assertFalse(verdict[0], msg=rcmd)
 
-        # Tilde-prefixed `--git-dir` / `GIT_DIR` overrides `-C <abs>`.
         for gd_cmd in (
                 "git -C /audited --git-dir ~+/.git commit -m wip",
                 "git -C /audited --git-dir ~/secret/.git commit -m wip",
@@ -3127,7 +3123,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 assert v is not None
                 self.assertFalse(v[0], msg=gd_cmd)
 
-        # Explicit literal `--git-dir` after `-C <abs>` records token cleanly.
         gd_seg = list(
             iter_normalized_shell_segments(
                 "git -C /audited --git-dir /audited/.git status"))[0]
@@ -3135,8 +3130,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNotNone(
             scan_git_global_tokens(gd_seg.arg_tokens).cli_git_dir_token)
 
-        # `track_windows_cd_shadow` preserves taint across pre-existing taint,
-        # `env -C`/`sudo -D` wrappers, and `cd /d ... || true`.
         for tainted_cmd in (
                 "true || cd /tmp/secret; cd /d /tmp/audited && "
                 "git push origin HEAD:refs/for/main",
@@ -3157,7 +3150,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                 shadow = track_windows_cd_shadow(segs, "/base")
                 self.assertTrue(shadow[-1][1], msg=tainted_cmd)
 
-        # Quoted trailing `-` in `>&"2-"` / `1>&"2-"` writes a literal file.
         for wr_redir_cmd in (
                 'echo hi >&"2-"',
                 "echo hi >&'2-'",
@@ -3175,7 +3167,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                     msg=wr_redir_cmd,
                 )
 
-        # `printf` brace/glob expansions (e.g. `printf {-v,GIT_DIR}`) denied.
         for pf_cmd in (
                 "printf {-v,GIT_DIR} /tmp/evil",
                 "printf -* x",
@@ -3187,7 +3178,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                     msg=pf_cmd,
                 )
 
-        # Unquoted brace/glob before `--help` must NOT classify as static help.
         for bad_help_upload in (
                 "git push {-v,-o} --help origin HEAD:refs/heads/pwned",
                 "git push -? --help origin HEAD:refs/heads/pwned",
@@ -3225,8 +3215,6 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             evaluate_upload_command("repo upload --help", actor_policy=_HUMAN))
 
-        # `resolve_command_cwd` and `evaluate_upload_command` tolerate cwd
-        # `OSError`/`RuntimeError`/`ValueError` while uploads still fail closed.
         for exc_cls in (FileNotFoundError, RuntimeError, ValueError):
             with self.subTest(exc_cls=exc_cls.__name__):
                 with mock.patch.object(Path, "cwd", side_effect=exc_cls("bad")):
@@ -3254,6 +3242,317 @@ class ComprehensiveBranchCoverageTest(unittest.TestCase):
                             default_cwd=Path("/base"),
                             actor_policy=_HUMAN,
                         ))
+
+    def test_upload_guardrail_format_human_taint_audit_and_malformed_paths(
+        self,
+    ) -> None:
+        from testlib.git_repo import TempGitRepo
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = TempGitRepo(base / "repo", ref_format="files").init(
+                initial_commit_msg="docs: Base\n\nBug: 1\nTest: unit",
+                initial_branch="main",
+            )
+            base_oid = repo.head_sha()
+            repo.git.run_git(
+                ["remote", "add", "goog", "sso://googleplex-android/p/r"],
+                cwd=repo.path,
+                check=True,
+            )
+            repo.update_ref("refs/remotes/goog/main", base_oid)
+            repo.update_ref("refs/remotes/goog/studio-main", base_oid)
+            tip = repo.commit_file("a.py", "a\n", "feat: Change")
+
+            verdict = evaluate_upload_command(
+                "git push . HEAD:refs/for/main",
+                default_cwd=repo.path,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(verdict)
+            assert verdict is not None
+            self.assertFalse(verdict[0])
+            self.assertIn("[UPLOAD_SELF_REMOTE]", verdict[1])
+            self.assertIn("Next step:", verdict[1])
+
+            sub_v = evaluate_upload_command(
+                f'cd "$X" && repo --submanifest-path sub upload {repo.path}',
+                default_cwd=base,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(sub_v)
+            assert sub_v is not None
+            self.assertFalse(sub_v[0])
+            sub_seg = list(
+                iter_normalized_shell_segments(
+                    f"repo --submanifest-path sub upload {repo.path}",
+                    initial_cwd=str(base),
+                )
+            )[0]
+            seg_err = validate_upload_segment(
+                sub_seg,
+                UploadSegmentKind.REPO_UPLOAD,
+                cwd_tainted=True,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(seg_err)
+            assert seg_err is not None
+            self.assertIn("tainted directory", seg_err)
+
+            for bad_cmd in (
+                "git push --recurse-submodules=on-demand goog HEAD:refs/for/main",
+                "git push --recurse-submodules only goog HEAD:refs/for/main",
+                "git -C ~/evil push goog HEAD:refs/for/main",
+                'cd "$X" && git -C /abs/repo --git-dir=~/evil"/.git" push goog HEAD:refs/for/main',
+                'cd "$X" && git -C /abs/repo -C~/evil"" push goog HEAD:refs/for/main',
+                'emu-dev-cli gerrit upload --repo=~/evil""',
+                "emu-dev-cli gerrit upload --repo ~/evil",
+                "git push goog ++main:refs/for/main",
+            ):
+                with self.subTest(bad_cmd=bad_cmd):
+                    res = evaluate_upload_command(
+                        bad_cmd, default_cwd=repo.path, actor_policy=_HUMAN
+                    )
+                    self.assertIsNotNone(res)
+                    assert res is not None
+                    self.assertFalse(res[0], msg=res[1])
+
+            for tilde_git_cmd in (
+                'git -C /abs/repo --git-dir=~/evil"/.git" push goog HEAD:refs/for/main',
+                'git -C /abs/repo -C~/evil"" push goog HEAD:refs/for/main',
+                "git_dir=~/evil/.git git -C /abs/repo push goog HEAD:refs/for/main",
+            ):
+                t_seg = list(
+                    iter_normalized_shell_segments(tilde_git_cmd,
+                                                   initial_cwd=str(base))
+                )[0]
+                self.assertEqual(
+                    git_segment_abs_repo_flags(t_seg), (False, False),
+                    msg=tilde_git_cmd,
+                )
+
+            self.assertEqual(
+                extract_emu_repo_arg(["--repo=/abs/a", "--repo=/abs/b"]),
+                "/abs/b",
+            )
+            self.assertEqual(
+                extract_emu_repo_arg(
+                    ["--repo", "/abs/a", "--repo-dir", "rel/b"]
+                ),
+                "rel/b",
+            )
+            self.assertEqual(
+                extract_emu_repo_arg(
+                    ["--repo=/abs/a", "--", "--repo=/abs/ignored"]
+                ),
+                "/abs/a",
+            )
+            self.assertEqual(
+                extract_emu_repo_arg(["--repo=/abs/a", "--repo"]),
+                "",
+            )
+            tainted_dup = evaluate_upload_command(
+                f'cd "$X" && emu-dev-cli gerrit upload --repo={repo.path} --repo=rel/dirty',
+                default_cwd=base,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(tainted_dup)
+            assert tainted_dup is not None
+            self.assertFalse(tainted_dup[0])
+
+            dirty_repo = TempGitRepo(base / "dirty_repo",
+                                     ref_format="files").init(
+                                         initial_commit_msg="feat: Dirty",
+                                         initial_branch="main")
+            dirty_sha = dirty_repo.head_sha()
+            audited_calls: list[tuple[Path, str]] = []
+
+            def _record_bundle(**kwargs: object) -> dict[str, str]:
+                r_dir = Path(str(kwargs["repo_dir"])).resolve()
+                c_rev = str(kwargs["commit"])
+                audited_calls.append((r_dir, c_rev))
+                return {
+                    "output_dir": str(base / "empty_bundle_dir"),
+                    "workflow_script_path": str(base / "wf.yaml"),
+                    "target_id": dirty_sha,
+                    "subject": "s",
+                }
+
+            missing_dir = base / "empty_bundle_dir"
+            missing_dir.mkdir()
+            with mock.patch(
+                "commands.harness.upload_guardrails.prepare_review_swarm_bundle",
+                side_effect=_record_bundle,
+            ):
+                dup_v = evaluate_upload_command(
+                    f"emu-dev-cli gerrit upload --repo={repo.path} --repo={dirty_repo.path}",
+                    default_cwd=base,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(dup_v)
+                assert dup_v is not None
+                self.assertFalse(dup_v[0])
+                self.assertEqual(
+                    audited_calls, [(dirty_repo.path.resolve(), "HEAD")]
+                )
+
+                tilde_emu = TempGitRepo(base / "~" / "clean",
+                                        ref_format="files").init(
+                                            initial_commit_msg="feat: Tilde",
+                                            initial_branch="main")
+                audited_calls.clear()
+                tilde_v = evaluate_upload_command(
+                    "emu-dev-cli gerrit upload --repo='~/clean'",
+                    default_cwd=base,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(tilde_v)
+                assert tilde_v is not None
+                self.assertFalse(tilde_v[0])
+                self.assertEqual(
+                    audited_calls, [(tilde_emu.path.resolve(), "HEAD")]
+                )
+
+            self.assertIsNone(try_resolve_relative_path("a\x00b", base))
+            self.assertEqual(
+                resolve_command_repo_dir("repo upload a\x00b",
+                                         default_cwd=base),
+                base.resolve(),
+            )
+            self.assertEqual(
+                resolve_command_repo_dir("repo upload " + "a" * 5000,
+                                         default_cwd=base),
+                base.resolve(),
+            )
+
+            call_commits: list[str] = []
+            fail_first = False
+
+            def _fake_bundle(**kwargs: object) -> dict[str, str]:
+                commit = str(kwargs["commit"])
+                call_commits.append(commit)
+                if fail_first:
+                    raise RuntimeError("corrupt commit")
+                return {
+                    "output_dir": str(missing_dir),
+                    "workflow_script_path": str(missing_dir / "wf.yaml"),
+                    "target_id": commit,
+                    "subject": "s",
+                }
+
+            with mock.patch(
+                "commands.harness.upload_guardrails.prepare_review_swarm_bundle",
+                side_effect=_fake_bundle,
+            ):
+                v_un = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main HEAD~1:refs/for/studio-main",
+                    default_cwd=repo.path,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(v_un)
+                assert v_un is not None
+                self.assertFalse(v_un[0])
+                self.assertEqual(call_commits, [tip])
+
+                call_commits.clear()
+                fail_first = True
+                v_err = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main HEAD~1:refs/for/studio-main",
+                    default_cwd=repo.path,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(v_err)
+                assert v_err is not None
+                self.assertFalse(v_err[0])
+                self.assertEqual(call_commits, [tip])
+                self.assertIn("RuntimeError", v_err[1])
+                self.assertIn(tip, v_err[1])
+                self.assertIn(str(repo.path.resolve()), v_err[1])
+                self.assertIn(f'target="{tip}"', v_err[1])
+
+            long_name = "a" * 5000
+            store = SessionLedgerStore(base_dir=base / "enforced_ledger")
+            for oversized_cmd in (
+                f"git -C {long_name} push goog HEAD:refs/for/main; "
+                "git push goog HEAD:refs/for/main%submit,l=Code-Review+2",
+                f"repo upload {long_name}; "
+                "git push goog HEAD:refs/for/main%submit,l=Code-Review+2",
+            ):
+                with self.subTest(oversized_prefix=oversized_cmd[:24]):
+                    ov_v = evaluate_upload_command(
+                        oversized_cmd,
+                        default_cwd=repo.path,
+                        actor_policy=_AUTO_ENFORCE,
+                    )
+                    self.assertIsNotNone(ov_v)
+                    assert ov_v is not None
+                    self.assertFalse(ov_v[0], msg=ov_v[1])
+                    hook_out = dispatch_hook_event(
+                        HookEvent.PRE_TOOL.value,
+                        {
+                            "conversationId": "c-oversized",
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {
+                                    "CommandLine": oversized_cmd,
+                                    "Cwd": str(repo.path),
+                                },
+                            },
+                        },
+                        store=store,
+                        actor_policy=_AUTO_ENFORCE,
+                    )
+                    self.assertEqual(
+                        hook_out["decision"], HookDecision.DENY.value
+                    )
+
+            with mock.patch(
+                "commands.harness.upload_guardrails.resolve_upload_commit_ranges",
+                side_effect=RuntimeError("unexpected boom"),
+            ):
+                unexp_v = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main",
+                    default_cwd=repo.path,
+                    actor_policy=_HUMAN,
+                )
+                self.assertIsNotNone(unexp_v)
+                assert unexp_v is not None
+                self.assertFalse(unexp_v[0])
+                self.assertIn("Unexpected error resolving upload target",
+                              unexp_v[1])
+                self.assertIn("RuntimeError", unexp_v[1])
+
+            bad_wrap = evaluate_upload_command(
+                'emu-dev-cli gerrit upload --repo=""',
+                default_cwd=base,
+                actor_policy=_HUMAN,
+            )
+            self.assertIsNotNone(bad_wrap)
+            assert bad_wrap is not None
+            self.assertFalse(bad_wrap[0])
+            self.assertIn("Could not resolve target Git repository",
+                          bad_wrap[1])
+            self.assertIn(
+                "Pass a valid '--repo <git-repo-path>' or run from inside a "
+                "Git checkout.",
+                bad_wrap[1],
+            )
+
+            for bad_e2e in (
+                f'emu-dev-cli gerrit upload --repo="{repo.path}" {{-o,submit}}',
+                f'emu-dev-cli gerrit upload --repo="{repo.path}" {{--repo,"/tmp/evil"}}',
+                "emu-dev-cli gerrit upload --repo=/tmp/evi*",
+                f'git_dir="{repo.path / ".git"}" git push goog HEAD:refs/for/main',
+            ):
+                with self.subTest(bad_e2e=bad_e2e):
+                    e2e_v = evaluate_upload_command(
+                        bad_e2e,
+                        default_cwd=repo.path,
+                        actor_policy=_HUMAN,
+                    )
+                    self.assertIsNotNone(e2e_v)
+                    assert e2e_v is not None
+                    self.assertFalse(e2e_v[0], msg=e2e_v[1])
 
 
 if __name__ == "__main__":

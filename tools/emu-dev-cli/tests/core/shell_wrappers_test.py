@@ -185,8 +185,6 @@ class SpecTablesAndFreezingTest(unittest.TestCase):
         self.assertEqual(append_op.name, "PATH")
         self.assertEqual(append_op.value, "/extra")
 
-        # Partial dynamic assignment inside `ShellToken` parts (double-quoted,
-        # backtick, unquoted prefix, or None-literal leading part).
         res = lex_shell_command('env "GIT_DIR=$HOME/r" git status')
         w_tok = res.commands[0].word_tokens[1]
         dyn_op = extract_token_assignment(w_tok, allow_quoted_name=True)
@@ -211,12 +209,10 @@ class SpecTablesAndFreezingTest(unittest.TestCase):
         assert mix_op is not None
         self.assertEqual(mix_op.name, "GIT_DIR")
 
-        # Word starting with a substitution part (`$X=1`) must NOT parse.
         res_bad = lex_shell_command('env "$X=1" git status')
         self.assertIsNone(
             extract_token_assignment(res_bad.commands[0].word_tokens[1],
                                      allow_quoted_name=True))
-        # Direct `WordPart` with `literal_value=None` breaks prefix scan cleanly.
         fake_tok = ShellToken(
             kind=TokenKind.WORD,
             raw_text="x",
@@ -227,7 +223,6 @@ class SpecTablesAndFreezingTest(unittest.TestCase):
         )
         self.assertIsNone(
             extract_token_assignment(fake_tok, allow_quoted_name=True))
-        # Direct substitution-only WordPart also breaks prefix scan.
         sub_tok = ShellToken(
             kind=TokenKind.WORD,
             raw_text="$(x)",
@@ -238,21 +233,18 @@ class SpecTablesAndFreezingTest(unittest.TestCase):
         )
         self.assertIsNone(
             extract_token_assignment(sub_tok, allow_quoted_name=True))
-        # `ShellToken` unquoted assignment extraction via `split_assignment_word`.
         lex_a = lex_shell_command("FOO=bar")
         tok_a = lex_a.commands[0].assignments[0]
         parsed_a = extract_token_assignment(tok_a, allow_quoted_name=False)
         self.assertEqual(
             parsed_a, EnvOp(EnvOpKind.SET, "FOO", "bar", False, "FOO=bar", ""))
 
-        # Public `unwrap_command_prefix` produces `has_dynamic_expansion` head.
         dyn_res = _unwrap_cmd("$CMD arg")
         self.assertIsNotNone(dyn_res.command_head)
         assert dyn_res.command_head is not None
         self.assertTrue(dyn_res.command_head.has_dynamic_expansion)
         self.assertIsNone(dyn_res.command_head.canonical_name)
 
-        # `allow_append=True` works with `allow_quoted_name=True` (`export +=`).
         lex_app = lex_shell_command("export GIT_SSH_COMMAND+='evil'")
         app_op = extract_token_assignment(
             lex_app.commands[0].word_tokens[1],
@@ -282,7 +274,6 @@ class SpecTablesAndFreezingTest(unittest.TestCase):
         self.assertEqual(app_dyn_op.name, "GIT_SSH_COMMAND")
         self.assertTrue(app_dyn_op.is_dynamic)
 
-        # `token_path_text` preserves Windows backslashes cleanly.
         self.assertEqual(
             token_path_text(
                 lex_shell_command(r"C:\src\app",
@@ -306,12 +297,10 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
         )
         self.assertFalse(r.is_indirect_exec)
 
-        # Quoted keyword is NOT stripped (executed as literal binary name).
         rq = _unwrap_cmd('"if" arg')
         self.assertEqual(rq.canonical_command_name, "if")
         self.assertEqual(rq.prefix_keywords, ())
 
-        # `time` with `-p`, `--`, bare `time`, and dynamic/unknown flag.
         rt = unwrap_command_prefix(["time", "-p", "--", "git", "status"])
         self.assertEqual(rt.canonical_command_name, "git")
         self.assertEqual(rt.prefix_keywords, ("time",))
@@ -334,7 +323,6 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
         assert r_tdyn.command_head is not None
         self.assertTrue(r_tdyn.command_head.has_dynamic_expansion)
 
-        # Leading assignment with quoted value in raw word_tokens.
         lex_q = lex_shell_command('echo ok')
         self.assertEqual(lex_q.commands[0].unquoted_command_head, "echo")
         r_asn = _unwrap_cmd('GIT_DIR="/tmp/测试_🚀_é" GIT_WORK_TREE=/w git log')
@@ -342,7 +330,6 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
         self.assertEqual(len(r_asn.env_ops), 2)
         self.assertEqual(r_asn.env_ops[0].value, "/tmp/测试_🚀_é")
 
-        # Raw inline assignment via `ShellToken` inside `unwrap_command_prefix`.
         r_after_if = unwrap_command_prefix([
             "if",
             "FOO=bar",
@@ -363,23 +350,19 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
         self.assertEqual(r.canonical_command_name, "git")
         self.assertFalse(r.is_indirect_exec)
 
-        # Attached `-amygit` form + `--` separator.
         ra = _unwrap_cmd("exec -afake -- git push")
         self.assertEqual(ra.exec_argv0_override, "fake")
         self.assertEqual(ra.canonical_command_name, "git")
 
-        # Standalone `exec` (e.g. `exec >out.log`) is NOT indirect exec.
         r_solo = _unwrap_cmd("exec >out.log")
         self.assertTrue(r_solo.is_exec_builtin)
         self.assertIsNone(r_solo.command_head)
         self.assertFalse(r_solo.is_indirect_exec)
 
-        # Missing `-a` operand or unknown flag fails closed.
         self.assertTrue(_unwrap_cmd("exec -a").is_indirect_exec)
         self.assertTrue(_unwrap_cmd("exec -z git status").is_indirect_exec)
         self.assertTrue(_unwrap_cmd("exec --bad git status").is_indirect_exec)
 
-        # Path-qualified `/tmp/exec` does NOT match shell builtin `exec`.
         r_path = _unwrap_cmd("/tmp/exec git status")
         self.assertEqual(r_path.canonical_command_name, "exec")
         self.assertFalse(r_path.is_exec_builtin)
@@ -401,23 +384,19 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
         set_names = [o.name for o in r.env_ops if o.kind == EnvOpKind.SET]
         self.assertEqual(set_names, ["GIT_DIR", "GIT_WORK_TREE"])
 
-        # Bare `-` shorthand clears environment.
         rdash = _unwrap_cmd("env - FOO=1 git status")
         self.assertTrue(rdash.clears_env)
         self.assertEqual(rdash.canonical_command_name, "git")
 
-        # Separate `--unset VAL`, `--chdir VAL`, bundled `-iC/d`, `-uFOO`, `--`.
         rb = _unwrap_cmd(
             "env --unset FOO --chdir /opt -uBAR -iC/sub -- git log")
         self.assertEqual(rb.canonical_command_name, "git")
         self.assertEqual([c.path for c in rb.chdir_ops], ["/opt", "/sub"])
 
-        # Bare `env` alone prints env (not indirect exec).
         r_bare = _unwrap_cmd("env -0")
         self.assertFalse(r_bare.is_indirect_exec)
         self.assertEqual(r_bare.canonical_command_name, "env")
 
-        # `env -S` / `--split-string` ALWAYS flags `is_indirect_exec = True`!
         for bad_env in (
                 "env -S 'git push'",
                 "env -iS 'git push'",
@@ -429,7 +408,6 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
             res = _unwrap_cmd(bad_env)
             self.assertTrue(res.is_indirect_exec, msg=bad_env)
 
-        # Missing operands & unknown options fail closed.
         for bad_env in (
                 "env -u",
                 "env --unset",
@@ -443,7 +421,6 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
             res = _unwrap_cmd(bad_env)
             self.assertTrue(res.is_indirect_exec, msg=bad_env)
 
-        # Empty / dynamic `-u` and `-C` taint `env_is_tainted` / `cwd_is_tainted`.
         ru_dyn = _unwrap_cmd('env -u "$VAR" git status')
         self.assertTrue(ru_dyn.env_is_tainted)
         self.assertTrue(ru_dyn.had_dynamic_operand)
@@ -458,7 +435,6 @@ class KeywordsAndEnvWrappersTest(unittest.TestCase):
         self.assertTrue(ru_empty.env_is_tainted)
         self.assertTrue(ru_empty.cwd_is_tainted)
 
-        # Dynamic operand before command in `env` fails closed.
         rdyn = _unwrap_cmd('env "$PAIR" git status')
         self.assertTrue(rdyn.is_indirect_exec)
         self.assertTrue(rdyn.had_dynamic_operand)
@@ -470,14 +446,12 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
     """
 
     def test_sudo_options_and_tainting(self) -> None:
-        # Plain `sudo` records `wrapped_by_sudo` without extra taint.
         r0 = _unwrap_cmd("sudo git status")
         self.assertTrue(r0.wrapped_by_sudo)
         self.assertFalse(r0.env_is_tainted)
         self.assertFalse(r0.cwd_is_tainted)
         self.assertEqual(r0.canonical_command_name, "git")
 
-        # All safe 1-arg bool flags & 2-arg option flags (no `-s`/`-i` shell).
         r1 = _unwrap_cmd(
             "sudo -A -b -E -H -k -K -n -P -S --preserve-env=HOME,PATH "
             "-g wheel -C 3 -T 60 -h myhost -p 'pw:' -- git push")
@@ -485,7 +459,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertFalse(r1.is_indirect_exec)
         self.assertEqual(r1.canonical_command_name, "git")
 
-        # `sudo -s`/`--shell` and `-i`/`--login` with operands pass to `$SHELL -c`.
         for shell_sudo in (
                 "sudo -s 'git push origin HEAD:refs/for/main'",
                 "sudo --shell 'git push origin HEAD:refs/for/main'",
@@ -497,12 +470,10 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
             self.assertTrue(rs.env_is_tainted, msg=shell_sudo)
             self.assertTrue(rs.is_indirect_exec, msg=shell_sudo)
 
-        # Post-assignment option token after `sudo VAR=val` fails closed.
         r_post_opt = _unwrap_cmd("sudo GIT_DIR=/r -n git push")
         self.assertTrue(r_post_opt.wrapped_by_sudo)
         self.assertTrue(r_post_opt.is_indirect_exec)
 
-        # `-u` taints env (both separate, attached, and `--user=`).
         ru = _unwrap_cmd("sudo -nu bob git status")
         self.assertTrue(ru.wrapped_by_sudo)
         self.assertTrue(ru.env_is_tainted)
@@ -518,34 +489,28 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertEqual(ru_long.canonical_command_name, "git")
         self.assertEqual(ru_long.env_ops[0].name, "GIT_DIR")
 
-        # `-i` taints BOTH env and cwd.
         ri = _unwrap_cmd("sudo -i git status")
         self.assertTrue(ri.env_is_tainted)
         self.assertTrue(ri.cwd_is_tainted)
 
-        # `-D` taints cwd and adds `ChdirOp`.
         rd = _unwrap_cmd("sudo -D /var/repo git status")
         self.assertTrue(rd.cwd_is_tainted)
         self.assertFalse(rd.env_is_tainted)
         self.assertEqual(rd.chdir_ops[0].path, "/var/repo")
         self.assertTrue(rd.chdir_ops[0].taints_cwd)
 
-        # `-R` taints BOTH env and cwd.
         rr = _unwrap_cmd("sudo -R /chroot git status")
         self.assertTrue(rr.env_is_tainted)
         self.assertTrue(rr.cwd_is_tainted)
 
-        # Long `--login` / `--chdir`.
         r_long = _unwrap_cmd("sudo --login --chdir /sub --non-interactive git")
         self.assertTrue(r_long.env_is_tainted)
         self.assertTrue(r_long.cwd_is_tainted)
 
-        # `sudo -k` standalone clears credentials without running a command.
         rk = _unwrap_cmd("sudo -k")
         self.assertTrue(rk.wrapped_by_sudo)
         self.assertFalse(rk.is_indirect_exec)
 
-        # `sudo` missing command / operand / unknown option / dynamic operand.
         for bad_sudo in (
                 "sudo",
                 "sudo -i",
@@ -634,7 +599,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
 
     def test_qa_regressions_dynamic_wrapper_opts_time_and_batch_exts(
             self) -> None:
-        # #4: Dynamic pre-`--` tokens on positional-operand wrappers fail closed.
         for dyn_cmd in (
                 'timeout "$OPT" 30 git push origin HEAD:refs/for/main',
                 'taskset "$OPT" 0x1 git push',
@@ -645,8 +609,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
                 self.assertTrue(r.is_indirect_exec)
                 self.assertTrue(r.had_dynamic_operand)
 
-        # #7: Lexed `time` prefix keywords (`--`, `-p --`, invalid `-f`) and
-        # quoted/external `\time` / `/usr/bin/time`.
         for ok_time in (
                 "time -- git push",
                 "time -p -- git push",
@@ -668,7 +630,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
             with self.subTest(bad_time=bad_time):
                 self.assertTrue(_unwrap_cmd(bad_time).is_indirect_exec)
 
-        # #20: Windows `.cmd`/`.bat` suffix normalization alongside `.exe`.
         for raw, expected in (
             ("git.cmd", "git"),
             ("repo.CMD", "repo"),
@@ -680,7 +641,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
                 base, _ = normalize_executable_name(raw, posix=False)
                 self.assertEqual(base.lower(), expected)
 
-        # #13: Auto-derived `short_*_chars` stay synced with `*_flags`.
         env_spec = WRAPPER_OPTION_SPECS["env"]
         self.assertIn("u", env_spec.short_value_chars)
         self.assertIn("i", env_spec.short_bool_chars)
@@ -690,7 +650,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertEqual(COMMAND_BUILTIN_SPEC.short_bool_chars,
                          frozenset({"p", "v", "V"}))
 
-        # UTF-8 directory / operand safety.
         r_utf8 = _unwrap_cmd("env -C /tmp/测试_🚀_é GIT_DIR=测试_🚀_é/.git git")
         self.assertEqual(r_utf8.canonical_command_name, "git")
         self.assertEqual(r_utf8.chdir_ops[0].path, "/tmp/测试_🚀_é")
@@ -702,7 +661,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertFalse(r.is_lookup_query)
         self.assertFalse(r.is_indirect_exec)
 
-        # `command -v` / `-V` / `-pv` MUST NOT unwrap!
         for q in (
                 "command -v git push",
                 "command -V git",
@@ -715,7 +673,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
             self.assertEqual(rq.canonical_command_name, "command", msg=q)
             self.assertFalse(rq.is_indirect_exec, msg=q)
 
-        # Bare `command`, dynamic arg, path-qualified, and invalid flags.
         self.assertFalse(_unwrap_cmd("command").is_indirect_exec)
         self.assertTrue(_unwrap_cmd("command -z git").is_indirect_exec)
         self.assertTrue(_unwrap_cmd("command --bad git").is_indirect_exec)
@@ -728,7 +685,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertEqual(
             _unwrap_cmd("/bin/command git").canonical_command_name, "command")
 
-        # `builtin`
         self.assertEqual(
             _unwrap_cmd("builtin -- cd /tmp").canonical_command_name, "cd")
         self.assertFalse(_unwrap_cmd("builtin").is_indirect_exec)
@@ -736,8 +692,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
 
     def test_python_script_launchers_and_windows_review_swarm_parity(
             self) -> None:
-        # Exact cases from `tests/review_swarm_test.py:327-328` (both POSIX and
-        # Windows modes!).
         for posix_mode in (True, False):
             r_repo = _unwrap_cmd(
                 r'py -3 C:\tools\repo upload --cbr -y "/tmp/r"',
@@ -765,7 +719,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
             )
             self.assertFalse(r_cli.is_indirect_exec)
 
-        # Windows `.exe` basename and benign flags `-B`/`-u`/`-E`/`-s`/`-I`.
         r_exe = _unwrap_cmd(
             r'"C:\Python312\python3.exe" -BuEsI /opt/emu-dev-cli gerrit upload')
         self.assertEqual(r_exe.canonical_command_name, "emu-dev-cli")
@@ -776,7 +729,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertEqual(r_py3.canonical_command_name, "repo")
         self.assertEqual(r_py3.argv, ("repo", "sync"))
 
-        # Query flags and unrelated scripts stay un-unwrapped & safe.
         for safe_py in (
                 "python3",
                 "python3 --version",
@@ -789,7 +741,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
             self.assertFalse(r.launched_via_python, msg=safe_py)
             self.assertFalse(r.is_indirect_exec, msg=safe_py)
 
-        # Dynamic flags/script fail closed as `is_indirect_exec = True` (#4).
         r_pdyn = _unwrap_cmd('python3 "$SCRIPT" upload')
         self.assertTrue(r_pdyn.had_dynamic_operand)
         self.assertTrue(r_pdyn.is_indirect_exec)
@@ -798,7 +749,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertTrue(r_pdyn2.had_dynamic_operand)
         self.assertTrue(r_pdyn2.is_indirect_exec)
 
-        # `-c`, `-m`, `-` stdin, and unknown flags fail closed!
         for bad_py in (
                 "python3 -c 'import os'",
                 "py -3 -c 'print(1)'",
@@ -814,20 +764,15 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
             self.assertTrue(rb.is_indirect_exec, msg=bad_py)
 
     def test_max_wrapper_chain_depth_overflow_fails_closed(self) -> None:
-        # Keyword chain limit.
         r_kw = unwrap_command_prefix(["if", "if", "git"], max_steps=1)
         self.assertTrue(r_kw.is_indirect_exec)
-        # `command` chain limit.
         r_cmd = unwrap_command_prefix(["if", "command", "git"], max_steps=1)
         self.assertTrue(r_cmd.is_indirect_exec)
-        # `sudo` chain limit.
         r_sudo = unwrap_command_prefix(["if", "sudo", "git"], max_steps=1)
         self.assertTrue(r_sudo.is_indirect_exec)
-        # `env` / option wrapper chain limit.
         r_env = unwrap_command_prefix(["if", "env", "git"], max_steps=1)
         self.assertTrue(r_env.is_indirect_exec)
 
-        # Chained full gauntlet.
         r_full = _unwrap_cmd(
             "env -i GIT_DIR=/r sudo -u bob timeout 30 nice -n 5 nohup "
             "stdbuf -oL setsid -w ionice -c 3 taskset -c 0 chrt -o 0 "
@@ -841,7 +786,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
 
     def test_review_regressions_prefix_gating_dynamic_opts_chrt_and_double_quote(
             self) -> None:
-        # #1: Prefix keywords and bare shell assignments stop after a wrapper.
         for time_cmd in (
                 "env time -f %e git push",
                 "sudo time -f %e git push",
@@ -871,7 +815,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
                 self.assertEqual(r.prefix_keywords, ())
                 self.assertEqual(r.argv, ("if", "git", "push"))
 
-        # #2: Dynamic pre-`--` tokens fail closed on 0-positional wrappers.
         for dyn_wrap in (
                 'exec -a"$ARG0" git push',
                 'exec "$OPT" fake git push',
@@ -906,7 +849,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
                 assert r.command_head is not None
                 self.assertTrue(r.command_head.has_dynamic_expansion)
 
-        # #4: `chrt` optional `<priority>` for non-RT policies (`-o/-b/-i/-d`).
         for chrt_ok, want_cmd, want_argv, want_ops in (
             ("chrt -o git push", "git", ("git", "push"), ()),
             ("chrt --other git push", "git", ("git", "push"), ()),
@@ -936,7 +878,6 @@ class SudoAndProcessWrappersTest(unittest.TestCase):
         self.assertTrue(_unwrap_cmd("chrt -o").is_indirect_exec)
         self.assertTrue(_unwrap_cmd("chrt -o 0").is_indirect_exec)
 
-        # #5: Mixed dynamic token starting with static `QuoteKind.DOUBLE`.
         r_dq = _unwrap_cmd('env "GIT_DIR"="$X" git status')
         self.assertFalse(r_dq.is_indirect_exec)
         self.assertEqual(r_dq.canonical_command_name, "git")

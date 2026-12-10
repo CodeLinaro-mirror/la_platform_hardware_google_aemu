@@ -284,9 +284,6 @@ class LeanRunner:
             require_sensitivity_witnesses=require_sensitivity_witnesses,
             require_cardinality_witnesses=require_cardinality_witnesses)
         fb = request.witness_args[0] if len(request.witness_args) == 1 else None
-        # `validate_lean_differential_spec` (CL 3b-1) lacks the
-        # `allow_and_intro_root` flag; `validate_lean_print_bundle` already
-        # checks the saturated `And.intro` root.
         eff_sat = (request.require_witness_saturation and
                    not request.allow_and_intro_root)
         return execute_lean_pipeline(

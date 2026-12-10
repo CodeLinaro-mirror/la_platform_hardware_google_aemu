@@ -69,7 +69,6 @@ class HeaderTargetLookupTest(unittest.TestCase):
             self.assertTrue(target.startswith("//emulator/libs/"), msg=target)
             self.assertNotIn(prefix, seen_prefixes, msg=f"dup: {prefix}")
             seen_prefixes.add(prefix)
-            # First-matching-prefix rule: every entry must map to itself.
             self.assertEqual(
                 catalog.target_for_include(prefix),
                 target,
@@ -151,7 +150,6 @@ class HeaderTargetLookupTest(unittest.TestCase):
         ):
             self.assertIsNone(catalog.target_for_include(unknown), msg=unknown)
 
-        # File-exact `.h` entries must not shadow longer extensions (e.g. `.hpp`).
         self.assertEqual(
             catalog.target_for_include("goldfish/http/web_server.hpp"),
             "//emulator/libs/http:http_server",

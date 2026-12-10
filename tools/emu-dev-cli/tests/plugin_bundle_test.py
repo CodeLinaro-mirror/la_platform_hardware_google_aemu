@@ -33,9 +33,17 @@ from commands.harness.plugin_installer import (
 )
 import install.plugin_bundle as pb
 import install.plugin_bundle_copy as pb_copy
+import install.plugin_bundle_core as pb_core
 import install.plugin_bundle_fs as pb_fs
+import install.plugin_bundle_ops as pb_ops
+from install.user_home_fs import (
+    PosixDirFdUserFs,
+    TargetUserIdentity,
+    build_plugin_bundle_fs_adapter,
+)
 from lib.goldfish_libs_catalog import REUSABLE_LIBS_CATALOG
 from testlib.plugin_bundle_fixtures import (
+    FakeStatResult,
     build_legacy_stamped_destination,
     build_minimal_cli_src,
     build_plugin_source_tree,
@@ -711,7 +719,6 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            # No-manifest trees remain byte-identical across bundle/omit modes.
             no_man_src = build_plugin_source_tree(base / "no_manifest_src")
             dest_nb = base / "nb" / "plugins" / "aemu-harness"
             dest_no = base / "no" / "plugins" / "aemu-harness"
@@ -734,7 +741,6 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             snap_no.pop("plugin.json")
             self.assertEqual(diff_snapshots(snap_nb, snap_no), [])
 
-            # Real P2 vendored tree differs strictly by the colliding skills.
             dest_b = base / "b" / "plugins" / "aemu-harness"
             dest_o = base / "o" / "plugins" / "aemu-harness"
             rep_b = install_harness_plugin(
@@ -785,6 +791,218 @@ class InstallMatrixAndTransitionsTest(unittest.TestCase):
             self.assertFalse((dest_fix / "skills" / "alpha").exists())
             self.assertTrue(
                 (dest_fix / "skills" / "native" / "SKILL.md").is_file())
+
+    def test_live_pstack_discovery_union_and_fault_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = build_standard_reconciliation_fixture(base / "src")
+            for extra in ("custom_live_skill", "extra_kebab_skill"):
+                (src / "skills" / extra).mkdir(parents=True)
+                (src / "skills" / extra / "SKILL.md").write_text(
+                    f"---\nname: {extra}\n---\n", encoding="utf-8"
+                )
+            fp_path = src / "skills" / "first_party_shared_manifest.json"
+            fp_doc = json.loads(fp_path.read_text(encoding="utf-8"))
+            fp_doc["native_skill_dirs"].extend(["custom_live_skill", "extra_kebab_skill"])
+            fp_path.write_text(json.dumps(fp_doc, indent=2) + "\n", encoding="utf-8")
+
+            # 1. Symlinked pstack outside plugins root with live skills/ + skills.json.
+            pstack_ext = base / "external_pstack"
+            (pstack_ext / "skills" / "custom_live_skill").mkdir(parents=True)
+            (pstack_ext / "skills" / "custom_live_skill" / "SKILL.md").write_text(
+                "live\n", encoding="utf-8"
+            )
+            (pstack_ext / "skills" / "personal_only").mkdir(parents=True)
+            (pstack_ext / "skills" / "personal_only" / "SKILL.md").write_text(
+                "personal\n", encoding="utf-8"
+            )
+            (pstack_ext / "skills.json").write_text(
+                json.dumps({"entries": [{"path": "x", "include_only": ["extra-kebab-skill", "../bad"]}]}),
+                encoding="utf-8",
+            )
+            plugins_root = base / "live" / "plugins"
+            plugins_root.mkdir(parents=True)
+            dest = plugins_root / "aemu-harness"
+            pstack_link = plugins_root / "pstack"
+            if can_create_symlinks():
+                os.symlink(pstack_ext, pstack_link)
+            else:
+                pstack_ext.rename(pstack_link)
+
+            rep_auto = install_harness_plugin(
+                target_dir=dest,
+                source_plugin_dir=src,
+                cli_command="emu-dev-cli",
+                pstack_skills="auto",
+            )
+            self.assertTrue(rep_auto["installed"], msg=str(rep_auto))
+            self.assertEqual(rep_auto["pstack_skills"]["effective_mode"], "omit")
+            self.assertFalse((dest / "skills" / "alpha").exists())
+            self.assertFalse((dest / "skills" / "custom_live_skill").exists())
+            self.assertFalse((dest / "skills" / "extra_kebab_skill").exists())
+            self.assertTrue((dest / "skills" / "native" / "SKILL.md").is_file())
+
+            # Bundle mode installs colliding source skills and does not expect personal-only skills.
+            rep_bundle = install_harness_plugin(
+                target_dir=dest,
+                source_plugin_dir=src,
+                cli_command="emu-dev-cli",
+                pstack_skills="bundle",
+            )
+            self.assertTrue(rep_bundle["installed"], msg=str(rep_bundle))
+            self.assertTrue((dest / "skills" / "custom_live_skill" / "SKILL.md").is_file())
+            self.assertTrue((dest / "skills" / "extra_kebab_skill" / "SKILL.md").is_file())
+            self.assertFalse((dest / "skills" / "personal_only").exists())
+
+            # 2. Cold/empty sibling pstack -> falls back cleanly with named problem.
+            empty_plugins = base / "cold" / "plugins"
+            (empty_plugins / "pstack").mkdir(parents=True)
+            (empty_plugins / "pstack" / "plugin.json").write_text("{}\n", encoding="utf-8")
+            dest_cold = empty_plugins / "aemu-harness"
+            rep_cold = install_harness_plugin(
+                target_dir=dest_cold,
+                source_plugin_dir=src,
+                cli_command="emu-dev-cli",
+                pstack_skills="auto",
+            )
+            self.assertTrue(rep_cold["installed"], msg=str(rep_cold))
+            self.assertFalse((dest_cold / "skills" / "alpha").exists())
+            self.assertTrue(
+                any(p["code"] == "pstack_live_discovery_unavailable"
+                    for p in rep_cold["pstack_skills"]["problems"])
+            )
+
+            # 3. Corrupt skills.json + unreadable skills/ dir -> falls back with named problems.
+            bad_plugins = base / "bad" / "plugins"
+            bad_pstack = bad_plugins / "pstack"
+            (bad_pstack / "skills").mkdir(parents=True)
+            (bad_pstack / "plugin.json").write_text("{}\n", encoding="utf-8")
+            (bad_pstack / "skills.json").write_text("{not-json", encoding="utf-8")
+            dest_bad = bad_plugins / "aemu-harness"
+            fault_fs = replace(
+                pb.DEFAULT_FS,
+                listdir=lambda p: (_ for _ in ()).throw(PermissionError("denied"))
+                if Path(p) == bad_pstack / "skills" else os.listdir(p),
+            )
+            rep_bad = install_harness_plugin(
+                target_dir=dest_bad,
+                source_plugin_dir=src,
+                cli_command="emu-dev-cli",
+                pstack_skills="auto",
+                fs=fault_fs,
+            )
+            self.assertTrue(rep_bad["installed"], msg=str(rep_bad))
+            codes = {p["code"] for p in rep_bad["pstack_skills"]["problems"]}
+            self.assertIn("pstack_live_skills_unreadable", codes)
+            self.assertIn("pstack_skills_json_unreadable", codes)
+            self.assertFalse((dest_bad / "skills" / "alpha").exists())
+
+    def test_live_pstack_relative_symlink_reparse_lstat_error_and_nofollow_json(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            home = base / "home"
+            pstack_target = home / "my_pstack"
+            (pstack_target / "skills" / "custom_rel_skill").mkdir(parents=True)
+            (pstack_target / "skills.json").write_text(
+                json.dumps({"entries": [{"include_only": ["extra-kebab-skill"]}]}),
+                encoding="utf-8",
+            )
+            dest = home / ".gemini" / "config" / "plugins" / "aemu-harness"
+            dest.parent.mkdir(parents=True)
+            rel_probe = pb_core.SiblingProbeResult("symlink", "../../../my_pstack")
+            resolved_root = pb_ops._resolve_pstack_root(dest, rel_probe)
+            self.assertEqual(resolved_root, pstack_target)
+            self.assertNotIn("..", resolved_root.parts)
+
+            if can_create_symlinks():
+                os.symlink("../../../my_pstack", dest.parent / "pstack")
+                ident = TargetUserIdentity(
+                    os.geteuid(), os.getegid(), "t", home, False, "linux"
+                )
+                ufs = PosixDirFdUserFs(ident, allow_sticky_tmp_parent=True)
+                no_fb = replace(
+                    pb.DEFAULT_FS,
+                    listdir=make_raising(AssertionError("fell back to raw listdir")),
+                    read_bytes=make_raising(AssertionError("fell back to raw read_bytes")),
+                )
+                adapter = build_plugin_bundle_fs_adapter(
+                    ufs,
+                    bundle_fs_cls=pb.PluginBundleFs,
+                    fallback_fs=no_fb,
+                    allow_outside_home_writes=False,
+                )
+                probe = pb_fs.probe_sibling_pstack(dest, adapter)
+                discovered, probs = pb_ops.discover_live_pstack_skill_dirs(
+                    dest, probe, adapter
+                )
+                self.assertEqual(
+                    discovered,
+                    frozenset({"custom_rel_skill", "extra_kebab_skill"}),
+                )
+                self.assertEqual(probs, ())
+
+            # Reparse-point skill dir discovered; lstat error recorded; invalid entries type.
+            rp_plugins = base / "rp" / "plugins"
+            rp_pstack = rp_plugins / "pstack"
+            (rp_pstack / "skills" / "reparse_skill").mkdir(parents=True)
+            (rp_pstack / "skills" / "broken_skill").mkdir(parents=True)
+            (rp_pstack / "plugin.json").write_text("{}\n", encoding="utf-8")
+            (rp_pstack / "skills.json").write_text(
+                json.dumps({"entries": "not-a-list"}), encoding="utf-8"
+            )
+            rp_dest = rp_plugins / "aemu-harness"
+
+            def _lstat_rp(path: Path):
+                name = Path(path).name
+                if name == "reparse_skill":
+                    return FakeStatResult(
+                        st_mode=stat.S_IFDIR | 0o755,
+                        st_file_attributes=0x0400,
+                        st_reparse_tag=0xA0000003,
+                    )
+                if name == "broken_skill":
+                    raise PermissionError("lstat denied")
+                return os.lstat(path)
+
+            rp_fs = replace(pb.DEFAULT_FS, lstat=_lstat_rp)
+            rp_probe = pb_fs.probe_sibling_pstack(rp_dest, rp_fs)
+            rp_disc, rp_probs = pb_ops.discover_live_pstack_skill_dirs(
+                rp_dest, rp_probe, rp_fs
+            )
+            self.assertEqual(rp_disc, frozenset({"reparse_skill"}))
+            self.assertTrue(
+                any(p.code == "lstat_failed" and "broken_skill" in p.path for p in rp_probs)
+            )
+            self.assertTrue(
+                any(
+                    p.code == "pstack_skills_json_invalid"
+                    and "got str" in p.detail
+                    for p in rp_probs
+                )
+            )
+
+            # Symlinked skills.json is rejected by read_json_object_no_follow.
+            if can_create_symlinks():
+                sym_plugins = base / "sym_json" / "plugins"
+                sym_pstack = sym_plugins / "pstack"
+                sym_pstack.mkdir(parents=True)
+                (sym_pstack / "plugin.json").write_text("{}\n", encoding="utf-8")
+                outside_json = base / "outside_skills.json"
+                outside_json.write_text(
+                    json.dumps({"entries": [{"include_only": ["secret_skill"]}]}),
+                    encoding="utf-8",
+                )
+                os.symlink(outside_json, sym_pstack / "skills.json")
+                sym_dest = sym_plugins / "aemu-harness"
+                sym_probe = pb_fs.probe_sibling_pstack(sym_dest, pb.DEFAULT_FS)
+                sym_disc, sym_probs = pb_ops.discover_live_pstack_skill_dirs(
+                    sym_dest, sym_probe, pb.DEFAULT_FS
+                )
+                self.assertEqual(sym_disc, frozenset())
+                self.assertTrue(
+                    any(p.code == "pstack_skills_json_unreadable" for p in sym_probs)
+                )
 
 
 if __name__ == "__main__":

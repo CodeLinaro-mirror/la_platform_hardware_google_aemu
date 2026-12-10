@@ -248,8 +248,6 @@ def consume_for_or_select(ctx: AssemblerView, i: int, kind: str) -> int:
             ctx.finish_cmd("\n")
             ctx.cmd_pos = True
             return j + 1
-        # Only bare `for x do ...` terminates at `do`; after `in`, `do` is an
-        # ordinary wordlist word (`for x in do a; do ...; done`).
         if not saw_in and is_unquoted_keyword(t, "do"):
             ctx.finish_cmd("")
             ctx.cmd_pos = True
@@ -425,7 +423,6 @@ def handle_reserved_cmd_word(ctx: AssemblerView, i: int,
             ctx.pending_prefixes.append(ctx.toks[i + 1])
             ctx.cmd_pos = True
             return i + 2
-        # Bash named `coproc NAME { ...; }` / `coproc NAME ( ... )`.
         if val == "coproc" and i + 2 < n:
             name_tok = ctx.toks[i + 1]
             name_val = name_tok.unquoted_literal_value

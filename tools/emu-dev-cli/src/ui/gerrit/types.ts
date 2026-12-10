@@ -15,8 +15,6 @@
 import 'react';
 
 declare module 'react' {
-  // Augment HTMLAttributes with inline handler serialization attributes used when
-  // rendering React elements into legacy PolyGerrit HTML slots.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   interface HTMLAttributes<T> {
     htmlOnClick?: string;

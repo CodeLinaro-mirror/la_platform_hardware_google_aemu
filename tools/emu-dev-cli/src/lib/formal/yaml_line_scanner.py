@@ -37,8 +37,6 @@ from lib.formal.yaml_quote_scanner import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Non-LF YAML 1.1 / Python splitlines() line separators that could split `#`
-# comments or inject executable keys when ignored by an LF-only splitter.
 _EXTRA_LINE_BREAKS: Final[tuple[str, ...]] = (
     "\x85",
     "\u2028",
@@ -49,7 +47,6 @@ _EXTRA_LINE_BREAKS: Final[tuple[str, ...]] = (
     "\x1d",
     "\x1e",
 )
-# Matches a YAML tag (including RFC 4151 verbatim `!<...>`) or `&anchor`.
 _TAG_OR_ANCHOR_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:!<[^>\s]+>|![^\s{}\[\],]*|&[^\s{}\[\],]+)(?:[ \t]+|$)")
 _ANCHOR_OR_ALIAS_RE: Final[re.Pattern[str]] = re.compile(
@@ -130,8 +127,6 @@ def _is_unquoted_block_scalar_head(
     unquoted_pos: frozenset[int],
 ) -> bool:
     """Detects unquoted `|`/`>` headers using an offset cursor (YAML §8.1)."""
-    # Per YAML 1.2 §8.1, unquoted `|` or `>` cannot start a plain scalar; any
-    # leading tag (`!<...>`, `!!str`) or `&anchor` sequence is skipped in O(n).
     n = len(text)
     while pos < n:
         while pos < n and text[pos] in (" ", "\t"):
@@ -403,8 +398,6 @@ def scan_yaml_lines(
             blank_count += 1
             continue
         if line[ws_end] == "#":
-            # Keep blank_count across comment lines so a blank line before `#`
-            # still triggers the multi-line plain scalar fold check.
             saw_comment = True
             continue
 

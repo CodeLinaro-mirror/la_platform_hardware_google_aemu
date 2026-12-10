@@ -55,8 +55,6 @@ from lib.wiki_doc_discovery import (
     strip_markdown_code_spans,
 )
 
-# Back-compat private aliases for direct module attributes; public callers
-# should use `LOCATION_RE`, `SCOPE_RE`, `BAZEL_LABEL_RE`, `MARKDOWN_LINK_RE`.
 _TITLE_RE = TITLE_RE
 _ROLE_RE = ROLE_RE
 _LOCATION_RE = LOCATION_RE

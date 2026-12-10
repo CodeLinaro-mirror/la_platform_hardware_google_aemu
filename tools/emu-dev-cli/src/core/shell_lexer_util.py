@@ -34,8 +34,6 @@ SubMemoEntry = tuple[int, SubstitutionSpan, tuple[ShellLexIssue, ...],
                      FlagTuple]
 SubMemoKey = tuple[int, int, bool, bool, int]
 
-# Parameter-expansion binary modifier starters that consume a suffix after
-# special variable names like `#` (`${#-default}`, `${#?msg}`).
 _PARAM_MOD_CHARS: Final[frozenset[str]] = frozenset({"-", "=", "?", "+", ":"})
 
 
@@ -77,7 +75,6 @@ class IssueCollector:
         self.has_unterminated_substitution: bool = False
         self.has_unclosed_compound: bool = False
         self.exceeded_nesting_depth: bool = False
-        # Memo caches keep speculative arithmetic backtracking strictly O(N).
         self.sub_memo: dict[SubMemoKey, SubMemoEntry] = {}
         self.arith_pair_memo: dict[tuple[int, int], int | None] = {}
         self.offset_map: Sequence[int] | None = None
@@ -344,7 +341,6 @@ def split_assignment_prefix(raw_word: str) -> tuple[str, bool, int] | None:
     while idx < length and is_ascii_ident_char(raw_word[idx]):
         idx += 1
     name_end = idx
-    # Support Bash indexed/associative array element syntax (`a[0]=1`).
     if idx < length and raw_word[idx] == "[":
         depth = 1
         idx += 1
@@ -373,8 +369,6 @@ def extract_param_var_name(inner: str) -> str | None:
         if len(inner) == 1:
             return inner[0]
         nxt = inner[1]
-        # `${#-default}`, `${#-}`, `${#?msg}`, `${#:-0}` expand special var `$#`
-        # (POSIX 2.6.2); same for `${!-default}`.
         if nxt in _PARAM_MOD_CHARS:
             return inner[0]
         idx = 1

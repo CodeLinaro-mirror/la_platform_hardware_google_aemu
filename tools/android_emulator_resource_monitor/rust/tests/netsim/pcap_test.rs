@@ -728,6 +728,7 @@ fn test_cleanup_restores_prefix_colliding_captures_and_skips_exited_daemons() {
             row: CaptureRow {
                 id: 99,
                 device_name: "OldPhone".to_string(),
+                adb_serial: None,
                 chip_kind: "WIFI".to_string(),
                 raw_chip_kind: "WIFI".to_string(),
                 state: "off".to_string(),

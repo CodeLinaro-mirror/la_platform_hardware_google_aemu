@@ -149,8 +149,15 @@ _BUILD_ANCHOR_SET_FIELDS: Final[tuple[str, ...]] = (
     "py_test_excludes_refs",
     "core_only_excluded",
     "core_only_excluded_refs",
+    "core_only_glob_patterns",
+    "core_only_refs",
+    "core_only_extra_literals",
     "all_tests_refs",
     "all_tests_literals",
+    "py_test_kwargs_unpack",
+    "duplicate_py_tests",
+    "js_test_kwargs_unpack",
+    "duplicate_js_tests",
 )
 
 
@@ -170,6 +177,10 @@ class BuildBazelAnchors:
     core_only_excluded: frozenset[str] = frozenset()
     core_only_excluded_refs: frozenset[str] = frozenset()
     has_valid_all_py_test_glob: bool = False
+    has_valid_core_only_glob: bool = False
+    core_only_glob_patterns: frozenset[str] = frozenset()
+    core_only_refs: frozenset[str] = frozenset()
+    core_only_extra_literals: frozenset[str] = frozenset()
     has_all_py_test_comp: bool = False
     all_tests_refs: frozenset[str] = frozenset()
     all_tests_literals: frozenset[str] = frozenset()
@@ -178,9 +189,20 @@ class BuildBazelAnchors:
     duplicate_assigns: tuple[tuple[str, int], ...] = ()
     mutated_anchors: tuple[tuple[str, int, str], ...] = ()
     duplicate_all_tests: bool = False
+    duplicate_py_test_comp: bool = False
     lines: Mapping[str, int] = MappingProxyType({})
     errors: tuple[PolicyEvalError, ...] = ()
     py_test_names: frozenset[str] = frozenset()
+    all_tests_comp_ast: str | None = None
+    all_tests_locked_kwargs: Mapping[str, str] = MappingProxyType({})
+    py_test_comp_locked_kwargs: Mapping[str, str] = MappingProxyType({})
+    py_test_locked_kwargs: Mapping[str, Mapping[str, str]] = MappingProxyType({})
+    py_test_kwargs_unpack: frozenset[str] = frozenset()
+    duplicate_py_tests: frozenset[str] = frozenset()
+    js_test_locked_kwargs: Mapping[str, Mapping[str, str]] = MappingProxyType({})
+    js_test_kwargs_unpack: frozenset[str] = frozenset()
+    duplicate_js_tests: frozenset[str] = frozenset()
+    locked_kwarg_helpers: Mapping[str, str] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         for attr in _BUILD_ANCHOR_SET_FIELDS:
@@ -190,6 +212,20 @@ class BuildBazelAnchors:
         object.__setattr__(self, "mutated_anchors", tuple(self.mutated_anchors))
         object.__setattr__(self, "lines", MappingProxyType(dict(self.lines)))
         object.__setattr__(self, "errors", tuple(self.errors))
+        object.__setattr__(self, "all_tests_locked_kwargs",
+                           MappingProxyType(dict(self.all_tests_locked_kwargs)))
+        object.__setattr__(
+            self, "py_test_comp_locked_kwargs",
+            MappingProxyType(dict(self.py_test_comp_locked_kwargs)))
+        object.__setattr__(
+            self, "locked_kwarg_helpers",
+            MappingProxyType(dict(self.locked_kwarg_helpers)))
+        for attr in ("py_test_locked_kwargs", "js_test_locked_kwargs"):
+            frozen = {
+                k: MappingProxyType(dict(v))
+                for k, v in getattr(self, attr).items()
+            }
+            object.__setattr__(self, attr, MappingProxyType(frozen))
 
     @property
     def ok(self) -> bool:
@@ -346,8 +382,6 @@ def parse_module_safe(
 ) -> tuple[ast.Module | None, PolicyEvalError | None]:
     """Parses Python/Starlark text via `ast.parse` without raising errors."""
     try:
-        # `warnings.catch_warnings()` mutates global `warnings.filters`; lock
-        # protects concurrent calls under `asyncio.to_thread` on Python < 3.14.
         with _WARNINGS_LOCK:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", SyntaxWarning)

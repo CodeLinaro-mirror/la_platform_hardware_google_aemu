@@ -217,8 +217,6 @@ class DiffLinesParserTest(unittest.TestCase):
                     "-a\n"
                     "+b\n")
             with self.subTest(path=bad_path):
-                # Without a caller predicate, diff_lines stays generic and skips
-                # INVALID_DIFF_PATH stanzas.
                 self.assertEqual(parse_diff_lines_and_spans(diff), ((), ()))
                 self.assertEqual(parse_tolerant_diff_spans(diff), ())
                 with self.assertRaises(FormalGateError) as err:

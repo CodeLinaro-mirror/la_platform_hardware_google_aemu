@@ -85,21 +85,14 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
     def test_write_detection_cond_continuations_env_sudo_tee_and_dynamic_vars(
             self) -> None:
         bad_cmds = (
-            # `[[ ... =~ ... ]]` updates `BASH_REMATCH`.
             f'BASH_REMATCH=/dev/null; [[ "{self.valid}" =~ .* ]]; '
             'echo wip > "$BASH_REMATCH"',
-            # `\\<nl>` continuation in indexed array assignment.
             f'F=/dev/null; F\\\n[ 0 ]="{self.valid}"; echo wip > "$F"',
-            # `sudo` inline assignment targeting `target`.
             f'F=/dev/null; sudo F="{self.valid}" bash -c \'echo wip > "$F"\'',
-            # Shell-managed `_` dynamic variable (`$_`).
             f': "{self.valid}"; echo wip > "$_"',
-            # Unquoted brace / dynamic option on `tee` shifting later `-a`.
             'OPT="--"; echo wip | tee "$OPT" -a',
             "echo wip | tee -{-,i} -a",
-            # Nested `{F}` fd allocation inside `bash -c`.
             'bash -c \'{ true; } {F}>/dev/null\'; echo wip > "$F"',
-            # Array subscript arithmetic assignment (compact + spaced + `[]`).
             'F=/dev/null; A[F=1]=x; echo wip > "$F"',
             'F=/dev/null; A[ F=1 ]=x; echo wip > "$F"',
             'F=/dev/null; A[ ++F ]=x; echo wip > "$F"',
@@ -111,12 +104,10 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
             'F=/dev/null; A=( [F[a[0]]=1]=x ); echo wip > "$F"',
             "F=/dev/null; test -v 'A[F=1]'; echo wip > \"$F\"",
             "F=/dev/null; [ -v 'A[F=1]' ]; echo wip > \"$F\"",
-            # Dynamic `test`/`[` `-v` expansions & multi-word splitting.
             'F=/dev/null; OP=-v; ARG="A[F=1]"; test "$OP" "$ARG"; '
             'echo wip > "$F"',
             'F=/dev/null; X="-v A[F=1]"; test $X; echo wip > "$F"',
             'F=/dev/null; B=(-v "A[F=1]"); test "${B[@]}"; echo wip > "$F"',
-            # Indirect parameter expansion `${!...}` (incl. trailing `*`/`@`).
             'F=/dev/null; X="A[F=1]"; : "${!X}"; echo wip > "$F"',
             'F=/dev/null; X="A[F=1]"; : "${!X:-ok}"; echo wip > "$F"',
             'F=/dev/null; X="A[F=1]"; : "${!X[0]}"; echo wip > "$F"',
@@ -128,9 +119,7 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
             'F=/dev/null; : "${!@}"; echo wip > "$F"',
             'F=/dev/null; : "${!1}"; echo wip > "$F"',
             'F=/dev/null; : "${!\\\nX}"; echo wip > "$F"',
-            # `trap` mutates variables dynamically.
             'F=/dev/null; trap "F=evil" DEBUG; echo wip > "$F"',
-            # `coproc` populates FD array.
             'F=/dev/null; coproc true; echo wip > "$F"',
         )
         for cmd in bad_cmds:
@@ -141,7 +130,6 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
                     msg=cmd,
                 )
 
-        # GNU Bash tilde expansion on `env F=~/valid.txt` and `sudo F=~/...`.
         with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
             for tilde_cmd in (
                     'env F=~/valid.txt bash -c \'echo wip > "$F"\'',
@@ -153,7 +141,6 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
                                               _ctx(tilde_cmd, str(self.root))),
                         msg=tilde_cmd,
                     )
-            # Writing unrelated `~/other.txt` stays safe (`False`).
             self.assertFalse(
                 is_written_by_command(
                     self.valid,
@@ -164,12 +151,10 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
                     ),
                 ))
 
-        # Re-exported `has_unquoted_brace_expansion` still functions.
         tok_brace = lex_shell_command(
             "tee /tmp/{a,b}").commands[0].word_tokens[1]
         self.assertTrue(has_unquoted_brace_expansion(tok_brace))
 
-        # Exact `ag/44004457` repro targeting `<cwd>/1` via `${!X}`.
         self.assertTrue(
             is_written_by_command(
                 self.root / "1",
@@ -179,7 +164,6 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
                 ),
             ))
 
-        # Benign bracket literals and unrelated indexed writes stay safe.
         for safe_cmd in (
                 'F=/dev/null; A[0]=1; echo ok > "$F"',
                 'F=/dev/null; echo "[a=1]" > "$F"',
@@ -312,7 +296,6 @@ class CommitWriteCheckUnitTest(unittest.TestCase):
                 self.assertIn(expected, err, msg=cmd)
                 self.assertIn("literal file path", err, msg=cmd)
 
-        # Clean static binding and unrelated array writes still succeed.
         for ok_cmd in (
                 f'MSG="{self.valid}"; git commit -F "$MSG"',
                 f'MSG="{self.valid}"; A[0]=x; git commit -F "$MSG"',

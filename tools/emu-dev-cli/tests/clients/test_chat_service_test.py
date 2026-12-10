@@ -363,7 +363,6 @@ class ChatServiceTest(unittest.TestCase):
         self.assertEqual(runner.calls, [])
         self.assertEqual(bin_called, [])
 
-        # Lazy resolution (`actor_policy=None`) fails closed under human policy.
         lazy_svc = ProdChatNotificationService(
             runner, binary_resolver=_fail_if_probed
         )

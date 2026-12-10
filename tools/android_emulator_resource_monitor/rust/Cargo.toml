@@ -2,8 +2,8 @@
 name = "rust"
 version = "0.1.0"
 edition = "2024"
-# Keeps clippy from suggesting 1.88 let-chains without crate-wide #[allow(...)].
-rust-version = "1.85"
+# Matches sysinfo 0.38.4's MSRV (uses 1.88 let-chains on Windows).
+rust-version = "1.88"
 # Unit tests in tests/ are mounted from src/ via #[path = "..."] so they can
 # test private items without exposing crate internals.
 autotests = false
@@ -30,3 +30,7 @@ serde_json = "1.0"
 [dev-dependencies]
 tempfile = "3.10"
 tokio = { version = "1.52.0", features = ["sync", "test-util"] }
+
+[lints.clippy]
+# Keeps nested `if let` blocks without churning existing code into 1.88 let-chains.
+collapsible_if = "allow"

@@ -1,4 +1,3 @@
-  /* PolyGerrit Custom Dashboards & Saved Searches Manager (<gr-saved-searches-dialog>) */
   function persistPgSavedSearches() {
     try {
       const ls = (typeof window !== "undefined" && window.localStorage) ? window.localStorage : (typeof localStorage !== "undefined" ? localStorage : null);
@@ -6,7 +5,6 @@
         ls.setItem("gerrit_ui_pg_saved_searches", JSON.stringify(state.savedSearches || []));
       }
     } catch (e) {
-      // ignore
     }
   }
 
@@ -533,7 +531,6 @@
     const uLower = String(userKey || "").trim().toLowerCase();
     if (!uLower) return null;
     const shortKey = uLower.includes("@") ? uLower.split("@")[0] : uLower;
-    // Look for the most recent transition (preferring "add" operation) matching user
     const addMatch = history.find(h => {
       if (h.operation && h.operation !== "add") return false;
       const hEmail = String(h.email || "").toLowerCase();
@@ -544,7 +541,6 @@
       );
     });
     if (addMatch) return addMatch;
-    // Fallback to any transition for this user
     return history.find(h => {
       const hEmail = String(h.email || "").toLowerCase();
       const hName = String(h.name || "").toLowerCase();
@@ -1006,7 +1002,6 @@
     }, 120);
   }
 
-  // --- Bug Hovercard Overlay (PolyGerrit gr-buganizer-hovercard) ---
   let pgBugHovercardHideTimer = null;
   let pgActiveBugHovercardId = "";
   let pgActiveBugHovercardAnchor = null;
@@ -1280,7 +1275,6 @@
           return bugObj;
         }
       } catch (_) {
-        // Ignore network errors and retain cached/basic metadata in the hovercard.
       } finally {
         pgBugDetailsInflight.delete(cleanId);
       }
@@ -3439,4 +3433,3 @@
   async function confirmWipeAndPerformSidecarUpdate() {
     await executeSidecarUpdate({ forceDiscardLocal: true });
   }
-

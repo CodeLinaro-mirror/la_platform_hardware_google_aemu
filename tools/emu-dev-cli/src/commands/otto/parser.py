@@ -20,6 +20,7 @@ import argparse
 from typing import Any
 
 from commands.otto.doctor_cmd import OttoDoctorCommand
+from commands.otto.setup_cmd import OttoSetupCommand
 from commands.otto.status_cmd import OttoStatusCommand
 from core.command import CommandGroup
 
@@ -35,14 +36,16 @@ class OttoCommand(CommandGroup):
     """Subcommand group for Otto fleet operations."""
 
     name = "otto"
-    help_text = "Inspect and diagnose Otto agent fleet access and configuration"
+    help_text = "Inspect, diagnose, and set up Otto agent fleet access and configuration"
     description = OTTO_DESCRIPTION
     formatter_class = argparse.RawDescriptionHelpFormatter
     subcommand_dest = "otto_cmd"
     subcommand_help = "Available otto subcommands"
 
     def __init__(self) -> None:
-        super().__init__((OttoStatusCommand(), OttoDoctorCommand()))
+        super().__init__(
+            (OttoStatusCommand(), OttoDoctorCommand(), OttoSetupCommand())
+        )
 
 
 def register_parser(subparsers: Any) -> argparse.ArgumentParser:

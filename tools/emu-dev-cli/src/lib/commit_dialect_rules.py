@@ -23,7 +23,8 @@ from lib.commit_dialect_specs import (
     ALLOWED_SEMANTIC_TYPES, BRACKET_SUBJECT_PATTERN, BRACKET_TAG_PATTERN,
     BUG_LINE_PATTERN, CHANGE_ID_LINE_PATTERN, CommitDialect, CommitIssue,
     CommitMessageParts, CommitValidationResult, DialectSpec, IssueSeverity,
-    TEST_LINE_PATTERN, UNIVERSAL_FORBIDDEN_EQ_TRAILERS, coerce_commit_dialect,
+    ORIGINAL_AUTHOR_LINE_PATTERN, TEST_LINE_PATTERN,
+    UNIVERSAL_FORBIDDEN_EQ_TRAILERS, coerce_commit_dialect,
     extract_all_change_ids, find_banned_codename_lines,
     non_imperative_lead_word, semantic_pattern_for_spec)
 
@@ -275,7 +276,9 @@ def _check_body_and_structure(parts: CommitMessageParts, spec: DialectSpec,
                 f"({len(line)} > {spec.max_line_len}).",
                 f"Shorten or wrap the line to <= {spec.max_line_len} chars.",
                 ln_no)
-    if spec.require_body and not any(ln.strip() for _, ln in parts.body_lines):
+    if spec.require_body and not any(
+            ln.strip() and not ORIGINAL_AUTHOR_LINE_PATTERN.match(ln)
+            for _, ln in parts.body_lines):
         _add(
             issues, "MISSING_BODY",
             "Commit message is missing an explanatory body paragraph between "
@@ -297,10 +300,49 @@ def _forbidden_eq_msg(ln_no: int, key_upper: str) -> str:
             "messages).")
 
 
+def _is_own_paragraph(raw_lines: Sequence[str], idx: int, subject_line: int) -> bool:
+    """Returns True when 1-based line `idx` is isolated by blank lines."""
+    return (idx > subject_line + 1 and not raw_lines[idx - 2].strip() and
+            (idx == len(raw_lines) or not raw_lines[idx].strip()))
+
+
+def _check_original_author(parts: CommitMessageParts, fenced: frozenset[int],
+                           issues: list[CommitIssue]) -> None:
+    """Validates optional `ORIGINAL_AUTHOR=<ldap>` attribution lines."""
+    first_footer = parts.footer_lines[0][0] if parts.footer_lines else None
+    first_trailer = next(
+        (i for i, ln in enumerate(parts.raw_lines, start=1)
+         if i > parts.subject_line and _is_trailer_line_candidate(i, ln, fenced)
+         and _KNOWN_FOOTER_RE.match(ln.strip()) and not _EQ_TRAILER_RE.match(ln)),
+        None)
+    for idx, line in enumerate(parts.raw_lines, start=1):
+        if idx <= parts.subject_line or not _is_trailer_line_candidate(idx, line, fenced):
+            continue
+        oa_hit = ORIGINAL_AUTHOR_LINE_PATTERN.match(line)
+        if not oa_hit:
+            continue
+        if not oa_hit.group(1).strip():
+            _add(issues, "INVALID_ORIGINAL_AUTHOR",
+                 f"Line {idx}: 'ORIGINAL_AUTHOR=' must include a non-empty requester LDAP.",
+                 "Set 'ORIGINAL_AUTHOR=<ldap>' or remove the line.", idx)
+            continue
+        misplaced = (
+            (first_trailer is not None and idx > first_trailer) or
+            (first_footer is not None and idx >= first_footer) or
+            not _is_own_paragraph(parts.raw_lines, idx, parts.subject_line))
+        if misplaced:
+            _add(issues, "MISPLACED_ORIGINAL_AUTHOR",
+                 f"Line {idx}: 'ORIGINAL_AUTHOR=' must appear on its own paragraph "
+                 "above the bottom Git trailer block, not inside or after it.",
+                 "Place 'ORIGINAL_AUTHOR=<ldap>' in its own paragraph above "
+                 "the blank line before Bug:/Test:/Change-Id:.", idx)
+
+
 def _check_trailers_and_codenames(parts: CommitMessageParts, spec: DialectSpec,
                                   fenced: frozenset[int],
                                   issues: list[CommitIssue],
                                   extra_banned_terms: Sequence[str]) -> None:
+    _check_original_author(parts, fenced, issues)
     for idx, line in enumerate(parts.raw_lines, start=1):
         if not _is_trailer_line_candidate(idx, line, fenced):
             continue
@@ -309,41 +351,30 @@ def _check_trailers_and_codenames(parts: CommitMessageParts, spec: DialectSpec,
             key_u = eq_hit.group(1).upper()
             _add(issues, "FORBIDDEN_TRAILER", _forbidden_eq_msg(idx, key_u),
                  f"Remove the '{key_u}=' line before uploading.", idx)
-        if idx > parts.subject_line:
-            colon_hit = _COLON_TRAILER_RE.match(line)
-            if (colon_hit and colon_hit.group(1).lower()
-                    in spec.forbidden_colon_trailers):
-                rk = colon_hit.group(1)
-                _add(
-                    issues, "FORBIDDEN_COLON_TRAILER",
-                    f"Line {idx}: Commit message contains forbidden trailer "
-                    f"'{rk}:' (not allowed in {spec.display_name} commits).",
-                    f"Remove the '{rk}:' trailer before uploading.", idx)
+        colon_hit = _COLON_TRAILER_RE.match(line) if idx > parts.subject_line else None
+        if colon_hit and colon_hit.group(1).lower() in spec.forbidden_colon_trailers:
+            rk = colon_hit.group(1)
+            _add(issues, "FORBIDDEN_COLON_TRAILER",
+                 f"Line {idx}: Commit message contains forbidden trailer "
+                 f"'{rk}:' (not allowed in {spec.display_name} commits).",
+                 f"Remove the '{rk}:' trailer before uploading.", idx)
     footers = [ln for ln_no, ln in parts.footer_lines if ln_no not in fenced]
-    if spec.require_bug_footer and not any(
-            BUG_LINE_PATTERN.match(ln) for ln in footers):
-        _add(
-            issues, "MISSING_BUG_FOOTER",
-            "Commit message is missing required 'Bug: <number>' or "
-            "'Bug: N/A' line.",
-            "Add a 'Bug: <id>' (or 'Bug: N/A' / 'Bug: None') footer.")
-    if spec.require_test_footer and not any(
-            TEST_LINE_PATTERN.match(ln) for ln in footers):
-        _add(
-            issues, "MISSING_TEST_FOOTER",
-            "Commit message is missing required 'Test: <command>' or "
-            "'Test: N/A' line.",
-            "Add a 'Test: <command>' (or 'Test: N/A') footer.")
+    if spec.require_bug_footer and not any(BUG_LINE_PATTERN.match(ln) for ln in footers):
+        _add(issues, "MISSING_BUG_FOOTER",
+             "Commit message is missing required 'Bug: <number>' or 'Bug: N/A' line.",
+             "Add a 'Bug: <id>' (or 'Bug: N/A' / 'Bug: None') footer.")
+    if spec.require_test_footer and not any(TEST_LINE_PATTERN.match(ln) for ln in footers):
+        _add(issues, "MISSING_TEST_FOOTER",
+             "Commit message is missing required 'Test: <command>' or 'Test: N/A' line.",
+             "Add a 'Test: <command>' (or 'Test: N/A') footer.")
     if spec.check_banned_codenames:
         raw_text = "\n".join(parts.raw_lines)
         for idx in find_banned_codename_lines(raw_text, extra_banned_terms):
-            _add(
-                issues, "BANNED_CODENAME",
-                f"Line {idx}: Commit message contains a restricted hardware "
-                "codename (go/xr-banned-word).",
-                "Replace restricted device codenames with generic phrasing "
-                "such as 'target hardware' or 'physical glasses hardware'.",
-                idx)
+            _add(issues, "BANNED_CODENAME",
+                 f"Line {idx}: Commit message contains a restricted hardware "
+                 "codename (go/xr-banned-word).",
+                 "Replace restricted device codenames with generic phrasing "
+                 "such as 'target hardware' or 'physical glasses hardware'.", idx)
 
 
 def _check_change_ids(parts: CommitMessageParts, fenced: frozenset[int],

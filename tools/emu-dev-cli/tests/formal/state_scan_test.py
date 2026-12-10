@@ -117,7 +117,6 @@ from lib.formal.state_scan_primitives import (
 from testlib.git_repo import TempGitRepo
 
 UNICODE_TAG = "测试_🚀_é"
-# Non-dereferencing path stays inside the Bazel sandbox runfiles tree.
 FORMAL_DIR = Path(__file__).absolute().parents[2] / "src" / "lib" / "formal"
 STATE_SCAN_MODULES = (
     "state_scan.py",
@@ -1118,7 +1117,6 @@ class StateScanJsonCodecTests(unittest.TestCase):
             '{"title": "A", "packages": [{"package_id": "p", '
             '"display_name": "P", "package_paths": ["../escape"]}]}',
             '{"title": "A", "packages": [], "entries": [123]}',
-            # Unhashable list/dict in enum positions must fail closed, never TypeError.
             '{"title": "T", "packages": [], "entries": [{"entry_id": "E1", '
             '"package_id": "p", "severity": "P0", "category": [], '
             '"state_carrier": "s"}]}',
@@ -1238,7 +1236,6 @@ class StateScanComponentAndMermaidTests(unittest.TestCase):
         self.assertEqual(chart.curves["a"]["P1"], 1)
         self.assertEqual(chart.curves["b"]["P2"], 2)
 
-        # Reject p10/prefix clash, conflicting id/label, and empty interior slots.
         _, errs_conflict = parse_radar_beta(
             (
                 "radar-beta",
@@ -1260,7 +1257,6 @@ class StateScanComponentAndMermaidTests(unittest.TestCase):
             ],
         )
 
-        # Keyed empty slot, mixed positional, unknown/dup key, dup curve, neg count.
         _, errs_bad = parse_radar_beta(
             (
                 "radar-beta",
@@ -1279,7 +1275,6 @@ class StateScanComponentAndMermaidTests(unittest.TestCase):
             {"RADAR_AXIS_MISMATCH", "INVALID_SEVERITY", "RADAR_COUNT_MISMATCH"},
         )
 
-        # Missing keyed axis & non-int positional count.
         _, errs2 = parse_radar_beta(
             (
                 "radar-beta",
@@ -1324,7 +1319,6 @@ class StateScanComponentAndMermaidTests(unittest.TestCase):
         )
         self.assertEqual(nested_ok, ())
 
-        # Naming-invariant cyclic rank: isomorphic renamed Before vs After fails.
         iso_errs = validate_state_diagram_block(
             (
                 "stateDiagram-v2",
@@ -1348,7 +1342,6 @@ class StateScanComponentAndMermaidTests(unittest.TestCase):
         self.assertEqual([v.code for v in iso_errs],
                          ["DEGENERATE_LINEAR_STATE_DIAGRAM"])
 
-        # Duplicate identical edge line must NOT appear branching.
         dup_edge_errs = validate_state_diagram_block(
             (
                 "stateDiagram-v2",
@@ -1368,7 +1361,6 @@ class StateScanComponentAndMermaidTests(unittest.TestCase):
         self.assertEqual([v.code for v in dup_edge_errs],
                          ["DEGENERATE_LINEAR_STATE_DIAGRAM"])
 
-        # Duplicate Before block, unclosed brace, stray closing brace.
         brace_errs = validate_state_diagram_block(
             (
                 "stateDiagram-v2",
@@ -1429,8 +1421,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         self.assertEqual(res.confirmed_totals["total"], 2)
         self.assertEqual(res.verified_anchors, 6)
 
-        # Render with empty package_paths, Unicode/quotes, multi-line callout,
-        # CRLF title, unsafe/colliding package_ids, and dual pre/post anchors.
         complex_rep = StateScanReport(
             title=f'Unicode\r\n"{UNICODE_TAG}" audit',
             executive_callout="Line one\n\nLine two",
@@ -1474,7 +1464,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         res_c = validate_state_scan_markdown(md_c, file_texts=_sample_files())
         self.assertTrue(res_c.passed, [v.to_dict() for v in res_c.violations])
 
-        # Percent signs in package_id and pipes in display_name round-trip cleanly.
         pipe_rep = StateScanReport(
             title="Pipe and percent audit",
             packages=(StateScanPackageSummary(
@@ -1502,7 +1491,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         self.assertTrue(res_pipe.passed,
                         [v.to_dict() for v in res_pipe.violations])
 
-        # Package with no anchors omits empty <details> table cleanly.
         solo = StateScanReport(
             title="Solo",
             packages=(StateScanPackageSummary("solo", "Solo"),),
@@ -1535,7 +1523,6 @@ class StateScanMarkdownTests(unittest.TestCase):
 
     def test_mermaid_comment_frontmatter_and_commonmark_fence_bypass(
             self) -> None:
-        # Leading comment/directive/frontmatter must NOT hide banned diagrams.
         for block in (
                 "%% overview\nflowchart LR\n  A --> B",
                 "%%{init: {'theme':'neutral'}}%%\ngraph",
@@ -1550,7 +1537,6 @@ class StateScanMarkdownTests(unittest.TestCase):
                 self.assertEqual([e.code for e in r.errors],
                                  ["BANNED_OVERVIEW_DIAGRAM"])
 
-        # CommonMark §4.5: 4-space indented ``` inside fence must NOT close it.
         indented_fence = ("# Audit\n\n"
                           "```python\n"
                           "    ```\n"
@@ -1560,12 +1546,10 @@ class StateScanMarkdownTests(unittest.TestCase):
                           "### Sub\n")
         self.assertTrue(validate_state_scan_markdown(indented_fence).passed)
 
-        # Empty/comment-only mermaid fence is cleanly ignored.
         empty_fence = ("# Audit\n\n```mermaid\n%% only comment\n```\n\n"
                        "## Confirmed findings by subsystem\n\n### Sub\n")
         self.assertTrue(validate_state_scan_markdown(empty_fence).passed)
 
-        # CommonMark §4.5: inline triple-backtick span must NOT swallow sections.
         inline_ticks = ("# Audit\n\n"
                         "```orders/intake.go``` is mentioned here.\n\n"
                         "## Confirmed findings by subsystem\n\n"
@@ -1634,7 +1618,6 @@ class StateScanMarkdownTests(unittest.TestCase):
             ["UNCLOSED_DETAILS"],
         )
 
-        # Claims without inline P0/P1/P2 breakdown are still verified!
         no_breakdown = (
             "# Audit\n\n"
             "Across **99** subsystems, **42** confirmed defects.\n\n"
@@ -1646,7 +1629,6 @@ class StateScanMarkdownTests(unittest.TestCase):
             ["SUBSYSTEM_COUNT_MISMATCH", "TOTAL_COUNT_MISMATCH"],
         )
 
-        # Callout line claim with label-first P0: N syntax & distraction prose.
         callout_md = ("# Audit\n\n"
                       "We fixed 99 defects last quarter.\n\n"
                       "> [!IMPORTANT]\n"
@@ -1662,7 +1644,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         self.assertTrue(res_call.passed,
                         [v.to_dict() for v in res_call.violations])
 
-        # Historical generic defect count used when no "confirmed" phrase.
         hist_md = ("# Audit\n\n"
                    "Found 5 defects total.\n\n"
                    "## Confirmed findings by subsystem\n\n"
@@ -1671,7 +1652,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         self.assertEqual([e.code for e in res_hist.errors],
                          ["TOTAL_COUNT_MISMATCH"])
 
-        # Breakdown without explicit total falls back to sum(p0, p1, p2).
         sum_totals, sub_c, def_c = extract_summary_claims(
             ("1 P0, 2 P1, 3 P2 across 2 subsystems.",), ())
         self.assertIsNotNone(sum_totals)
@@ -1731,7 +1711,6 @@ class StateScanMarkdownTests(unittest.TestCase):
             },
         )
 
-        # Uncollapsed ## Appendix resets findings/simplifications section state.
         app_after_findings = ("# Audit\n\n"
                               "## Architectural simplifications\n\n"
                               "### Simp A\n\n"
@@ -1747,7 +1726,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         assert p_app.report is not None
         self.assertEqual(p_app.report.entries, ())
 
-        # Single-line <details><summary>...</summary> still updates details_stack.
         inline_open_details = (
             "# Audit\n\n"
             "## Confirmed findings by subsystem\n\n"
@@ -1764,7 +1742,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         self.assertEqual([a.format_ref() for a in p_det.census_anchors],
                          ["orders/intake.go:2"])
 
-        # Embedded query-param slopchart URL rejected; trailing period accepted.
         slop_v = StateScanValidator(require_slopchart=True)
         bad_slop_md = ("# Audit\n\n"
                        "See https://evil.com/?next=https://slopdoc/c/abc\n\n"  # NOTYPO
@@ -1789,7 +1766,6 @@ class StateScanMarkdownTests(unittest.TestCase):
         self.assertTrue(
             validate_state_scan_markdown(good_slop_md, validator=slop_v).passed)
 
-        # Backtick in heading/header/non-component cell, missing cols, bad sev.
         md_tbl = ("# Title with `tick`\n\n"
                   "## Confirmed findings by subsystem\n\n"
                   "### Sub A\n\n"
@@ -1813,7 +1789,6 @@ class StateScanMarkdownTests(unittest.TestCase):
             },
         )
 
-        # Per-subsection simplification check: 2 diagrams in A, 0 in B!
         per_sub_md = ("# Audit\n\n"
                       "## Architectural simplifications\n\n"
                       "### Sub A\n\n"
@@ -1845,7 +1820,6 @@ class StateScanMarkdownTests(unittest.TestCase):
                          ["MISSING_STATE_DIAGRAM"])
         self.assertIn("Sub B missing diagram", r_ps.errors[0].message)
 
-        # Reordered radar axis emits RADAR_AXIS_MISMATCH exactly ONCE (no dup!).
         minimal_md = ("# Audit\n\n"
                       "0 confirmed defects: 0 P0, 0 P1, and 0 P2.\n\n"
                       "```mermaid\n"
@@ -1886,7 +1860,6 @@ class StateScanMarkdownTests(unittest.TestCase):
             },
         )
 
-        # Non-callable label_norm_fn must fail loudly with ValueError.
         bad_sum = MarkdownContractSummary(
             parsed_violations=(),
             radar_axis_labels=None,
@@ -1951,7 +1924,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
         self.assertTrue(res_j.passed)
         self.assertEqual(res_j.source_format, "json")
 
-        # Non-markdown inputs must enforce require_radar_chart & require_slopchart.
         bare_json = ('{"title": "T", "slopchart_url": "https://evil.com/x", '
                      '"packages": [{"package_id": "a", "display_name": "A"}]}')
         fail_j = validate_state_scan_json(bare_json, validator=strict)
@@ -2041,7 +2013,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
                 validator=StateScanValidator(fail_on_unverified_checksum=False),
             ).passed)
 
-        # Warning-severity extra_violation MUST NOT suppress MISSING_COMPONENT_PATH.
         no_anchor_rep = StateScanReport(
             title="Empty anchor",
             packages=(StateScanPackageSummary("p", "P", p0_count=1),),
@@ -2061,7 +2032,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
         self.assertEqual([e.code for e in res_w.errors],
                          ["MISSING_COMPONENT_PATH"])
 
-        # Pre/post snapshot source checking.
         pre_rep = StateScanReport(
             title="Pre anchor",
             packages=(StateScanPackageSummary("p", "P", p1_count=1),),
@@ -2121,7 +2091,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
                     ).passed)
 
     def test_parity_duplicates_totals_and_state_count_messages(self) -> None:
-        # Individual and combined STATE_COUNT_INCREASE diagnostic messages.
         sm_only = StateScanReport(
             title="SM inc",
             packages=(StateScanPackageSummary(
@@ -2232,7 +2201,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
             pre_map={"a.py": "def old_sym():\n    pass\n"},
             post_map={"a.py": "def new_sym():\n    return 1\n"},
         )
-        # Verify stub satisfies TreeSnapshotView signature cleanly.
         self.assertEqual(
             stub.build_tree_snapshot_view("deadbeef").paths, frozenset())
         loader = SnapshotTextLoader(
@@ -2273,7 +2241,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
         self.assertIn("file_texts", no_post.exception.remediation)
         self.assertNotIn("post_texts", no_post.exception.remediation)
 
-        # Override precedence with commit_provider fallback.
         mixed = SnapshotTextLoader(file_texts={"a.py": "override\n"},
                                    pre_texts=None,
                                    commit_provider=stub,
@@ -2284,7 +2251,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
                          "def old_sym():\n    pass\n")
         self.assertEqual(stub.calls, [("pre", "deadbeef", "a.py")])
 
-        # Missing commit_sha and CommitFileProviderError via validate_state_scan_report.
         with self.assertRaises(FormalGateError) as ctx_sha:
             SnapshotTextLoader(file_texts=None,
                                pre_texts=None,
@@ -2310,7 +2276,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
             validate_state_scan_report(err_rep, commit_provider=fail_stub)
         self.assertEqual(ctx_err.exception.error_code, "BLOB_TOO_LARGE")
 
-        # Empty file & relaxed excluded parity checks.
         rep_empty = StateScanReport(
             title="Empty file",
             packages=(StateScanPackageSummary("p", "P", p1_count=1),),
@@ -2373,7 +2338,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
             ["PACKAGE_COUNT_MISMATCH"],
         )
 
-        # Full end-to-end verification using real GitBlobCommitFileProvider.
         with TempGitRepo() as repo:
             src_v1 = f"package demo\nfunc oldFn() {{}}\n// {UNICODE_TAG}\n"
             repo.commit_file("demo/state.go", src_v1, "init")
@@ -2419,8 +2383,6 @@ class StateScanValidatorAndAnchorsTests(unittest.TestCase):
             self.assertTrue(res.passed, [x.to_dict() for x in res.violations])
             self.assertEqual(res.verified_anchors, 2)
 
-        # Direct verify_anchor_ref calls without pre-allocated checkers and
-        # with a failing file-only SHA-256 digest check.
         direct_loader = SnapshotTextLoader(
             file_texts={"demo/a.go": "line1\nfunc targetFn() {}\n"},
             pre_texts=None,

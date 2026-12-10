@@ -204,7 +204,6 @@ class SessionExecutionLeaseTest(unittest.TestCase):
             lease_mod.RunnerLeaseStatus.UNLOCKED,
         )
 
-        # Unexpected non-contention flock OSError must close the opened fd.
         failing_flock = exec_lease_mod.SessionExecutionLease(state_file)
         self.addCleanup(failing_flock.release)
         with mock.patch.object(

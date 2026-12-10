@@ -42,7 +42,6 @@ from core.shell_lexer_util import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Delimiters ending a raw word piece inside balanced `(( ... ))`.
 _ARITH_STOP_CHARS: Final[frozenset[str]] = frozenset({
     " ",
     "\t",

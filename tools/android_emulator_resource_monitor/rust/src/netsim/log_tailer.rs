@@ -588,7 +588,10 @@ pub(super) fn refresh_session_stats_cache_with_uid<'a>(
         None => None,
     };
     #[cfg(not(unix))]
-    let eff_expected_uid: Option<u32> = None;
+    let eff_expected_uid: Option<u32> = {
+        let _ = expected_uid;
+        None
+    };
 
     if stats_json_path.parent().filter(|p| !p.as_os_str().is_empty()).is_some_and(|parent| {
         if eff_expected_uid.is_some() || require_self_owner {

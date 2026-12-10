@@ -40,8 +40,6 @@ _KOTLIN_INTERP_IDENT_RE: Final[re.Pattern[str]] = re.compile(r"[^\W\d]\w*")
 _KOTLIN_BACKTICK_IDENT_RE: Final[re.Pattern[str]] = re.compile(r"`([^`\n]+)`")
 _KOTLIN_COMPONENT_RE: Final[re.Pattern[str]] = re.compile(
     r"^component[1-9]\d*$")
-# Kotlin operator, delegate, and iteration convention names invoked implicitly
-# via syntax (`+`, `[]`, `by`, `in`, `for`) without spelling the identifier.
 _KOTLIN_CONVENTION_NAMES: Final[frozenset[str]] = frozenset({
     "compareTo",
     "contains",

@@ -48,3 +48,9 @@ Select and execute the track matching the user's goal:
 ### Track 4: `CODE_REVIEW` (Multi-Angle Gerrit Audit or Review Resolution)
 - **Addressing review comments on your CL**: Run `emu-dev-cli workflow address-review init --cl <CL_NUMBER>`.
 - **Auditing a CL or local commit**: Invoke the `aemu-code-reviewer` subagent to audit library reuse (`//emulator/libs/*`), error messages (`go/error-messages`), TotW 181, Unicode path safety, complexity (`review-duplication`, `review-modularity`, `review-control-flow`, `review-constants`, `review-unicode`), and Semantic Commit formatting.
+
+### Track 5: `FORMAL_VERIFICATION` (Proofs, Anchors, State-Scan & Anti-Flake TDD)
+- **Toolchain readiness**: Run `emu-dev-cli formal doctor` (pass `--download` to fetch pinned `tla2tools.jar` / Lean 4 archives into the local cache).
+- **Differential & equivalence proofs**: Run `emu-dev-cli formal check-tla`, `emu-dev-cli formal verify-lean` (`--syntax-only` for pure preflight or full kernel compilation), or `emu-dev-cli formal verify-smt` with `--write-receipt --repo <REPO_DIR> --target-file <REL_PATH>` to persist provenance-bound authoring receipts under `~/.cache/emu-dev-cli/formal/receipts/`.
+- **Anchors, `/state-scan` & boundary receipts**: Validate anchor coverage with `emu-dev-cli formal verify-anchors`, validate `/state-scan` reports with `emu-dev-cli formal check-state-scan`, or record justified solver boundaries with `emu-dev-cli formal mark-boundary`.
+- **Anti-flake RED/GREEN verification**: Run `emu-dev-cli formal verify-red-green` (`--mode red|green|pair`) to inject `--nocache_test_results` for Bazel and reject flake-masking flags. All 8 commands are also available over MCP as `formal_*` tools.

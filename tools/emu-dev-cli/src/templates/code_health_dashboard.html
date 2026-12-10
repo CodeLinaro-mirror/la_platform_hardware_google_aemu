@@ -72,7 +72,6 @@
 
 __SIDEBAR_CSS__
 
-    /* Header */
     .topbar {
       position: sticky;
       top: 0;
@@ -122,7 +121,6 @@ __SIDEBAR_CSS__
       color: var(--text);
     }
 
-    /* Repo Switcher */
     .repo-switcher {
       display: inline-flex;
       background: var(--surface-subtle);
@@ -209,7 +207,6 @@ __SIDEBAR_CSS__
       background: var(--surface-subtle);
     }
 
-    /* Platform Tabs Bar */
     .platform-bar {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
@@ -266,7 +263,6 @@ __SIDEBAR_CSS__
       color: var(--primary);
     }
 
-    /* Suite Switcher */
     .suite-switcher {
       display: none;
       align-items: center;
@@ -334,14 +330,12 @@ __SIDEBAR_CSS__
       color: var(--primary);
     }
 
-    /* Main Container */
     .container {
       max-width: 1400px;
       margin: 0 auto;
       padding: 20px 24px 48px;
     }
 
-    /* Section Header */
     .section-header {
       display: flex;
       align-items: center;
@@ -385,7 +379,6 @@ __SIDEBAR_CSS__
       border: 1px solid var(--border);
     }
 
-    /* Summary Cards */
     .summary-strip {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -488,7 +481,6 @@ __SIDEBAR_CSS__
       transition: width 0.25s ease;
     }
 
-    /* Coverage Trend Chart Card */
     .trend-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -708,7 +700,6 @@ __SIDEBAR_CSS__
       gap: 5px;
     }
 
-    /* Trust / Methodology Card */
     .trust-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -875,7 +866,6 @@ __SIDEBAR_CSS__
       line-height: 1.45;
     }
 
-    /* Tree Card */
     .tree-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -951,7 +941,6 @@ __SIDEBAR_CSS__
       background: var(--surface-subtle);
     }
 
-    /* Tree Table */
     .table-wrap {
       overflow-x: auto;
     }
@@ -1120,7 +1109,6 @@ __SIDEBAR_CSS__
       color: var(--text-muted);
     }
 
-    /* Pending / Empty State */
     .empty-state {
       padding: 56px 24px;
       text-align: center;
@@ -2022,7 +2010,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         `;
       }
 
-      // X-axis build number ticks (up to 9 evenly spaced ticks, always including first and last)
       const maxXTicks = Math.min(n, 9);
       const tickIndices = new Set();
       if (n <= maxXTicks) {
@@ -2047,7 +2034,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         `;
       }
 
-      // Axis titles
       const axisTitlesSvg = `
         <text x="${padL + plotW / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-sans)" font-size="11.5" font-weight="600">Postsubmit Build Number (go/ab)</text>
         <text x="14" y="${padT + plotH / 2}" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-sans)" font-size="11.5" font-weight="600" transform="rotate(-90 14 ${padT + plotH / 2})">Coverage (%)</text>
@@ -2438,7 +2424,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         prRangeBadge.textContent = 'No builds';
       }
 
-      // 1) Pass Rate Chart Series
       const prSeriesDefs = activeSeries.map((s) => {
         const byBuild = new Map();
         for (const r of (s.runs || [])) {
@@ -2469,7 +2454,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         tooltipKind: 'pass',
       });
 
-      // 2) Duration Chart Series
       const durBuildIdSet = new Set();
       let durSeriesDefs = [];
       if (state.durMetric === 'all' && activeSeries.length === 1) {
@@ -2543,7 +2527,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         tooltipKind: 'dur',
       });
 
-      // 3) Per-Target Summary Table
       const records = prTrend.records || [];
       const tbodyEl = document.getElementById('pr-summary-tbody');
       if (tbodyEl) {
@@ -2723,7 +2706,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       const contentEl = document.getElementById('tree-content');
       const emptyEl = document.getElementById('empty-state');
 
-      // Update or clear header badges so stale build metadata never persists across pending tabs
       const buildBadge = document.getElementById('build-badge');
       if (ds.metaLabel) {
         buildBadge.textContent = ds.metaLabel;

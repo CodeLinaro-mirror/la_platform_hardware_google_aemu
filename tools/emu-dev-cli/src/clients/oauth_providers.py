@@ -172,7 +172,6 @@ def read_windows_sso_tokens(cookie_cfg_path: Path) -> list[str]:
         return []
     tokens: list[str] = []
     for line in text.splitlines():
-        # Skip INI/gitconfig comment lines so disabled entries are never used.
         if line.lstrip().startswith(("#", ";")):
             continue
         if "Authorization:" not in line:
@@ -335,8 +334,6 @@ def _iter_local_oauth2l_tokens(ctx: OAuthProbeContext) -> Iterator[str]:
     if ctx.platform_name == "linux" and ctx.google_data_exists and sso_email:
         cmds.append(["oauth2l", "header", "--sso", sso_email, *norm_scopes])
         cmds.append(["oauth2l", "fetch", "--sso", sso_email, *norm_scopes])
-    # Suppress bare 3LO oauth2l without a verified interactive human TTY so
-    # headless Capsules, role agents, and CI never stall on browser/prompt wait.
     if is_interactive_human:
         cmds.append(["oauth2l", "header", *norm_scopes])
         cmds.append(["oauth2l", "fetch", *norm_scopes])
@@ -369,8 +366,6 @@ def _iter_ssh_oauth2l_tokens(ctx: OAuthProbeContext) -> Iterator[str]:
     principal, sso_email, is_interactive_human = _resolve_effective_actor(ctx)
     if not sso_email:
         return
-    # Restrict remote SSH fallback strictly to verified interactive humans so
-    # containers, headless CI, and Capsules never stall on 8s SSH timeouts.
     hosts = build_ssh_host_list(
         principal,
         ctx.env,

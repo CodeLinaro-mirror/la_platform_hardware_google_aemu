@@ -559,7 +559,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertFalse(first_verdict[0])  # type: ignore[index]
         head_out_dir = next(cache_root.iterdir())
 
-        # Warning/nit findings (unresolved=False) must NOT block Gerrit upload
         agg_warn = filter_and_aggregate_findings(
             [
                 {
@@ -597,7 +596,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertIsNotNone(warn_verdict)
         self.assertTrue(warn_verdict[0], msg=warn_verdict[1])  # type: ignore[index]
 
-        # Stage 0 deterministic checks + Stage 1 normalization + Stage 2 verifier
         src_dir = self.base_path / "stage0_repo_测试_🚀_é"
         src_dir.mkdir(parents=True, exist_ok=True)
         (src_dir / "BUILD.bazel").write_text(
@@ -674,7 +672,6 @@ class ReviewSwarmTest(unittest.TestCase):
     def test_option_b_risk_tiered_triggering(self) -> None:
         _, repo_dir = self._create_multi_project_repo_fixture()
 
-        # 1. Lite tier (1..30 modified code lines): 8 specialists all pinned to 'flash'
         lite_bundle = prepare_review_swarm_bundle(
             commit="HEAD",
             repo_dir=repo_dir,
@@ -685,7 +682,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertEqual(lite_bundle["specialist_count"], 8)
         self.assertTrue(all(s["model"] == "flash" for s in lite_bundle["specialists"]))
 
-        # 2. Full tier (>30 modified code lines): uses full reasoning models ('inherit')
         full_bundle = prepare_review_swarm_bundle(
             output_dir=self.base_path / "tier_full_out",
             preloaded_target={
@@ -707,8 +703,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertEqual(full_bundle["specialist_count"], 8)
         self.assertTrue(any(s["model"] == "inherit" for s in full_bundle["specialists"]))
 
-        # 3. Stage0-only tier (docs/config/clean BUILD.bazel commit, 0 code lines):
-        #    0 LLM agents launched and upload gate passes immediately in <0.1s!
         (repo_dir / "README.md").write_text("# Updated Docs 测试_🚀_é\n", encoding="utf-8")
         subprocess.run(["git", "add", "README.md"], cwd=str(repo_dir), check=True, capture_output=True)
         subprocess.run(
@@ -731,8 +725,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertIsNotNone(docs_verdict)
         self.assertTrue(docs_verdict[0], msg=docs_verdict[1])  # type: ignore[index]
 
-        # 4. Stage0-blocked tier (docs/BUILD commit with deterministic Stage 0 error):
-        #    0 LLM agents launched and upload gate blocks immediately with Stage 0 report!
         (repo_dir / "README.md").write_text("# Broken commit tag\n", encoding="utf-8")
         subprocess.run(["git", "add", "README.md"], cwd=str(repo_dir), check=True, capture_output=True)
         subprocess.run(
@@ -902,7 +894,6 @@ class ReviewSwarmTest(unittest.TestCase):
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # #16: `--git-dir` / `GIT_DIR` targeting unaudited project fails closed.
         for cmd in (
             f'git --git-dir="{unaudited_proj / ".git"}" push goog HEAD:refs/for/studio-main',
             f'GIT_DIR="{unaudited_proj / ".git"}" git push goog HEAD:refs/for/studio-main',
@@ -914,7 +905,6 @@ class ReviewSwarmTest(unittest.TestCase):
             self.assertIsNotNone(v, msg=cmd)
             self.assertFalse(v[0], msg=cmd)  # type: ignore[index]
 
-        # #17: Multi-project & unresolvable project args fail closed.
         for cmd in (
             f'repo upload --cbr -y "{audited_proj}" "{unaudited_proj}"',
             "repo upload --cbr -y platform/hardware/generic/goldfish",
@@ -926,7 +916,6 @@ class ReviewSwarmTest(unittest.TestCase):
             self.assertIsNotNone(v, msg=cmd)
             self.assertFalse(v[0], msg=cmd)  # type: ignore[index]
 
-        # #18: Short-circuited `||` / `&&` `cd /d` taints cwd.
         v_sc = evaluate_upload_command(
             f'true || cd /d "{audited_proj}"; git push goog HEAD:refs/for/studio-main',
             review_swarm_cache_root=cache_root,
@@ -936,7 +925,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertIsNotNone(v_sc)
         self.assertFalse(v_sc[0])  # type: ignore[index]
 
-        # #19: Dynamic args on `emu-dev-cli gerrit upload` fail closed under ENFORCE.
         v_dyn = evaluate_upload_command(
             f'emu-dev-cli gerrit upload --repo "{audited_proj}" -o "$OPT"',
             review_swarm_cache_root=cache_root,
@@ -946,7 +934,6 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertIsNotNone(v_dyn)
         self.assertFalse(v_dyn[0])  # type: ignore[index]
 
-        # #20: `printf -v` sibling rejected; safe `printf -- "-v"` allowed.
         v_pf = evaluate_upload_command(
             f'printf -v GIT_SSH_COMMAND %s evil && git -C "{audited_proj}" push goog HEAD:refs/for/studio-main',
             review_swarm_cache_root=cache_root,
@@ -1176,7 +1163,6 @@ class ReviewSwarmTest(unittest.TestCase):
             self.assertIn(f"`{colon_key.title()}:`", commit_spec["focus"])
         for trailer in UNIVERSAL_FORBIDDEN_EQ_TRAILERS:
             self.assertIn(f"`{trailer}=`", commit_spec["focus"])
-            # Concatenated prompt emits each universal forbidden trailer once.
             self.assertEqual(auditor_prompt.count(f"`{trailer}=`"), 1, msg=trailer)
 
         base_spec = DIALECT_SPECS[CommitDialect.GENERIC]
@@ -1202,8 +1188,6 @@ class ReviewSwarmTest(unittest.TestCase):
         for trailer in UNIVERSAL_FORBIDDEN_EQ_TRAILERS:
             self.assertNotIn(f"`{trailer}=`", default_guidance)
 
-        # Custom semantic DialectSpec with default/empty or blank allowed_types falls
-        # back to ALLOWED_SEMANTIC_TYPES (matching semantic_pattern_for_spec).
         from lib.commit_dialects import ALLOWED_SEMANTIC_TYPES
 
         expected_types = "|".join(ALLOWED_SEMANTIC_TYPES)
@@ -1263,8 +1247,7 @@ class ReviewSwarmTest(unittest.TestCase):
         self.assertIsInstance(review_swarm.WORKFLOW_SCRIPT_TEMPLATE, str)
 
     def test_stage0_multiple_commit_findings_survive_aggregation(self) -> None:
-        # Subject too long + non-semantic + trailing period, missing body/Bug/Test footers.
-        bad_msg = "wip too long " + "x" * 50 + "."
+        bad_msg = "wip too long " + "x" * 62 + "."
         stage0_outputs = run_deterministic_stage0({
             "target_type": "git_commit",
             "dialect": "aemu_semantic",
@@ -1284,7 +1267,6 @@ class ReviewSwarmTest(unittest.TestCase):
         for finding in stage0_outputs[0]["findings"]:
             self.assertIn(finding["message"], agg["markdown_report"])
 
-        # Co-located blocking defects on the exact same commit line must both survive.
         codename = sample_restricted_codename()
         colocated_msg = (
             "[XR] Route link cleanly\n\n"
@@ -1313,8 +1295,44 @@ class ReviewSwarmTest(unittest.TestCase):
             )
         )
 
-        # Duplicate findings with the same (file, line, category, code) still collapse,
-        # preserving the higher severity entry.
+        for label, oa_msg, expected_code in (
+            (
+                "misplaced",
+                "feat(cli): Add helper\n\nBody.\n\n"
+                "ORIGINAL_AUTHOR=joe_username\nBug: 123\nTest: unit\n",
+                "MISPLACED_ORIGINAL_AUTHOR",
+            ),
+            (
+                "empty",
+                "feat(cli): Add helper\n\nBody.\n\n"
+                "ORIGINAL_AUTHOR=\n\nBug: 123\nTest: unit\n",
+                "INVALID_ORIGINAL_AUTHOR",
+            ),
+        ):
+            with self.subTest(original_author_case=label):
+                oa_out = run_deterministic_stage0({
+                    "target_type": "git_commit",
+                    "dialect": "aemu_semantic",
+                    "commit_message": oa_msg,
+                    "changed_files": [],
+                    "file_patches": {},
+                })
+                oa_agg = filter_and_aggregate_findings(oa_out, {})
+                self.assertEqual([f["code"] for f in oa_agg["findings"]], [expected_code])
+                self.assertEqual(oa_agg["blocking_count"], 1)
+
+        valid_oa_out = run_deterministic_stage0({
+            "target_type": "git_commit",
+            "dialect": "aemu_semantic",
+            "commit_message": (
+                "feat(cli): Add helper\n\nBody.\n\n"
+                "ORIGINAL_AUTHOR=joe_username\n\nBug: 123\nTest: unit\n"
+            ),
+            "changed_files": [],
+            "file_patches": {},
+        })
+        self.assertEqual(filter_and_aggregate_findings(valid_oa_out, {})["findings"], [])
+
         dup_agg = filter_and_aggregate_findings(
             [
                 {
@@ -1407,7 +1425,6 @@ class ReviewSwarmTest(unittest.TestCase):
             self.base_path / "spaced_parent " / "tools" / "base",
             "https://android.googlesource.com/platform/tools/base",
         )
-        # Non-string manifest repo_dir is ignored (never stringified to "123").
         prompts = build_specialist_prompts(
             {
                 "target_type": "gerrit_cl",
@@ -1427,7 +1444,6 @@ class ReviewSwarmTest(unittest.TestCase):
         )
         self.assertIn("`studio_bracket`", auditor_prompt)
 
-        # Remote gerrit_cl bundle with repo_dir=Path(".") must not persist ".".
         out_dir = self.base_path / "remote_cl_bundle_out"
         cache_root = self.base_path / "remote_cl_cache_root"
         preloaded = {
@@ -1454,7 +1470,6 @@ class ReviewSwarmTest(unittest.TestCase):
         manifest_doc = json.loads(Path(bundle["manifest_path"]).read_text(encoding="utf-8"))
         self.assertNotIn("repo_dir", manifest_doc)
 
-        # PathLike trailing whitespace is preserved through resolution and serialization.
         trailing_repo = make_remote_git_dir(
             self.base_path / "studio_spaced ",
             "https://android.googlesource.com/platform/tools/base",
@@ -1481,7 +1496,6 @@ class ReviewSwarmTest(unittest.TestCase):
         )
         self.assertIn("`studio_bracket`", ws_auditor["brief"])
 
-        # Reloaded JSON manifest (`repo_dir` is `str`) must preserve trailing space.
         self.assertIsInstance(ws_manifest["repo_dir"], str)
         self.assertTrue(ws_manifest["repo_dir"].endswith(" "))
         self.assertEqual(
@@ -1508,7 +1522,6 @@ class ReviewSwarmTest(unittest.TestCase):
             msg=reloaded_stage0,
         )
 
-        # Preloaded non-cwd PathLike in `target_manifest["repo_dir"]` is also preserved.
         ws_prompts = build_specialist_prompts({
             **preloaded,
             "repo_dir": trailing_repo,
@@ -1518,7 +1531,6 @@ class ReviewSwarmTest(unittest.TestCase):
         )
         self.assertIn("`studio_bracket`", ws_prompt)
 
-        # Blank PathLike and blank str in `target_manifest["repo_dir"]` both drop cleanly.
         for label, blank_val in (("pathlike", Path("   ")), ("str", "   ")):
             with self.subTest(blank_repo_dir=label):
                 blank_out = self.base_path / f"blank_{label}_out"
@@ -1589,7 +1601,6 @@ class ReviewSwarmTest(unittest.TestCase):
                 self.assertTrue(Path(persisted).is_absolute(), msg=persisted)
                 self.assertEqual(persisted, os.fspath(studio_base.resolve()))
 
-                # Simulated later workflow execution from an unrelated CWD.
                 with pushd(unrelated_cwd):
                     self.assertEqual(
                         resolve_manifest_commit_dialect(manifest_doc).dialect.value,
@@ -1603,7 +1614,6 @@ class ReviewSwarmTest(unittest.TestCase):
                     )
                     self.assertIn("`studio_bracket`", auditor)
 
-        # Remote gerrit_cl with current-dir relative forms must stay isolated.
         for label, cur_form in (("dot_str", "."), ("dotslash_str", "./"), ("dot_path", Path("."))):
             with self.subTest(isolated=label):
                 out_iso = self.base_path / f"rel_iso_{label}"
@@ -1620,7 +1630,6 @@ class ReviewSwarmTest(unittest.TestCase):
                 )
                 self.assertNotIn("repo_dir", iso_doc)
 
-        # Traversing `..` across a symlink resolves `link/../base` to the real target dir.
         adt_dir = self.base_path / "rel_studio" / "tools" / "adt"
         adt_dir.mkdir(parents=True)
         run_dir = self.base_path / "symlink_run_dir"
@@ -1650,7 +1659,6 @@ class ReviewSwarmTest(unittest.TestCase):
                         "studio_bracket",
                     )
 
-        # Non-gerrit_cl preloaded target omitting repo_dir with repo_dir=None anchors CWD.
         local_preloaded = {
             **base_remote,
             "target_type": "git_commit",
@@ -1676,7 +1684,6 @@ class ReviewSwarmTest(unittest.TestCase):
                 "studio_bracket",
             )
 
-        # Unexpandable ~user / NUL repo_dir raises ValueError before calling git.
         for bad_repo in ("~nosuchuser_999_xyz", "/tmp/bad\x00repo"):
             with self.subTest(bad_repo=bad_repo):
                 with self.assertRaises(ValueError):
@@ -1780,7 +1787,6 @@ class ReviewSwarmTest(unittest.TestCase):
         )
         cache_root = self.base_path / "live_swarm_cache"
 
-        # Plain str, trailing-space str/Path, and non-ASCII trailing-space repo_dir preserve exact names.
         for label, raw_repo, expected_dir in (
             ("str", str(local_repo), local_repo.resolve()),
             ("trailing_space_str", str(spaced_repo), spaced_repo.resolve()),
@@ -1814,7 +1820,6 @@ class ReviewSwarmTest(unittest.TestCase):
                 self.assertIn("`studio_bracket`", auditor["brief"])
                 self.assertIn('dialect="studio_bracket"', auditor["brief"])
 
-        # Direct fetch_git_commit_target + JSON reload round-trip for trailing-space dir.
         fetched = review_swarm.fetch_git_commit_target("HEAD", repo_dir=spaced_repo)
         self.assertEqual(fetched["repo_dir"], str(spaced_repo.resolve()))
         reloaded = json.loads(json.dumps(fetched))
@@ -1823,7 +1828,6 @@ class ReviewSwarmTest(unittest.TestCase):
             "studio_bracket",
         )
 
-        # Blank str and non-str/non-PathLike repo_dir normalize to None cleanly (no AttributeError).
         with pushd(local_repo):
             bad_repo: Any = 123
             for label, raw_repo in (("blank_str", "   "), ("non_path", bad_repo)):
@@ -1858,7 +1862,6 @@ class ReviewSwarmTest(unittest.TestCase):
         })
         self.assertEqual(stage0_clean[0]["findings"], [])
 
-        # Prepare swarm bundle on a live git commit with compact trailers (no IndexError).
         compact_repo = self.base_path / "compact_trailer_repo"
         compact_repo.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init"], cwd=str(compact_repo), check=True, capture_output=True)
@@ -1880,7 +1883,6 @@ class ReviewSwarmTest(unittest.TestCase):
         )
         self.assertEqual(bundle["target_type"], "git_commit")
 
-        # Gerrit /COMMIT_MSG payload offsets bare commit-message lines by the 6 header lines.
         tagged_msg = (
             "feat: Add widget\n\n"
             "Line 3.\nLine 4.\nLine 5.\n\n"

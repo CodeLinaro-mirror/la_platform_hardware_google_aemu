@@ -77,7 +77,6 @@ from commands.gerrit.ui_server import (
 )
 from lib.web_security import MAX_JSON_BODY_BYTES
 
-# Every Gerrit UI API route requires the UI token (see `make_gerrit_ui_handler`).
 _TEST_UI_TOKEN = "gerrit-ui-test-token"
 _AUTH_HEADERS = {"X-Sidecar-Token": _TEST_UI_TOKEN}
 _JSON_AUTH_HEADERS = {"Content-Type": "application/json", **_AUTH_HEADERS}
@@ -111,35 +110,10 @@ def _authed_get(url: str) -> urllib.request.Request:
 
 
 def _resolve_node_bin(test_case: unittest.TestCase | None = None) -> str | None:
-    """Resolves the hermetic Bazel Node binary (or host `node` when run outside Bazel).
+    """Resolves the hermetic Bazel Node binary (or host `node` outside Bazel)."""
+    from testlib.node_runner import resolve_node_bin
 
-    When running under Bazel (`TEST_SRCDIR` set), fails loudly instead of allowing
-    JavaScript unit tests to silently skip.
-    """
-    node_env = os.environ.get("NODE_BIN", "").strip()
-    test_srcdir = os.environ.get("TEST_SRCDIR", "").strip()
-    if node_env:
-        candidates = [node_env]
-        if test_srcdir:
-            rel = node_env[len("external/") :] if node_env.startswith("external/") else node_env
-            candidates.insert(0, os.path.join(test_srcdir, rel))
-            candidates.append(os.path.join(test_srcdir, "_main", node_env))
-        for cand in candidates:
-            if os.path.isfile(cand):
-                return os.path.abspath(cand)
-        if test_case is not None:
-            test_case.fail(
-                f"Failed to resolve hermetic Node binary from NODE_BIN={node_env!r} "
-                f"(TEST_SRCDIR={test_srcdir!r}). Configure toolchains/data with "
-                "`@rules_nodejs//nodejs:current_node_toolchain` in tools/emu-dev-cli/BUILD.bazel."
-            )
-    found = shutil.which("node") or ("/usr/bin/node" if os.path.exists("/usr/bin/node") else None)
-    if not found and test_srcdir and test_case is not None:
-        test_case.fail(
-            "Node binary missing inside Bazel test sandbox; JS tests must not silently skip. "
-            "Ensure `NODE_BIN` is set from `@rules_nodejs//nodejs:current_node_toolchain`."
-        )
-    return found
+    return resolve_node_bin(test_case, fail_under_bazel=True)
 
 
 class GerritUIServerTest(unittest.TestCase):
@@ -210,7 +184,6 @@ class GerritUIServerTest(unittest.TestCase):
 
         self.assertTrue(is_agent_authored_or_uploaded(sample_change))
 
-        # Viewing as Erwin (already gave +2)
         as_erwin = enrich_change_for_ui(sample_change, "jansene@google.com", now_dt=now)
         self.assertTrue(as_erwin["is_agent_cl"])
         self.assertEqual(as_erwin["required_cr2_count"], 2)
@@ -223,12 +196,10 @@ class GerritUIServerTest(unittest.TestCase):
         self.assertEqual(as_erwin["approval_slots"][0]["state"], "done")
         self.assertEqual(as_erwin["approval_slots"][1]["state"], "needed")
 
-        # Viewing as Joshua (has not given +2 yet; 1 of 2 human +2s already given)
         as_joshua = enrich_change_for_ui(sample_change, "joshuaduong@google.com", now_dt=now)
         self.assertFalse(as_joshua["approved_by_viewer"])
         self.assertEqual(as_joshua["approval_slots"][1]["text"], "Needs +2")
 
-        # Agent CL with 0 human +2s collapses to a single "Needs two +2s" slot
         zero_vote_agent_cl = dict(sample_change)
         zero_vote_agent_cl["labels"] = {
             "Code-Review": {
@@ -369,7 +340,6 @@ class GerritUIServerTest(unittest.TestCase):
     def test_detect_viewer_email_defaults_to_logged_in_os_user(self) -> None:
         empty_git = subprocess.CompletedProcess(["git", "config", "user.email"], 1, stdout="", stderr="")
 
-        # 1) $USER resolves to <user>@google.com when AEMU_GERRIT_VIEWER, auth_email, and git config are unset
         with (
             patch.object(GerritUIService, "_detect_auth_email", return_value=""),
             patch("subprocess.run", return_value=empty_git),
@@ -378,7 +348,6 @@ class GerritUIServerTest(unittest.TestCase):
             svc_user = GerritUIService()
             self.assertEqual(svc_user.default_viewer, "jansene@google.com")
 
-        # 2) $USERNAME (including Windows DOMAIN\user) resolves when $USER is unset
         with (
             patch.object(GerritUIService, "_detect_auth_email", return_value=""),
             patch("subprocess.run", return_value=empty_git),
@@ -387,7 +356,6 @@ class GerritUIServerTest(unittest.TestCase):
             svc_win = GerritUIService()
             self.assertEqual(svc_win.default_viewer, "joshuaduong@google.com")
 
-        # 3) getpass.getuser() fallback when neither USER nor USERNAME is in os.environ
         with (
             patch.object(GerritUIService, "_detect_auth_email", return_value=""),
             patch("subprocess.run", return_value=empty_git),
@@ -397,7 +365,6 @@ class GerritUIServerTest(unittest.TestCase):
             svc_getpass = GerritUIService()
             self.assertEqual(svc_getpass.default_viewer, "corakwue@google.com")
 
-        # 4) Agent/bot $USER (e.g. groupagent-* / corpagent-*) is skipped in favor of cpl list owner
         def fake_subprocess_cpl(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
             if cmd[:2] == ["git", "config"]:
                 return empty_git
@@ -420,7 +387,6 @@ class GerritUIServerTest(unittest.TestCase):
             svc_capsule = GerritUIService()
             self.assertEqual(svc_capsule.default_viewer, "jansene@google.com")
 
-        # 5) System/non-LDAP OS user (e.g. root or non-ASCII 测试_🚀_é) does not fall back to joshuaduong@google.com
         for non_ldap_user in ("root", "测试_🚀_é"):
             with (
                 patch.object(GerritUIService, "_detect_auth_email", return_value=""),
@@ -431,7 +397,6 @@ class GerritUIServerTest(unittest.TestCase):
                 svc_none = GerritUIService()
                 self.assertEqual(svc_none.default_viewer, "")
 
-        # 6) Explicit AEMU_GERRIT_VIEWER takes precedence over $USER
         with (
             patch.object(GerritUIService, "_detect_auth_email", return_value=""),
             patch("subprocess.run", return_value=empty_git),
@@ -484,7 +449,6 @@ class GerritUIServerTest(unittest.TestCase):
                     served_html = index_resp.read().decode("utf-8")
                 self.assertIn('"viewer": "jansene@google.com"', served_html)
 
-                # Queue request without explicit viewer param resolves to service.default_viewer ($USER)
                 with urllib.request.urlopen(
                     _authed_get(f"http://127.0.0.1:{port}/api/gerrit/queue?scope=reviewer&fast=1"), timeout=5
                 ) as queue_resp:
@@ -712,7 +676,6 @@ setImmediate(() => {
         self.assertIn("syncSwarmIndicatorsOnly", rendered)
         self.assertIn("pollActiveSwarmStatuses", rendered)
 
-        # Verify session-approved CLs stay approved_by_viewer=True even when Gerrit's search index lags
         stale_change = {
             "_number": 43137863,
             "project": "platform/hardware/generic/goldfish",
@@ -775,14 +738,12 @@ setImmediate(() => {
             self.assertEqual(first_read["completed_specialists"], 0)
             self.assertEqual(first_read["total_specialists"], 2)
 
-            # Rapid re-prepare preserves original started_at timestamp
             write_initial_swarm_status(out_dir, manifest, specs)
             second_read = read_cl_swarm_status(43129850, cache_root=cache_root)
             assert second_read is not None
             self.assertEqual(second_read["started_at"], first_read["started_at"])
             self.assertEqual(second_read["phase"], "preparing")
 
-            # Wave 1 auditing & live per-specialist completion
             status_doc = write_auditing_swarm_status(out_dir, manifest, specs)
             record_specialist_completion(
                 out_dir,
@@ -795,7 +756,6 @@ setImmediate(() => {
             self.assertEqual(mid_read["phase"], "auditing")
             self.assertEqual(mid_read["completed_specialists"], 1)
 
-            # Wave 2 completion
             (out_dir / GERRIT_REVIEW_PAYLOAD_FILENAME).write_text(
                 json.dumps({
                     "message": "1 finding",
@@ -845,7 +805,6 @@ setImmediate(() => {
             self.assertEqual(done_read["total_findings"], 1)
             self.assertTrue(done_read["has_review_payload"])
 
-            # Verify fallback when only review_swarm_metrics.json + gerrit_review_payload.json exist
             (out_dir / "review_swarm_status.json").unlink()
             (out_dir / "review_swarm_metrics.json").write_text(
                 json.dumps({
@@ -868,7 +827,6 @@ setImmediate(() => {
             self.assertEqual(fallback_read["findings"][0]["category"], "commit-msg")
             self.assertIn("测试_🚀_é", fallback_read["findings"][0]["message"])
 
-            # Verify post_swarm_review scopes notify to OWNER
             with patch.object(GerritUIService, "_detect_auth_email", return_value="joshuaduong@google.com"):
                 service = GerritUIService(default_viewer="joshuaduong@google.com")
             posted_cmds: list[list[str]] = []
@@ -1362,7 +1320,6 @@ setImmediate(() => {
         with patch("shutil.which", return_value="/usr/bin/gob-curl"), patch(
             "subprocess.run", side_effect=fake_run
         ):
-            # 1) Vote Code-Review +1 only -> does NOT mark approved_by_viewer (+2)
             r_cr1 = service.cast_batch_vote([43212920], code_review=1)
             self.assertEqual(r_cr1["status"], "ok")
             self.assertEqual(
@@ -1373,7 +1330,6 @@ setImmediate(() => {
             self.assertFalse(q1["changes"][0]["approved_by_viewer"])
             self.assertEqual(q1["changes"][0]["viewer_cr_vote"], 1)
 
-            # 2) Vote Autosubmit +1 standalone without touching Code-Review
             r_as1 = service.cast_batch_vote([43212920], code_review=None, autosubmit=1)
             self.assertEqual(r_as1["status"], "ok")
             self.assertEqual(
@@ -1385,7 +1341,6 @@ setImmediate(() => {
             self.assertTrue(q2["changes"][0]["viewer_autosubmit"])
             self.assertTrue(q2["changes"][0]["autosubmit_enabled"])
 
-            # 3) Vote Code-Review +2 & Autosubmit +1 together
             r_cr2_as = service.cast_batch_vote([43212920], code_review=2, autosubmit=True)
             self.assertEqual(r_cr2_as["status"], "ok")
             self.assertEqual(
@@ -1398,7 +1353,6 @@ setImmediate(() => {
             self.assertEqual(q3["changes"][0]["viewer_cr_vote"], 2)
             self.assertTrue(q3["changes"][0]["viewer_autosubmit"])
 
-            # 4) Clear Autosubmit (0) while keeping Code-Review +2
             r_as0 = service.cast_batch_vote([43212920], code_review=None, autosubmit=0)
             self.assertEqual(r_as0["status"], "ok")
             self.assertEqual(
@@ -1500,7 +1454,6 @@ setImmediate(() => {
         human_policy = ActorPolicy.for_testing(actor_kind=ActorKind.HUMAN)
         auto_policy = ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
 
-        # Fail-closed under restricted human/ambiguous ActorPolicy before subprocess call.
         with patch(
             "clients.chat_service.resolve_actor_policy",
             return_value=human_policy,
@@ -1538,7 +1491,6 @@ setImmediate(() => {
                 ],
             )
 
-            # Reject self-DM, multi-recipient group chat, bot account, and empty message
             with self.assertRaisesRegex(ValueError, "yourself"):
                 service.send_reviewer_chat_dm(43217292, "joshuaduong@google.com", "Self ping")
             with self.assertRaisesRegex(ValueError, "multi-recipient"):
@@ -1548,14 +1500,12 @@ setImmediate(() => {
             with self.assertRaisesRegex(ValueError, "empty"):
                 service.send_reviewer_chat_dm(43217292, "jansene@google.com", "   ")
 
-            # Actionable error when gchat CLI is unavailable
             with patch(
                 "commands.gerrit.services.vote_submit_service._resolve_gchat_cli_bin",
                 return_value=None,
             ), self.assertRaisesRegex(RuntimeError, "Copy Text"):
                 service.send_reviewer_chat_dm(43217292, "jansene@google.com", unicode_msg)
 
-            # Verify HTTP POST /api/gerrit/chat-dm returns 200 on success and 400 on ValueError
             handler_cls = make_gerrit_ui_handler(service, ui_token=_TEST_UI_TOKEN)
             httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
             port = httpd.server_address[1]
@@ -1682,7 +1632,6 @@ setImmediate(() => {
         self.assertEqual(en_passed["presubmit_status"], "passed")
         self.assertEqual(en_passed["presubmit_summary"], "27 passed (2 new)")
 
-        # Check remaining status variants (queued, warning, failed, not_started)
         st_queued = extract_presubmit_status_from_change(
             {"_number": 100, "project": "p/a", "messages": []}, pv_score=0, pr_enabled=True, cur_ps=1
         )
@@ -1959,7 +1908,6 @@ setImmediate(() => {
             self.assertTrue(q_lag["changes"][0]["viewer_presubmit_ready"])
             self.assertEqual(q_lag["changes"][0]["presubmit_status"], "queued")
 
-            # Expire lag window -> TreeHugger finished state is respected without stale override
             service._session_presubmit_voted_at[43234462] = 0.0
             finished_change = {
                 **unstarted_change,
@@ -1974,7 +1922,6 @@ setImmediate(() => {
             self.assertFalse(q_done["changes"][0]["viewer_presubmit_ready"])
             self.assertEqual(q_done["changes"][0]["presubmit_status"], "passed")
 
-            # Verify HTTP POST /api/gerrit/vote with presubmit_ready=0
             handler_cls = make_gerrit_ui_handler(service, ui_token=_TEST_UI_TOKEN)
             httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
             port = httpd.server_address[1]
@@ -2084,7 +2031,6 @@ setImmediate(() => {
             self.assertTrue(stage1["is_partial"])
             self.assertFalse(stage1["from_cache"])
 
-            # Stage 2 reuses the already-complete (<25 CLs) raw Gerrit cache and only resolves uncached bugs!
             stage2 = service.fetch_queue(
                 viewer_email="joshuaduong@google.com",
                 scope="team",
@@ -2098,7 +2044,6 @@ setImmediate(() => {
             self.assertEqual(stage2["changes"][0]["bugs"][0]["priority"], "P1")
             self.assertFalse(stage2["changes"][0]["approved_by_viewer"])
 
-            # Switching viewer on `team` scope reuses `_raw_queue_cache` with zero Gerrit calls
             switched = service.fetch_queue(
                 viewer_email="jansene@google.com",
                 scope="team",
@@ -2109,7 +2054,6 @@ setImmediate(() => {
             self.assertTrue(switched["from_cache"])
             self.assertTrue(switched["changes"][0]["approved_by_viewer"])
 
-            # Even when Gerrit sets `_more_changes: True` at FULL_QUEUE_LIMIT, Stage 2 marks cache full
             service._raw_queue_cache.clear()
             sample_with_more = {**sample_change, "_more_changes": True}
             with patch.object(service.client, "_request_json", return_value=[sample_with_more]) as mock_more:
@@ -2163,13 +2107,11 @@ setImmediate(() => {
             self.assertEqual(mock_patch.call_count, 1)
             self.assertEqual(mock_threads.call_count, 1)
 
-            # Second call within TTL hits `_full_diff_bundle_cache` with 0 Gerrit RPCs
             b2 = service.fetch_commit_diff_bundle(43260002)
             self.assertEqual(b2["files"][0]["file"], "src/测试_🚀_é.cc")
             self.assertEqual(mock_patch.call_count, 1)
             self.assertEqual(mock_threads.call_count, 1)
 
-            # Invalidating CL clears full diff bundle cache
             service._invalidate_cl_caches(["43260002"])
             self.assertEqual(service._full_diff_bundle_cache, {})
 
@@ -2325,7 +2267,6 @@ setImmediate(() => {
             "https://source.corp.google.com/h/googleplex-android/"
             "device/generic/goldfish/+/udc-kiwi-dev:vendor_common.mk",
         )
-        # Non-ASCII Unicode file path encoding
         self.assertEqual(
             build_code_search_file_url(
                 "platform/hardware/generic/goldfish",
@@ -2337,7 +2278,6 @@ setImmediate(() => {
             "platform/superproject/emu-main-next/+/emu-main-next:"
             "hardware/generic/goldfish/emulator/%E6%B5%8B%E8%AF%95_%F0%9F%9A%80_%C3%A9.cc;l=15",
         )
-        # Magic Gerrit pseudo-files return empty string
         self.assertEqual(
             build_code_search_file_url(
                 "platform/hardware/google/aemu", "studio-main", "/COMMIT_MSG"
@@ -2772,7 +2712,6 @@ setImmediate(() => {
                 self.assertEqual(q2["conversation_id"], "conv-qa-2")
                 self.assertNotEqual(q1["conversation_id"], "main-chat-conv")
 
-                # Submitting another question in conv-qa-1 while Turn 1 is thinking MUST fail.
                 with self.assertRaisesRegex(ValueError, "still being processed"):
                     service.ask_agent_about_code(
                         cl_number=43256612,
@@ -2786,7 +2725,6 @@ setImmediate(() => {
                         thread_id="inline-1",
                     )
 
-                # Write answered transcript for conv-qa-1 while conv-qa-2 stays pending.
                 conv1_logs = brain_root / "conv-qa-1" / ".system_generated" / "logs"
                 conv1_logs.mkdir(parents=True, exist_ok=True)
                 (conv1_logs / "transcript_full.jsonl").write_text(
@@ -2812,7 +2750,6 @@ setImmediate(() => {
                 self.assertEqual(by_tid["inline-1"]["function_name"], "SocketManager::Connect")
                 self.assertEqual(by_tid["inline-2"]["status"], "thinking")
 
-                # Now that conv-qa-1 is answered, a follow-up in conv-qa-1 succeeds and locks it again.
                 q1_followup = service.ask_agent_about_code(
                     cl_number=43256612,
                     file_path="emulator/net/socket_测试_🚀_é.cc",
@@ -2880,7 +2817,6 @@ setImmediate(() => {
                     side_effect=scoped_discover,
                 ),
             ):
-                # 1. Start root question, then Modify it while in-flight.
                 initial = service.ask_agent_about_code(
                     cl_number=43256612,
                     file_path="emulator/io/file_测试_🚀_é.cc",
@@ -2907,7 +2843,6 @@ setImmediate(() => {
                 self.assertIn(("CancelCascadeInvocation", {"cascadeId": "conv-mod-1", "killBackgroundTasks": True}), ls_calls)
                 self.assertIn(("DeleteCascadeTrajectory", {"cascadeId": "conv-mod-1"}), ls_calls)
 
-                # 2. Delete the modified 1-turn root question via HTTP handler.
                 handler_cls = make_gerrit_ui_handler(service, ui_token=_TEST_UI_TOKEN)
                 httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
                 port = httpd.server_address[1]
@@ -2933,7 +2868,6 @@ setImmediate(() => {
                     httpd.shutdown()
                     httpd.server_close()
 
-                # 3. Multi-turn conversation: Turn 1 answered, Turn 2 in-flight -> Delete Turn 2 rewinds to Turn 1.
                 t1 = service.ask_agent_about_code(
                     cl_number=43256612,
                     file_path="emulator/io/file_测试_🚀_é.cc",
@@ -2967,7 +2901,6 @@ setImmediate(() => {
                     spawn_new=False,
                     thread_id="inline-multi",
                 )
-                # Simulate Turn 2 written to transcript before user clicks Delete on Turn 2
                 (conv3_logs / "transcript_full.jsonl").write_text(
                     "\n".join([
                         json.dumps({"step_index": 0, "type": "USER_INPUT", "content": t1["prompt"]}),
@@ -3127,7 +3060,6 @@ setImmediate(() => {
             self.assertTrue(normalized["alternatives"][1]["ask_prompt"])
             self.assertTrue(normalized["alternatives"][1]["review_comment_draft"])
 
-            # Verify truncated_fields fallback from transcript.jsonl to transcript_full.jsonl
             brain_root = tmp_path / "brain"
             logs_dir = brain_root / "conv-trunc-1" / ".system_generated" / "logs"
             logs_dir.mkdir(parents=True)
@@ -3236,13 +3168,11 @@ setImmediate(() => {
                 ),
                 patch("commands.gerrit.ai_analysis.fetch_buganizer_context", return_value=""),
             ):
-                # 1. Default GET never auto-triggers an agent run.
                 initial = service.get_ai_analysis(43288888, patchset=2, brain_root=brain_root)
                 self.assertEqual(initial["analysis_status"], "not_analyzed")
                 self.assertIsNone(initial["analysis"])
                 self.assertEqual(spawn_calls, [])
 
-                # 2. Exercise HTTP GET + POST /api/gerrit/ai-analysis on local server.
                 server = ThreadingHTTPServer(("127.0.0.1", 0), make_gerrit_ui_handler(service, ui_token=_TEST_UI_TOKEN))
                 port = server.server_address[1]
                 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -3279,7 +3209,6 @@ setImmediate(() => {
                 self.assertEqual(started["conversation_id"], "conv-intangibles-1")
                 self.assertEqual(len(spawn_calls), 1)
 
-                # Write analyzer transcript and verify get_code_questions() ignores it while get_ai_analysis() resolves it.
                 logs_dir = brain_root / "conv-intangibles-1" / ".system_generated" / "logs"
                 logs_dir.mkdir(parents=True)
                 (logs_dir / "transcript.jsonl").write_text(
@@ -3323,7 +3252,6 @@ setImmediate(() => {
                 self.assertEqual(len(ready["analysis"]["alternatives"]), 1)
                 self.assertTrue((cache_dir / "cl_43288888_ps_2.json").is_file())
 
-                # 3. Cancel cleans up trajectory and resets state to not_analyzed.
                 cancelled = service.trigger_or_cancel_ai_analysis(
                     43288888, action="cancel", patchset=2, brain_root=brain_root
                 )
@@ -3356,7 +3284,7 @@ setImmediate(() => {
         self.assertIn("function renderCommitAiAnalysisPanelHtml(", html)
         self.assertIn("function getInlineItemsForAiAlternative(", html)
         self.assertIn("function openAiAlternativeInComposer(", html)
-        self.assertIn("aiAltCard-${num}-${altId}", html)
+        self.assertIn("aiAltCard-${num}-${rawAltId}", html)
         self.assertIn("Alternative Solution ·", html)
         self.assertNotIn("HARNESS ACTIONS:</span>", html)
         self.assertNotIn("btnAiAssistToggle", html)
@@ -3367,11 +3295,9 @@ setImmediate(() => {
     def test_radar_in_app_navigation_and_details_external_gerrit_pill(self) -> None:
         html = render_static_gerrit_ui_html()
 
-        # 1. Verify details screen header includes CL badge + external Gerrit link.
-        self.assertIn('class="pg-change-number commit-cl-id"', html)
+        self.assertIn('className: "pg-change-number commit-cl-id"', html)
         self.assertIn("Open in Gerrit ↗", html)
 
-        # 2. Execute inline UI script in Node V8 to verify in-app CL selection across gates/filters.
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -3680,7 +3606,7 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
         self.assertIn('id="workspaceSplitter"', html)
         self.assertIn('class="workspace-splitter"', html)
         self.assertIn('id="btnCollapseSidebar"', html)
-        self.assertIn('id="btnExpandSidebar"', html)
+        self.assertIn('id: "btnExpandSidebar"', html)
         self.assertIn("function toggleSidebarCollapsed(", html)
         self.assertIn("function setSidebarWidth(", html)
         self.assertIn("function initWorkspaceSplitter(", html)
@@ -3853,8 +3779,8 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
         self.assertNotIn("function renderCommitQuickVoteRowHtml", html)
         for expected in (
             'class="cl-select-checkbox"',
-            'class="group-select-checkbox"',
-            'id="queueBatchStrip"',
+            'className: "group-select-checkbox"',
+            'id: "queueBatchStrip"',
             "function renderInViewerStagedVoteRowHtml(",
             "function renderBatchModePanelHtml(",
             "renderBatchSubmitButtonHtml(checkedNums)",
@@ -3888,8 +3814,8 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
             "function submitStagedVotes(",
             "function openBatchReviewerComposer(",
             "function submitBatchReviewerAdd(",
-            'id="btnSubmitCl"',
-            'id="btnBatchSubmitCls"',
+            'id: "btnSubmitCl"',
+            'id: "btnBatchSubmitCls"',
             ".btn.btn-submit-cl:not(:disabled)",
             ".btn.btn-submit-cl:disabled:not(.is-submitting)",
             "function computeCommitSubmitTarget(",
@@ -3937,7 +3863,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
         self.assertTrue(enriched_ready["is_submittable"])
         self.assertTrue(enriched_ready["gerrit_submittable"])
 
-        # Authoritative Gerrit submittable=False blocks is_submittable even when CR+2 & PV+2 exist
         blocked_by_gerrit = dict(base_change, submittable=False)
         enriched_blocked = enrich_change_for_ui(
             blocked_by_gerrit, "joshuaduong@google.com", now_dt=now
@@ -3960,7 +3885,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
                     cmd, 0, stdout=")]}'\n" + json.dumps({"status": "MERGED"}), stderr=""
                 )
             if "/43290002/submit" in url:
-                # Sibling CL in same topic already merged atomically by submitWholeTopic
                 return subprocess.CompletedProcess(
                     cmd, 0, stdout="change is merged\n", stderr=""
                 )
@@ -3978,7 +3902,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
             t = threading.Thread(target=httpd.serve_forever, daemon=True)
             t.start()
             try:
-                # 1) Submit topic CLs -> 200 OK, notify=OWNER verified on every gob-curl call
                 req_ok = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/gerrit/submit",
                     data=json.dumps({"cls": [43290001, 43290002]}).encode("utf-8"),
@@ -3998,7 +3921,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
                         {"notify": "OWNER"},
                     )
 
-                # 2) Non-submittable CL -> HTTP 409 with error & fallback cloudtop_cmd
                 req_fail = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/gerrit/submit",
                     data=json.dumps({"cls": [43299999]}).encode("utf-8"),
@@ -4102,7 +4024,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
                 message="   ",
             )
 
-        # Verify gob-curl fallback preserves target patchset revision and notify: OWNER.
         def failing_request_json(*_args, **_kwargs):
             raise RuntimeError("SSO transport unavailable")
 
@@ -4137,7 +4058,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
         self.assertEqual(gob_payload["notify"], "OWNER")
         self.assertTrue(gob_payload["comments"]["a.cc"][0]["unresolved"])
 
-        # Exercise HTTP POST /api/gerrit/reply (200 OK and 400 validation).
         service.client._request_json = fake_request_json  # type: ignore[method-assign]
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_gerrit_ui_handler(service, ui_token=_TEST_UI_TOKEN))
         port = server.server_address[1]
@@ -4219,7 +4139,6 @@ assert.equal(getEl("diffScroll").innerHTML.includes(">43280303</a>"), true);
             return
         script_blocks = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.S)
         main_js = script_blocks[-1]
-        # Strip final startup calls so we can exercise UI functions deterministically in Node VM.
         main_js_body = re.sub(
             r"loadSidebarLayoutPrefs\(\);\s*initWorkspaceSplitter\(\);\s*initDiffCodeSelectionListeners\(\);(?:\s*initPgFileListRangeDragListeners\(\);\s*initPgDashboardRangeDragListeners\(\);\s*initImagePanListeners\(\);)?\s*initApp\(\);\s*$",
             "",
@@ -5024,7 +4943,6 @@ console.log("POLYGERRIT_UI_FORK_OK");
             render_static_gerrit_ui_html,
         )
 
-        # 1. Verify dashboard scope query, CC helper, attention metadata, and WIP filtering.
         q_dash = build_viewer_gerrit_query("joshuaduong@google.com", scope="dashboard")
         self.assertEqual(
             q_dash,
@@ -5124,7 +5042,6 @@ console.log("POLYGERRIT_UI_FORK_OK");
         dash_nums = sorted(c["number"] for c in dash_payload["changes"])
         self.assertEqual(dash_nums, [43320001, 43320002])
 
-        # 2. Verify PolyGerrit Dashboard HTML markers & Node VM DOM partitioning.
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for marker in (
             'class="pg-header-search-wrap"',
@@ -5443,7 +5360,6 @@ console.log("POLYGERRIT_DASHBOARD_UX_OK");
         from commands.gerrit.services.queue_service import enrich_change_for_ui
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Verify submit_type is propagated by enrich_change_for_ui.
         now_dt = datetime(2026, 10, 29, 16, 0, 0, tzinfo=timezone.utc)
         raw_cl = {
             "_number": 43330001,
@@ -5468,7 +5384,6 @@ console.log("POLYGERRIT_DASHBOARD_UX_OK");
         enriched = enrich_change_for_ui(raw_cl, "joshuaduong@google.com", now_dt=now_dt)
         self.assertEqual(enriched["submit_type"], "REBASE_ALWAYS")
 
-        # 2. Verify all Cliff Radar markup, CSS, and JS identifiers are strictly removed.
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for forbidden_radar_token in (
             "cliffRadar",
@@ -5489,7 +5404,6 @@ console.log("POLYGERRIT_DASHBOARD_UX_OK");
                 msg=f"Expected radar token '{forbidden_radar_token}' to be removed from PolyGerrit template",
             )
 
-        # 3. Verify PolyGerrit top section markers exist in template source.
         for required_marker in (
             'id="pgMainHeader" class="pg-main-header"',
             "function renderPgChangeHeaderHtml(c, bundle)",
@@ -5880,7 +5794,6 @@ console.log("POLYGERRIT_CHANGE_VIEW_HEADER_OK");
         from commands.gerrit.services.diff_parser import parse_unified_diff_files
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Verify diff_parser sets file statuses: A (added), D (deleted), R (renamed), M (modified)
         sample_diff = (
             "diff --git a/file_new.cc b/file_new.cc\n"
             "new file mode 100644\n"
@@ -5912,7 +5825,6 @@ console.log("POLYGERRIT_CHANGE_VIEW_HEADER_OK");
         self.assertEqual(parsed_files[2]["status"], "R")
         self.assertEqual(parsed_files[3]["status"], "M")
 
-        # 2. Verify PolyGerrit HTML template contains the file list & reviewed functions
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for expected_token in (
             "function renderPgFileListHtml(c, bundle)",
@@ -6158,7 +6070,6 @@ console.log("POLYGERRIT_FILE_LIST_AND_REVIEWED_OK");
         )
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Verify _enrich_change_messages parses bots, authors, votes, and Unicode
         raw_msgs = [
             {
                 "id": "msg_001",
@@ -6188,23 +6099,19 @@ console.log("POLYGERRIT_FILE_LIST_AND_REVIEWED_OK");
         enriched_msgs = _enrich_change_messages(raw_msgs)
         self.assertEqual(len(enriched_msgs), 3)
 
-        # First message: Treehugger bot
         self.assertTrue(enriched_msgs[0]["is_bot"])
         self.assertEqual(enriched_msgs[0]["patch_set"], 1)
         self.assertEqual(enriched_msgs[0]["author_name"], "Treehugger Robot")
         self.assertEqual(enriched_msgs[0]["summary"], "Uploaded patch set 1.")
 
-        # Second message: Human reviewer with Unicode name
         self.assertFalse(enriched_msgs[1]["is_bot"])
         self.assertEqual(enriched_msgs[1]["author_name"], "Reviewer 测试_🚀_é")
         self.assertEqual(enriched_msgs[1]["summary"], "Looks great to me!")
         self.assertIn("Code-Review+2", enriched_msgs[1]["message"])
 
-        # Third message: autogenerated tag is_bot
         self.assertTrue(enriched_msgs[2]["is_bot"])
         self.assertEqual(enriched_msgs[2]["patch_set"], 2)
 
-        # 2. Verify enrich_change_for_ui propagates messages
         sample_change = {
             "_number": 43330005,
             "change_id": "I43330005",
@@ -6221,7 +6128,6 @@ console.log("POLYGERRIT_FILE_LIST_AND_REVIEWED_OK");
         self.assertIn("messages", en)
         self.assertEqual(len(en["messages"]), 3)
 
-        # 3. Verify static HTML template includes PolyGerrit Change Log components
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -6836,7 +6742,6 @@ console.log("POLYGERRIT_CHANGE_LOG_MESSAGES_OK");
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
         from lib.gerrit_api import GerritClient
 
-        # 1. Verify enrich_change_for_ui extracts patch_sets and patchset_details with Unicode meta
         sample_change = {
             "_number": 43330006,
             "change_id": "I43330006",
@@ -6869,7 +6774,6 @@ console.log("POLYGERRIT_CHANGE_LOG_MESSAGES_OK");
         self.assertEqual(en["patchset_details"][1]["description"], "Address review comments 🚀")
         self.assertEqual(en["patchset_details"][2]["description"], "Fix lint and format é")
 
-        # 2. Verify GerritClient.get_revision_patch supports base parameter
         mock_client = MagicMock(spec=GerritClient)
         mock_client.api_host = "https://android-review.googlesource.com"
         mock_client._request_raw = MagicMock(return_value="--- a/file.txt\n+++ b/file.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n")
@@ -6877,7 +6781,6 @@ console.log("POLYGERRIT_CHANGE_LOG_MESSAGES_OK");
         mock_client._request_raw.assert_called_with("/a/changes/43330006/revisions/3/patch?base=1")
         self.assertIn("+new", patch_text)
 
-        # 3. Verify GerritDiffService.fetch_commit_diff_bundle passes patch_set and base
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             diff_service = GerritDiffService(
                 host="https://android-review.googlesource.com",
@@ -6890,7 +6793,6 @@ console.log("POLYGERRIT_CHANGE_LOG_MESSAGES_OK");
         self.assertEqual(bundle["patch_set"], 2)
         self.assertEqual(bundle["base_patch_set"], "1")
 
-        # 4. Verify static PolyGerrit HTML template tokens
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -7161,7 +7063,6 @@ console.log("POLYGERRIT_PATCHSET_SELECTOR_OK");
         from unittest.mock import MagicMock
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Verify static PolyGerrit HTML template contains draft comment & reply tokens
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -7207,7 +7108,6 @@ console.log("POLYGERRIT_PATCHSET_SELECTOR_OK");
                 msg=f"Expected draft token '{expected_token}' in PolyGerrit HTML template",
             )
 
-        # 2. Verify backend inline comment & reply API handlers support Unicode data (测试_🚀_é)
         mock_service = MagicMock()
         mock_service.post_inline_comment.return_value = {
             "status": "ok",
@@ -7508,8 +7408,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         )
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Test backend queue_service._enrich_submit_requirements logic
-        # 1a. Standard 1-human CL satisfied
         sr_sat = _enrich_submit_requirements(
             change={},
             human_cr2=[{"name": "Alice", "email": "alice@google.com", "short": "alice", "value": 2}],
@@ -7525,7 +7423,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         self.assertEqual(sr_sat[1]["name"], "Presubmit-Verified")
         self.assertEqual(sr_sat[1]["status"], "SATISFIED")
 
-        # 1b. Agent CL requiring 2 human +2 approvals (with only 1 recorded -> UNSATISFIED)
         sr_agent = _enrich_submit_requirements(
             change={"is_agent_cl": True},
             human_cr2=[{"name": "Alice", "email": "alice@google.com", "short": "alice", "value": 2}],
@@ -7538,7 +7435,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         self.assertEqual(sr_agent[0]["status"], "UNSATISFIED")
         self.assertTrue(any("1 more needed" in atom for atom in sr_agent[0]["failing_atoms"]))
 
-        # 1c. Blocked by Code-Review -2
         sr_blocked = _enrich_submit_requirements(
             change={},
             human_cr2=[{"name": "Alice", "email": "alice@google.com", "short": "alice", "value": 2}],
@@ -7551,7 +7447,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         self.assertEqual(sr_blocked[0]["status"], "BLOCKED")
         self.assertTrue(any("-2" in atom for atom in sr_blocked[0]["failing_atoms"]))
 
-        # 1d. Presubmit running and failed
         sr_running = _enrich_submit_requirements(
             change={},
             human_cr2=[],
@@ -7574,7 +7469,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         )
         self.assertEqual(sr_failed[1]["status"], "BLOCKED")
 
-        # 1e. Custom submit requirement from Gerrit API with Unicode data (测试_🚀_é)
         sr_custom = _enrich_submit_requirements(
             change={
                 "submit_requirements": [
@@ -7602,7 +7496,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         self.assertEqual(custom_req["status"], "SATISFIED")
         self.assertIn("测试_🚀_é", custom_req["description"])
 
-        # 1f. enrich_change_for_ui propagates submit_requirements
         enriched = enrich_change_for_ui(
             change={
                 "_number": 43330008,
@@ -7616,7 +7509,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
         self.assertIsInstance(enriched["submit_requirements"], list)
         self.assertGreaterEqual(len(enriched["submit_requirements"]), 2)
 
-        # 2. Verify static PolyGerrit HTML template contains all Submit Requirements tokens
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -7650,7 +7542,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_REPLY_OK");
                 msg=f"Expected Submit Requirements token '{expected_token}' in PolyGerrit HTML template",
             )
 
-        # 3. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -7895,7 +7786,6 @@ vm.runInContext(scriptCode, context);
         import tempfile
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Verify static PolyGerrit HTML template contains all Keyboard Shortcuts tokens
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -7945,7 +7835,6 @@ vm.runInContext(scriptCode, context);
                 msg=f"Expected Keyboard Shortcuts token '{expected_token}' in PolyGerrit HTML template",
             )
 
-        # 2. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -8229,7 +8118,6 @@ vm.runInContext(scriptCode, context);
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Backend: verify _extract_attention_metadata handles structured attention details with Unicode
         now_dt = datetime.datetime(2026, 10, 30, 10, 0, 0, tzinfo=datetime.timezone.utc)
         sample_change = {
             "attention_set": {
@@ -8260,21 +8148,18 @@ vm.runInContext(scriptCode, context);
         self.assertEqual(meta["attention_set_emails"], ["reviewer_unicode@google.com", "tester@google.com"])
         self.assertIn("30m", meta["attention_waiting_display"])
         self.assertEqual(len(meta["attention_set_details"]), 2)
-        # Viewer sorted first
         self.assertTrue(meta["attention_set_details"][0]["is_viewer"])
         self.assertEqual(meta["attention_set_details"][0]["email"], "tester@google.com")
         self.assertFalse(meta["attention_set_details"][1]["is_viewer"])
         self.assertEqual(meta["attention_set_details"][1]["name"], "Reviewer 测试_🚀_é")
         self.assertIn("2h", meta["attention_set_details"][1]["waiting_display"])
 
-        # 2. Backend: verify GerritVoteSubmitService.modify_attention_set for add & remove
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             service = GerritVoteSubmitService(host="https://android-review.googlesource.com")
         service.client = MagicMock()
         service.client._request_json.return_value = {}
         service.fetch_single_enriched_change = MagicMock(return_value={"number": 43330006})
 
-        # Remove attention
         res_remove = service.modify_attention_set(
             cl_number=43330006,
             action="remove",
@@ -8289,7 +8174,6 @@ vm.runInContext(scriptCode, context);
             data={"notify": "OWNER", "reason": "Done reviewing 测试_🚀_é"},
         )
 
-        # Add attention
         res_add = service.modify_attention_set(
             cl_number=43330006,
             action="add",
@@ -8304,7 +8188,6 @@ vm.runInContext(scriptCode, context);
             data={"user": "whollins@google.com", "notify": "OWNER", "reason": "Please take a look"},
         )
 
-        # 3. Static PolyGerrit HTML template tokens verification
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -8343,7 +8226,6 @@ vm.runInContext(scriptCode, context);
                 msg=f"Expected Attention Set token '{expected_token}' in PolyGerrit HTML template",
             )
 
-        # 4. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -8628,14 +8510,12 @@ console.log("POLYGERRIT_ATTENTION_SET_OK");
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Backend: verify GerritVoteSubmitService.rebase_change enforces notify: OWNER
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             service = GerritVoteSubmitService(host="https://android-review.googlesource.com")
         service.client = MagicMock()
         service.client._request_json.return_value = {"_number": 43330008, "status": "NEW"}
         service.fetch_single_enriched_change = MagicMock(return_value={"number": 43330008, "status": "NEW"})
 
-        # Rebase onto parent branch (default)
         res_rebase = service.rebase_change(cl_number=43330008, viewer_email="tester@google.com")
         self.assertEqual(res_rebase["status"], "ok")
         self.assertEqual(res_rebase["action"], "rebase")
@@ -8646,7 +8526,6 @@ console.log("POLYGERRIT_ATTENTION_SET_OK");
             data={"notify": "OWNER"},
         )
 
-        # Rebase with custom base
         service.rebase_change(cl_number=43330008, base="123456", viewer_email="tester@google.com")
         service.client._request_json.assert_called_with(
             "/a/changes/43330008/rebase",
@@ -8654,7 +8533,6 @@ console.log("POLYGERRIT_ATTENTION_SET_OK");
             data={"notify": "OWNER", "base": "123456"},
         )
 
-        # 2. Backend: verify abandon_change and restore_change with Unicode message & notify: OWNER
         res_abandon = service.abandon_change(
             cl_number=43330008,
             message="Abandoning change 测试_🚀_é",
@@ -8681,7 +8559,6 @@ console.log("POLYGERRIT_ATTENTION_SET_OK");
             data={"notify": "OWNER", "message": "Restoring change 测试_🚀_é"},
         )
 
-        # 3. Backend: verify cherry_pick_change with destination, base, Unicode message & notify: OWNER
         res_cp = service.cherry_pick_change(
             cl_number=43330008,
             destination="goog/studio-main",
@@ -8706,7 +8583,6 @@ console.log("POLYGERRIT_ATTENTION_SET_OK");
         with self.assertRaises(ValueError):
             service.cherry_pick_change(cl_number=43330008, destination="")
 
-        # 4. Template: verify static tokens and DOM structure in polygerrit.html
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -8732,7 +8608,6 @@ console.log("POLYGERRIT_ATTENTION_SET_OK");
         self.assertIn("togglePgActiveFileDiffCollapse", html)
         self.assertIn("computePgDownloadCommands", html)
 
-        # 5. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -8939,7 +8814,6 @@ console.log("POLYGERRIT_HEADER_ACTIONS_OK");
             self.assertIn("POLYGERRIT_HEADER_ACTIONS_OK", proc.stdout)
 
 
-
 class GerritUIHandlerSecurityTest(unittest.TestCase):
     """Token, Content-Type and body-size checks on the Gerrit UI HTTP handler."""
 
@@ -9127,7 +9001,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         service.restore_change.return_value = {"status": "ok", "cl": "43330008"}
         headers = {"Content-Type": "application/json"}
 
-        # /api/gerrit/rebase
         st, _ = self.request(
             f"{base}/api/gerrit/rebase",
             "secret-token",
@@ -9137,7 +9010,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         self.assertEqual(st, 200)
         service.rebase_change.assert_called_once_with(cl_number=43330008, base="999", viewer_email=None)
 
-        # /api/gerrit/abandon
         st, _ = self.request(
             f"{base}/api/gerrit/abandon",
             "secret-token",
@@ -9147,7 +9019,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         self.assertEqual(st, 200)
         service.abandon_change.assert_called_once_with(cl_number=43330008, message="Done 测试_🚀_é", viewer_email=None)
 
-        # /api/gerrit/restore
         st, _ = self.request(
             f"{base}/api/gerrit/restore",
             "secret-token",
@@ -9157,7 +9028,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         self.assertEqual(st, 200)
         service.restore_change.assert_called_once_with(cl_number=43330008, message="Reopened 测试_🚀_é", viewer_email=None)
 
-        # /api/gerrit/cherry_pick
         service.cherry_pick_change.return_value = {
             "status": "ok",
             "cl": "43330008",
@@ -9185,7 +9055,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             viewer_email=None,
         )
 
-        # /api/gerrit/cherry_pick with topic
         st, _ = self.request(
             f"{base}/api/gerrit/cherry_pick",
             "secret-token",
@@ -9209,7 +9078,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             viewer_email=None,
         )
 
-        # /api/gerrit/cherry-pick with missing destination returns 400
         st, _ = self.request(
             f"{base}/api/gerrit/cherry-pick",
             "secret-token",
@@ -9218,7 +9086,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         )
         self.assertEqual(st, 400)
 
-        # /api/gerrit/revert
         service.revert_change.return_value = {
             "status": "ok",
             "cl": "43330008",
@@ -9244,7 +9111,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             viewer_email=None,
         )
 
-        # /api/gerrit/revert with missing cl returns 400
         st, _ = self.request(
             f"{base}/api/gerrit/revert",
             "secret-token",
@@ -9253,7 +9119,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         )
         self.assertEqual(st, 400)
 
-        # /api/gerrit/follow-up
         service.create_follow_up_change.return_value = {
             "status": "ok",
             "cl": "43330008",
@@ -9287,7 +9152,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             viewer_email=None,
         )
 
-        # /api/gerrit/follow-up with missing branch or subject returns 400
         st, _ = self.request(
             f"{base}/api/gerrit/follow-up",
             "secret-token",
@@ -9309,7 +9173,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         from commands.gerrit.services.diff_parser import GerritDiffService
         import base64
 
-        # 1. Test GerritClient.get_revision_file_content with Unicode
         client = GerritClient(host="https://android-review.googlesource.com")
         unicode_source = "void TestUnicode() {\n  const char* s = \"测试_🚀_é\";\n}\n"
         b64_source = base64.b64encode(unicode_source.encode("utf-8")).decode("ascii")
@@ -9320,7 +9183,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
                 "/a/changes/43330008/revisions/2/files/src%2Ffoo.cc/content"
             )
 
-        # 2. Test GerritDiffService.fetch_file_content with caching
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             diff_svc = GerritDiffService()
         diff_svc.client = client
@@ -9333,12 +9195,10 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             self.assertEqual(data1["lines"], unicode_source.splitlines())
             self.assertEqual(mock_get_content.call_count, 1)
 
-            # Second call should hit the memory cache
             data2 = diff_svc.fetch_file_content("43330008", "src/foo.cc", patch_set=2)
             self.assertEqual(data2["lines"], unicode_source.splitlines())
             self.assertEqual(mock_get_content.call_count, 1)
 
-        # 3. Test HTTP endpoint GET /api/gerrit/file-content
         service, base = self.start(ui_token="secret-token")
         service.fetch_file_content.return_value = {
             "status": "ok",
@@ -9349,7 +9209,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             "lines": unicode_source.splitlines(),
         }
 
-        # Valid request
         req = urllib.request.Request(
             f"{base}/api/gerrit/file-content?cl=43330008&file=src/foo.cc&ps=2",
             headers={"X-Sidecar-Token": "secret-token"},
@@ -9363,14 +9222,12 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
             self.assertEqual(len(data["lines"]), 3)
         service.fetch_file_content.assert_called_once_with("43330008", "src/foo.cc", patch_set="2")
 
-        # Missing 'cl' returns 400
         st_bad, _ = self.request(
             f"{base}/api/gerrit/file-content?file=src/foo.cc",
             "secret-token",
         )
         self.assertEqual(st_bad, 400)
 
-        # Missing 'file' returns 400
         st_bad2, _ = self.request(
             f"{base}/api/gerrit/file-content?cl=43330008",
             "secret-token",
@@ -9387,7 +9244,6 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         from unittest.mock import MagicMock
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Template: verify static tokens and DOM structure in polygerrit.html
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -9412,11 +9268,9 @@ class GerritUIHandlerSecurityTest(unittest.TestCase):
         self.assertIn("renderFileDiffUnifiedHtml", html)
         self.assertIn("data-diff-mode", html)
 
-        # 2. Verify keyboard shortcut cheatsheet includes 'v' for diff view mode toggle
         self.assertIn("Toggle diff view mode (Side-by-side / Unified)", html)
         self.assertIn('e.key === "v"', html)
 
-        # 3. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -9616,7 +9470,6 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # Test enrich_change_for_ui extracts submitted_together
         raw_with_sub = {
             "_number": 43330002,
             "project": "platform/hardware/generic/goldfish",
@@ -9629,7 +9482,6 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertEqual(len(en_sub["submitted_together"]), 2)
         self.assertEqual(en_sub["submitted_together"][0]["subject"], "Base change 测试_🚀_é")
 
-        # 1. Verify static HTML tokens and CSS classes for continuous stack review
         self.assertIn("pg-stack-review-banner", html)
         self.assertIn("pg-stack-review-banner-top", html)
         self.assertIn("pg-stack-review-banner-bottom", html)
@@ -9741,7 +9593,6 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertIn('[data-pg-theme="light"] .pg-btn-subtle-rel.pg-btn-rel-interdiff', html)
         self.assertIn('[data-pg-theme="light"] .pg-rel-interdiff-chip', html)
 
-        # Verify Relation Chain Rebase-on-Parent Action, Outdated Base Detection, and Banners
         self.assertIn("pg-btn-rel-rebase", html)
         self.assertIn(".pg-status-tag.not-current", html)
         self.assertIn("pg-rebase-needed-banner", html)
@@ -9753,7 +9604,6 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertIn("onPgRelationRebaseClick", html)
         self.assertIn("Rebase change on parent branch or stack parent (Alt+U)", html)
 
-        # Verify Relation Chain Stepper navigation and Cherry-picks tab
         self.assertIn("pg-rel-stepper-group", html)
         self.assertIn("btnRelPrevCommit-", html)
         self.assertIn("btnRelNextCommit-", html)
@@ -9782,7 +9632,6 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertIn("btnRelRebaseAll-", html)
         self.assertIn("btnRelCherryPick-", html)
 
-        # Verify Continuous Stack Submit Sequence & Checkpoints dialog, badges, and controls
         self.assertIn("pgStackSequenceBackdrop", html)
         self.assertIn("pg-stack-sequence-dialog", html)
         self.assertIn("pg-stack-seq-hero", html)
@@ -9805,7 +9654,6 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertIn('[data-pg-theme="light"] .pg-stack-seq-step-badge.is-ready', html)
         self.assertIn("Inspect stack submit sequence & checkpoints", html)
 
-        # Verify Cumulative Stack Files Drawer dialog, toolbar, table, and controls
         self.assertIn("pgStackFilesBackdrop", html)
         self.assertIn("pg-stack-files-dialog", html)
         self.assertIn("pg-stack-files-toolbar", html)
@@ -9833,14 +9681,12 @@ console.log("POLYGERRIT_DIFF_VIEW_MODE_AND_SIDE_BY_SIDE_OK");
         self.assertIn("Inspect cumulative stack files & jump to diff", html)
         self.assertIn("Toggle stack interdiff (PS n-1 vs PS n) across all commits in stack", html)
 
-        # 2. Verify keyboard shortcut cheatsheet includes 'Shift+S', 'Shift+[', 'Shift+]', 'Shift+Enter'
         self.assertIn("Toggle Continuous Stack / Whole Stack review", html)
         self.assertIn("Jump to previous commit in stack (Whole Stack mode)", html)
         self.assertIn("Jump to next commit in stack (Whole Stack mode)", html)
         self.assertIn("Toggle active stack commit reviewed (Whole Stack mode)", html)
         self.assertIn('e.key === "S"', html)
 
-        # 3. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -10791,7 +10637,6 @@ console.log("POLYGERRIT_CONTINUOUS_STACK_DIFF_AND_RELATION_CHAIN_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes for context controls
         self.assertIn("pg-context-bar", html)
         self.assertIn("pg-context-controls-inner", html)
         self.assertIn("pg-context-label", html)
@@ -10815,14 +10660,12 @@ console.log("POLYGERRIT_CONTINUOUS_STACK_DIFF_AND_RELATION_CHAIN_OK");
         self.assertIn("restorePgFileDiffHunks", html)
         self.assertIn("togglePgFileContext", html)
 
-        # 2. Verify cheatsheet and keydown registration for Shift+X and Shift+Alt+X
         self.assertIn("Expand all skipped diff context lines", html)
         self.assertIn("Toggle expand / restore all context lines in active file (Shift+Alt+X)", html)
         self.assertIn("Expand context lines below / above on focused context bar (Shift: +50, Alt: +100)", html)
         self.assertIn('e.key === "X"', html)
         self.assertIn('e.shiftKey && e.altKey', html)
 
-        # 3. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -11299,7 +11142,6 @@ state.diffsByCl = {
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes for diff preferences
         self.assertIn("pgDiffPreferencesBackdrop", html)
         self.assertIn("pg-diff-pref-dialog", html)
         self.assertIn("pg-diff-pref-body", html)
@@ -11474,7 +11316,6 @@ state.diffsByCl = {
         self.assertIn("pg-diff-show-ws-errors", html)
         self.assertIn("pg-diff-auto-mark-viewed", html)
 
-        # 2. Verify cheatsheet and keydown registration for comma (,), Alt+D, Shift+Alt+T, Shift+Alt+W, and Alt+= / Alt+- / Alt+0
         self.assertIn("Open diff preferences dialog", html)
         self.assertIn("Toggle show tabs (visual tab markers)", html)
         self.assertIn("Toggle show whitespace errors (trailing whitespace)", html)
@@ -11493,7 +11334,6 @@ state.diffsByCl = {
         self.assertIn("togglePgDiffShowTabs()", html)
         self.assertIn("togglePgDiffShowWhitespaceErrors()", html)
 
-        # 3. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -12161,7 +12001,6 @@ console.log("POLYGERRIT_DIFF_PREFERENCES_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static tokens, CSS classes, and HTML elements
         self.assertIn("pgDiffPrefFontFamilyChips", html)
         self.assertIn("pg-font-family-chip", html)
         self.assertIn("pg-font-family-preset-chips", html)
@@ -12189,7 +12028,6 @@ console.log("POLYGERRIT_DIFF_PREFERENCES_OK");
         self.assertIn("syncPgDiffIgnoreWsChips", html)
         self.assertIn("applyPgDiffIgnoreWsPreset", html)
 
-        # 2. Verify dark & light theme styling rules
         self.assertIn(".pg-font-family-preset-chips", html)
         self.assertIn(".pg-color-scheme-preset-chips", html)
         self.assertIn(".pg-context-preset-chips", html)
@@ -12211,7 +12049,6 @@ console.log("POLYGERRIT_DIFF_PREFERENCES_OK");
         self.assertIn('[data-pg-theme="light"] .pg-pref-theme-preview.is-previewing-font', html)
         self.assertIn('[data-pg-theme="light"] .pg-pref-theme-preview.is-previewing-scheme', html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -12558,7 +12395,6 @@ console.log("POLYGERRIT_DIFF_PREFERENCES_HOVER_PREVIEW_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes for File List Filter
         self.assertIn("pg-file-list-header-bar", html)
         self.assertIn("pg-file-filter-wrap", html)
         self.assertIn("pg-file-filter-input", html)
@@ -12616,7 +12452,6 @@ console.log("POLYGERRIT_DIFF_PREFERENCES_HOVER_PREVIEW_OK");
         self.assertIn("Cycle file list status filter", html)
         self.assertIn("Cycle file list extension / type filter", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -13149,7 +12984,6 @@ console.log("POLYGERRIT_FILE_LIST_FILTER_OK");
             parse_unified_diff_files,
         )
 
-        # 1. Verify diff_parser support for owner_approvals with Unicode path (测试_🚀_é)
         sample_diff = (
             "diff --git a/emulator/libs/file/测试_🚀_é.cc b/emulator/libs/file/测试_🚀_é.cc\n"
             "--- a/emulator/libs/file/测试_🚀_é.cc\n"
@@ -13175,7 +13009,6 @@ console.log("POLYGERRIT_FILE_LIST_FILTER_OK");
         self.assertEqual(parsed[0]["owner_status"], "approved")
         self.assertEqual(parsed[1]["owner_status"], "missing")
 
-        # 2. Verify static HTML tokens and CSS classes for Code Owners
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -13195,7 +13028,6 @@ console.log("POLYGERRIT_FILE_LIST_FILTER_OK");
         self.assertIn("Shift", html)
         self.assertIn("Toggle show only files missing code owner approval", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -13457,7 +13289,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
             get_gerrit_ui_template_path,
         )
 
-        # 1. Verify GerritDiffService passes include_resolved=True to get_comment_threads
         mock_client = MagicMock()
         mock_client._request_raw = MagicMock(return_value=b")]}'\n")
         mock_client.get_comment_threads = MagicMock(return_value=[])
@@ -13473,7 +13304,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
             self.assertIn("unresolved_threads", bundle)
             self.assertIn("comment_threads", bundle)
 
-        # 2. Verify static HTML tokens and CSS classes in template
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -13494,7 +13324,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
         self.assertIn("Previous unresolved comment thread", html)
         self.assertIn("Toggle show / hide resolved comments", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -13714,7 +13543,6 @@ console.log("POLYGERRIT_RESOLVED_COMMENTS_OK");
         """Verifies PolyGerrit In-Diff Find Bar, keyword/regex highlighting, and match stepping."""
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Verify static HTML tokens and CSS classes in template
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -13744,7 +13572,6 @@ console.log("POLYGERRIT_RESOLVED_COMMENTS_OK");
         self.assertIn("Find text or regex across diff lines", html)
         self.assertIn("Next search match in diff (Shift+F3 for previous match)", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -14167,7 +13994,6 @@ console.log("POLYGERRIT_DIFF_FIND_BAR_OK");
         """Verifies PolyGerrit Diff File Jump Menu, stepper buttons, search filtering, and active file sync."""
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Verify static HTML tokens and CSS classes in template
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -14197,7 +14023,6 @@ console.log("POLYGERRIT_DIFF_FIND_BAR_OK");
         self.assertIn("function syncPgActiveFileFromScroll", html)
         self.assertIn("Jump to file selector / dropdown", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -14455,7 +14280,6 @@ console.log("POLYGERRIT_DIFF_FILE_JUMP_OK");
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from lib.gerrit_api import GerritClient
 
-        # 1. Backend: verify create_follow_up_change with branch, subject, Unicode, notify: OWNER, base_change, topic, etc.
         client = MagicMock(spec=GerritClient)
         client._request_json.return_value = {
             "id": "emu-test~studio-main~I1234567890abcdef",
@@ -14503,13 +14327,11 @@ console.log("POLYGERRIT_DIFF_FILE_JUMP_OK");
             },
         )
 
-        # Validation errors for empty branch or subject
         with self.assertRaises(ValueError):
             service.create_follow_up_change(cl_number=43330008, branch="", subject="Valid subject")
         with self.assertRaises(ValueError):
             service.create_follow_up_change(cl_number=43330008, branch="master", subject="")
 
-        # 2. Template: verify static tokens and DOM structure in polygerrit.html
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -14530,7 +14352,6 @@ console.log("POLYGERRIT_DIFF_FILE_JUMP_OK");
         self.assertIn("executePgFollowUp", html)
         self.assertIn("setPgFollowUpBranch", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -14755,7 +14576,6 @@ console.log("POLYGERRIT_FOLLOW_UP_DIALOG_OK");
             variant="polygerrit",
         )
 
-        # 1. Static template token checks
         self.assertIn("pg-checks-tab-badge", html)
         self.assertIn("pgTabChecks", html)
         self.assertIn("pgChecksTabPane", html)
@@ -14811,7 +14631,6 @@ console.log("POLYGERRIT_FOLLOW_UP_DIALOG_OK");
         self.assertIn("Shift", html)
         self.assertIn("Toggle between Files and Checks tab", html)
 
-        # 2. Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -15343,7 +15162,6 @@ console.log("POLYGERRIT_CHECKS_TAB_OK");
             if os.path.exists(tf_path):
                 os.remove(tf_path)
 
-        # 3. Backend service and REST API verification for checks rerun
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from commands.gerrit.handlers.ui_handler import _GerritRouteEndpoints, WebRequest
         from unittest.mock import MagicMock
@@ -15401,7 +15219,6 @@ console.log("POLYGERRIT_CHECKS_TAB_OK");
         )
         from lib.gerrit_api import GerritClient
 
-        # 1. Test image and binary path detection with Unicode
         unicode_img = "images/icons/logo_测试_🚀_é.png"
         unicode_webp = "res/drawable/banner_测试_🚀_é.webp"
         unicode_bin = "binaries/native_payload_测试_🚀_é.so"
@@ -15421,7 +15238,6 @@ console.log("POLYGERRIT_CHECKS_TAB_OK");
         self.assertEqual(get_image_mime_type("file.svg"), "image/svg+xml")
         self.assertEqual(get_image_mime_type(unicode_bin), "application/octet-stream")
 
-        # 2. Test parse_unified_diff_files with image and binary diffs
         sample_diff = (
             "diff --git a/images/icons/logo_测试_🚀_é.png b/images/icons/logo_测试_🚀_é.png\n"
             "index 1111111..2222222 100644\n"
@@ -15458,7 +15274,6 @@ console.log("POLYGERRIT_CHECKS_TAB_OK");
         self.assertFalse(code_f["is_image"])
         self.assertFalse(code_f["is_binary"])
 
-        # 3. Test GerritDiffService.fetch_file_content with parent=True for image
         client = GerritClient(host="https://android-review.googlesource.com")
         raw_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
         with patch.object(client, "get_revision_file_content", return_value=raw_png_b64) as mock_get_content:
@@ -15479,7 +15294,6 @@ console.log("POLYGERRIT_CHECKS_TAB_OK");
             self.assertTrue(res_base["is_parent"])
             mock_get_content.assert_called_with("43330030", unicode_img, revision="2", decode_utf8=False, parent=True)
 
-        # 4. Static HTML template tokens
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -15536,7 +15350,6 @@ console.log("POLYGERRIT_CHECKS_TAB_OK");
         self.assertIn("Flip image sides / toggle blink comparator", html)
         self.assertIn("Cycle image diff zoom (Fit, 100%, 200%, 400%) (Alt+Z)", html)
 
-        # 5. Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -15946,7 +15759,6 @@ console.log("POLYGERRIT_IMAGE_VIEWER_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes
         self.assertIn("pg-file-list-sort-controls", html)
         self.assertIn("pg-sort-label", html)
         self.assertIn("pg-file-sort-select", html)
@@ -15993,7 +15805,6 @@ console.log("POLYGERRIT_IMAGE_VIEWER_OK");
         self.assertIn("function onPgFileSizeBadgeKeyDown", html)
         self.assertIn("Cycle file list size / delta tier filter", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -16397,7 +16208,6 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from lib.gerrit_api import GerritClient
 
-        # 1. Backend: verify GerritClient.get_included_in
         client = MagicMock(spec=GerritClient)
         client._request_json.return_value = {
             "branches": ["goog/studio-main", "release/测试_🚀_é", "master"],
@@ -16409,7 +16219,6 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
         self.assertEqual(res_raw["tags"], ["v1.0.0", "tag_测试_🚀_é"])
         client._request_json.assert_called_with("/changes/43330055/in", method="GET")
 
-        # 2. Backend: verify GerritVoteSubmitService.get_included_in with detail, caching, force_refresh, and error handling
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             service = GerritVoteSubmitService(host="https://android-review.googlesource.com")
         client.get_change_detail.return_value = {
@@ -16423,7 +16232,6 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
         }
         service.client = client
 
-        # First call fetches from client and populates cache
         res_svc = service.get_included_in(43330055)
         self.assertEqual(res_svc["status"], "ok")
         self.assertEqual(res_svc["change_status"], "MERGED")
@@ -16432,17 +16240,14 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
         self.assertEqual(res_svc["tags"], ["v1.0.0", "tag_测试_🚀_é"])
         self.assertEqual(client.get_included_in.call_count, 1)
 
-        # Second call returns from cache
         res_cached = service.get_included_in(43330055)
         self.assertEqual(res_cached["branches"], ["goog/studio-main", "release/测试_🚀_é"])
         self.assertEqual(client.get_included_in.call_count, 1)
 
-        # Force refresh bypasses cache
         res_refreshed = service.get_included_in(43330055, force_refresh=True)
         self.assertEqual(res_refreshed["branches"], ["goog/studio-main", "release/测试_🚀_é"])
         self.assertEqual(client.get_included_in.call_count, 2)
 
-        # Error handling returns error status
         client.get_included_in.side_effect = RuntimeError("Gerrit server timeout")
         res_err = service.get_included_in(43330099, force_refresh=True)
         self.assertEqual(res_err["status"], "error")
@@ -16450,11 +16255,10 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
         self.assertEqual(res_err["tags"], [])
         self.assertIn("Gerrit server timeout", res_err["error"])
 
-        # 3. Backend: verify /api/gerrit/included-in endpoint validation
         from commands.gerrit.handlers.ui_handler import _GerritRouteEndpoints
         mock_handler = MagicMock()
         mock_req = MagicMock()
-        mock_req.query_str.return_value = ""  # Missing cl param
+        mock_req.query_str.return_value = ""
         endpoints = _GerritRouteEndpoints(service=service)
         endpoints.get_included_in(mock_handler, mock_req)
         mock_handler.send_json.assert_called_with(
@@ -16462,7 +16266,6 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
             status=400,
         )
 
-        # 4. Template: verify static tokens and DOM structure in polygerrit.html
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -16484,7 +16287,6 @@ console.log("POLYGERRIT_FILE_LIST_SORTING_AND_SIZE_BADGES_OK");
         self.assertIn("copyPgIncludedItem", html)
         self.assertIn("renderPgIncludedInDom", html)
 
-        # 5. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -16706,7 +16508,6 @@ console.log("POLYGERRIT_INCLUDED_IN_DIALOG_OK");
         """Verifies authentic PolyGerrit Copy Links dropdown (<gr-copy-links>) and metadata sidebar Change-Id / Commit rows."""
         from commands.gerrit.services.queue_service import enrich_change_for_ui
 
-        # 1. Backend: verify enrich_change_for_ui extracts explicit and parsed Change-Id, plus current_revision
         explicit_change = {
             "_number": 43330055,
             "project": "platform/hardware/google/aemu",
@@ -16729,7 +16530,6 @@ console.log("POLYGERRIT_INCLUDED_IN_DIALOG_OK");
         self.assertEqual(res_explicit["parent_revision"], "112233445566778899aabbccddeeff0011223344")
         self.assertEqual(res_explicit["parents"], ["112233445566778899aabbccddeeff0011223344"])
 
-        # Fallback parsing Change-Id from commit_message when change_id field is omitted
         fallback_change = {
             "_number": 43330056,
             "project": "platform/hardware/google/aemu",
@@ -16745,7 +16545,6 @@ console.log("POLYGERRIT_INCLUDED_IN_DIALOG_OK");
         self.assertEqual(res_fallback["change_id"], "I9999999999999999999999999999999999999999")
         self.assertEqual(res_fallback["current_revision"], "aabbccddeeff00112233445566778899aabbccdd")
 
-        # 2. Template: verify static tokens and DOM structure in polygerrit.html
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -16781,7 +16580,6 @@ console.log("POLYGERRIT_INCLUDED_IN_DIALOG_OK");
         self.assertIn("pg-btn-meta-download-dialog", html)
         self.assertIn("pg-copy-footer-btn", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -17149,7 +16947,6 @@ console.log("POLYGERRIT_COPY_LINKS_AND_METADATA_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes
         self.assertIn("pg-master-reviewed-cb", html)
         self.assertIn("pg-master-reviewed-label", html)
         self.assertIn("pg-th-reviewed-content", html)
@@ -17163,7 +16960,6 @@ console.log("POLYGERRIT_COPY_LINKS_AND_METADATA_OK");
         self.assertIn("function syncPgMasterReviewedCheckbox", html)
         self.assertIn("function syncPgMarkAllReviewedButton", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -17494,7 +17290,6 @@ console.log("POLYGERRIT_MARK_ALL_REVIEWED_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes
         self.assertIn("pg-btn-toggle-all-comments", html)
         self.assertIn("btnToggleAllCommentsCollapse-", html)
         self.assertIn("is-all-collapsed", html)
@@ -17505,7 +17300,6 @@ console.log("POLYGERRIT_MARK_ALL_REVIEWED_OK");
         self.assertIn("function syncPgAllCommentsCollapseButton", html)
         self.assertIn("function onPgFileCommentsClick", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -17843,7 +17637,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_COMMENTS_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes
         self.assertIn("commit-msg-panel", html)
         self.assertIn("commit-msg-bar", html)
         self.assertIn("commit-msg-fade-overlay", html)
@@ -17864,7 +17657,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_COMMENTS_OK");
         self.assertIn("function copyCommitMessage", html)
         self.assertIn("function scrollToCommitMessageBox", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -18220,7 +18012,6 @@ console.log("POLYGERRIT_COMMIT_MSG_BOX_AND_PREVIEW_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes
         self.assertIn("pg-btn-discard-all-drafts", html)
         self.assertIn("btnDiscardAllDrafts-", html)
         self.assertIn("btnDiscardAllDraftsFooter", html)
@@ -18238,7 +18029,6 @@ console.log("POLYGERRIT_COMMIT_MSG_BOX_AND_PREVIEW_OK");
         self.assertIn("function syncPgDraftsSummaryChip", html)
         self.assertIn("function navigatePgDraftComment", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -18571,7 +18361,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_BULK_ACTIONS_OK");
             get_gerrit_ui_template_path,
         )
 
-        # 1. Python library unit tests for robot comment detection and thread construction
         raw_robot_comment = {
             "id": "robot-c1",
             "author": {"name": "clang-tidy", "email": "clang-tidy@google.com"},
@@ -18616,7 +18405,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_BULK_ACTIONS_OK");
         self.assertEqual(t_dict["robot_run_id"], "run-456")
         self.assertEqual(t_dict["url"], "https://ci.android.com/sponge/run-456")
 
-        # 2. Verify static HTML tokens and CSS classes
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -18650,7 +18438,6 @@ console.log("POLYGERRIT_DRAFT_COMMENTS_BULK_ACTIONS_OK");
         self.assertIn("function navigatePgRobotComment", html)
         self.assertIn("function onPgFileRobotCommentsClick", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -19226,18 +19013,15 @@ console.log("POLYGERRIT_ROBOT_COMMENTS_OK");
                     script, label=f"{variant}[{idx}]"
                 )
 
-        # Verify the checker catches nested template literals + Unicode cleanly when balanced:
         self._assert_js_syntax_balance_and_top_level_tdz(
             'const label_测试_🚀_é = `row-${items.map(x => `${x.id}`).join(",")}`;',
             label="valid_unicode_template",
         )
-        # Regression 1: stray closing brace `}` after a function body (commit 5ef3039b)
         with self.assertRaisesRegex(AssertionError, r"Unexpected closing '\}'"):
             self._assert_js_syntax_balance_and_top_level_tdz(
                 "function renderPgFileListHtml() {\n  return '<div>测试_🚀_é</div>';\n}\n}\n",
                 label="stray_brace",
             )
-        # Regression 2: top-level `window.X = X` before `const X = ...` TDZ (commit 32ac5041)
         with self.assertRaisesRegex(AssertionError, r"Top-level TDZ ReferenceError: 'PG_IMAGE_EXTENSIONS'"):
             self._assert_js_syntax_balance_and_top_level_tdz(
                 "window.PG_IMAGE_EXTENSIONS = PG_IMAGE_EXTENSIONS;\n"
@@ -19496,7 +19280,6 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes
         self.assertIn("pg-file-view-mode-toggle", html)
         self.assertIn("pg-view-mode-label", html)
         self.assertIn("pg-segmented-ctrl", html)
@@ -19550,11 +19333,9 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
         self.assertIn("window.getPgDirRowEl = getPgDirRowEl", html)
         self.assertIn("window.getPgChildFileRows = getPgChildFileRows", html)
 
-        # 2. Verify keyboard shortcut 'y' and 'Alt+Y' are registered
         self.assertIn('{ keys: ["y"], description: "Toggle file list mode (Tree view / Flat list)" }', html)
         self.assertIn('{ keys: ["Alt", "Y"], description: "Toggle collapse / expand all directories in tree view (Alt+Y)" }', html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -19888,7 +19669,6 @@ console.log("POLY_GERRIT_TREE_VIEW_OK");
             variant="polygerrit",
         )
 
-        # 1. Template token assertions for CSS classes and JS functions
         for token in (
             "pg-attention-hovercard",
             "pg-attn-hover-status",
@@ -19929,7 +19709,6 @@ console.log("POLY_GERRIT_TREE_VIEW_OK");
                 msg=f"Expected token '{token}' in PolyGerrit template",
             )
 
-        # 2. Verify backend _extract_attention_metadata populates actor_name, actor_email, and cross-references history
         from datetime import datetime, timezone
         from commands.gerrit.services.queue_service import _extract_attention_metadata
         now_dt = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -19950,11 +19729,9 @@ console.log("POLY_GERRIT_TREE_VIEW_OK");
         self.assertEqual(res_meta["attention_set_details"][0]["actor_email"], "author@google.com")
         self.assertEqual(res_meta["attention_set_details"][0]["reason"], "Please review patchset 2")
 
-        # 2. Verify Shift+Q keyboard shortcut in cheatsheet
         self.assertIn("Shift", pg_html)
         self.assertIn("Manage attention set", pg_html)
 
-        # 3. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -20288,7 +20065,6 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         from commands.gerrit.handlers.ui_handler import make_gerrit_ui_handler
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Backend GerritClient methods
         mock_client = MagicMock(spec=GerritClient)
         mock_client.save_change_edit_file = MagicMock(return_value={"status": "ok", "change_id": "43330099", "file_path": "test.cc", "bytes": 10})
         mock_client.publish_change_edit = MagicMock(return_value={"status": "ok", "change_id": "43330099", "action": "publish_edit", "notify": "OWNER"})
@@ -20299,7 +20075,6 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         real_client._request_raw = MagicMock(return_value="{}")
         real_client._request_json = MagicMock(return_value={"commit": {"commit": "edit123"}})
 
-        # Test real_client.save_change_edit_file with Unicode
         save_res = real_client.save_change_edit_file("43330099", "emulator/libs/file/测试_🚀_é.cc", "int val = 42;\n")
         self.assertEqual(save_res["status"], "ok")
         self.assertEqual(save_res["change_id"], "43330099")
@@ -20312,7 +20087,6 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         decoded_content = base64.b64decode(call_args[1]["data"]["binary_content"]).decode("utf-8")
         self.assertEqual(decoded_content, "int val = 42;\n")
 
-        # Test real_client.publish_change_edit with mandatory notify: OWNER
         real_client._request_raw.reset_mock()
         pub_res = real_client.publish_change_edit("43330099")
         self.assertEqual(pub_res["status"], "ok")
@@ -20323,7 +20097,6 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         self.assertEqual(pub_call[1]["method"], "POST")
         self.assertEqual(pub_call[1]["data"]["notify"], "OWNER")
 
-        # Test real_client.discard_change_edit
         real_client._request_raw.reset_mock()
         disc_res = real_client.discard_change_edit("43330099")
         self.assertEqual(disc_res["status"], "ok")
@@ -20332,12 +20105,10 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         self.assertIn("/a/changes/43330099/edit", disc_call[0][0])
         self.assertEqual(disc_call[1]["method"], "DELETE")
 
-        # Test real_client.get_change_edit
         edit_res = real_client.get_change_edit("43330099")
         self.assertIsNotNone(edit_res)
         self.assertEqual(edit_res["commit"]["commit"], "edit123")
 
-        # 2. GerritVoteSubmitService integration
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             svc = GerritVoteSubmitService(host="https://android-review.googlesource.com")
         svc.client = mock_client
@@ -20358,15 +20129,12 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         self.assertEqual(svc_get["status"], "ok")
         self.assertTrue(svc_get["has_edit"])
 
-        # Error cases
         with self.assertRaises(ValueError):
             svc.save_change_edit(43330099, "", "code")
 
-        # 3. HTTP handler validations
         handler_cls = make_gerrit_ui_handler(svc, ui_token="test-token")
         self.assertIsNotNone(handler_cls)
 
-        # 4. Template token assertions for CSS classes and JS functions
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com", "subject": "测试_🚀_é"},
             variant="polygerrit",
@@ -20407,10 +20175,8 @@ console.log("POLY_GERRIT_ATTENTION_SET_POLISH_OK");
         ):
             self.assertIn(token, pg_html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # Verify e keyboard shortcut in cheatsheet
         self.assertIn("Edit active file in browser", pg_html)
 
-        # 5. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -20686,7 +20452,6 @@ assert.strictEqual(state.fileEditorState.tabSize, 8, "Tab size should cycle from
         )
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static HTML and CSS class tokens
         static_tokens = [
             "pg-file-comments-cell",
             "pg-file-draft-badge",
@@ -20715,10 +20480,8 @@ assert.strictEqual(state.fileEditorState.tabSize, 8, "Tab size should cycle from
         for token in static_tokens:
             self.assertIn(token, pg_html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # Verify Shift+H keyboard shortcut description in template
         self.assertIn("Toggle filter files with unresolved comments or drafts", pg_html)
 
-        # 2. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -21103,7 +20866,6 @@ console.log("POLY_GERRIT_FILE_LIST_COMMENTS_MARKERS_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens and CSS classes for quick preferences toolbar
         self.assertIn("pg-btn-diff-wrap", html)
         self.assertIn("btnToggleDiffWrap", html)
         self.assertIn("pg-diff-wrap-icon", html)
@@ -21136,7 +20898,6 @@ console.log("POLY_GERRIT_FILE_LIST_COMMENTS_MARKERS_OK");
         self.assertIn("setPgDiffIgnoreWhitespace", html)
         self.assertIn("syncPgDiffToolbarPreferences", html)
 
-        # 2. Verify dark and light theme CSS tokens and word wrap rules
         self.assertIn('.pg-btn-diff-wrap.is-active', html)
         self.assertIn('[data-pg-theme="light"] .pg-btn-diff-wrap', html)
         self.assertIn('.pg-btn-diff-intra.is-active', html)
@@ -21154,7 +20915,6 @@ console.log("POLY_GERRIT_FILE_LIST_COMMENTS_MARKERS_OK");
         self.assertIn('align-self: start !important;', html)
         self.assertIn('.pg-diff-no-wrap .code-line-sbs', html)
 
-        # 3. Verify cheatsheet and keydown registration for keyboard shortcuts w, Alt+D, and Alt+X
         self.assertIn("Toggle diff word wrap (Wrap lines)", html)
         self.assertIn('(e.key === "w" || e.key === "W") && !e.shiftKey', html)
         self.assertIn("Toggle intraline difference highlighting (Shift+Alt+I)", html)
@@ -21162,7 +20922,6 @@ console.log("POLY_GERRIT_FILE_LIST_COMMENTS_MARKERS_OK");
         self.assertIn("Cycle diff context lines (10, 25, 50, 100, Whole file) (Alt+X)", html)
         self.assertIn('(e.key === "x" || e.key === "X") && e.altKey', html)
 
-        # 4. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -21580,11 +21339,9 @@ console.log("POLY_GERRIT_DIFF_TOOLBAR_PREFERENCES_OK");
             },
         }
 
-        # 1. Test backend extraction
         history = _extract_attention_set_history(mock_change, now_dt)
         self.assertGreaterEqual(len(history), 3)
 
-        # Check unicode entry
         unicode_item = next((h for h in history if "测试_🚀_é" in h["name"]), None)
         self.assertIsNotNone(unicode_item, "Should extract Unicode target name")
         self.assertEqual(unicode_item["email"], "test_unicode@google.com")
@@ -21593,23 +21350,19 @@ console.log("POLY_GERRIT_DIFF_TOOLBAR_PREFERENCES_OK");
         self.assertEqual(unicode_item["reason"], "Please verify the Unicode file I/O changes.")
         self.assertEqual(unicode_item["patch_set"], 2)
 
-        # Check remove transition
         remove_item = next((h for h in history if h["operation"] == "remove"), None)
         self.assertIsNotNone(remove_item)
         self.assertEqual(remove_item["name"], "Alice Smith")
         self.assertEqual(remove_item["email"], "alice@google.com")
 
-        # Check active attention fallback
         active_item = next((h for h in history if h["email"] == "charlie@google.com"), None)
         self.assertIsNotNone(active_item)
         self.assertEqual(active_item["reason"], "Reviewer turn pending")
 
-        # Verify integration in _extract_attention_metadata
         meta = _extract_attention_metadata(mock_change, "test_unicode@google.com", now_dt)
         self.assertIn("attention_set_history", meta)
         self.assertEqual(len(meta["attention_set_history"]), len(history))
 
-        # 2. Template token assertions for static HTML & CSS classes
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists())
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -21641,11 +21394,9 @@ console.log("POLY_GERRIT_DIFF_TOOLBAR_PREFERENCES_OK");
         ):
             self.assertIn(token, html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # Verify Shift+B shortcut in cheatsheet
         self.assertIn("Shift", html)
         self.assertIn("Inspect attention set reason history log", html)
 
-        # 3. Headless Node/VM DOM harness testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -21933,7 +21684,6 @@ console.log("POLY_GERRIT_ATTENTION_HISTORY_STREAM_OK");
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Backend Service: rebase_change with allow_conflicts and custom base
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
             service = GerritVoteSubmitService(host="https://android-review.googlesource.com")
         service.client = MagicMock()
@@ -21952,14 +21702,12 @@ console.log("POLY_GERRIT_ATTENTION_HISTORY_STREAM_OK");
             data={"notify": "OWNER", "base": "43330001", "allow_conflicts": True, "rebase_chain": True},
         )
 
-        # Fallback when /rebase_chain endpoint fails
         service.client._request_json.side_effect = [Exception("no rebase_chain endpoint"), {"_number": 43330008, "status": "NEW"}]
         res_fallback = service.rebase_change(cl_number=43330008, base="43330001", allow_conflicts=True, rebase_chain=True)
         self.assertEqual(res_fallback["status"], "ok")
         self.assertTrue(res_fallback["rebase_chain"])
         service.client._request_json.side_effect = None
 
-        # 2. Backend Service: cherry_pick_change with destination, base, topic, allow_conflicts, keep_reviewers, and Unicode
         res_cp = service.cherry_pick_change(
             cl_number=43330008,
             destination="goog/studio-main",
@@ -21990,7 +21738,6 @@ console.log("POLY_GERRIT_ATTENTION_HISTORY_STREAM_OK");
             },
         )
 
-        # 3. Static Template: verify DOM tokens and CSS classes
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists())
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -22056,7 +21803,6 @@ console.log("POLY_GERRIT_ATTENTION_HISTORY_STREAM_OK");
         ):
             self.assertIn(token, html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # 4. Headless Node/VM DOM Harness: verify dialog open, relation chain parent detection, and execution
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -22481,7 +22227,6 @@ global.fetch = mockFetchHandler;
             enrich_change_for_ui,
         )
 
-        # 1. Backend Service: _enrich_submit_requirements with expression results, atoms, applicability, override, and Unicode
         raw_sr_list = [
             {
                 "name": "Code-Owners",
@@ -22515,7 +22260,6 @@ global.fetch = mockFetchHandler;
             is_submittable=False,
         )
 
-        # Enriched list should have Code-Owners, synthesized Code-Review, and synthesized Presubmit-Verified
         names = [sr["name"] for sr in enriched_srs]
         self.assertIn("Code-Owners", names)
         self.assertIn("Code-Review", names)
@@ -22532,7 +22276,6 @@ global.fetch = mockFetchHandler;
         self.assertEqual(cr_sr["status"], "UNSATISFIED")
         self.assertIn("Requires 2 human +2", cr_sr["failing_atoms"][0])
 
-        # Test trigger_votes enrichment in enrich_change_for_ui
         mock_raw_cl = {
             "id": "ag%2F43330099",
             "_number": 43330099,
@@ -22554,7 +22297,6 @@ global.fetch = mockFetchHandler;
         self.assertIn("Presubmit-Ready", trigger_names)
         self.assertIn("Autosubmit", trigger_names)
 
-        # 2. Static Template: verify DOM tokens and CSS classes
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists())
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -22583,11 +22325,9 @@ global.fetch = mockFetchHandler;
         ):
             self.assertIn(token, html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # Verify Shift+Z in keyboard shortcuts
         self.assertIn('"Shift", "Z"', html)
         self.assertIn("Inspect submit requirements & submittability audit", html)
 
-        # 3. Headless Node/VM DOM Harness: verify dialog lifecycle, predicate rendering, report copying, and shortcuts
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -22885,7 +22625,6 @@ global.showToast = (msg, isErr) => { lastToast = { msg, isErr }; };
         import tempfile
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Static Template Verification: DOM elements, CSS classes, helper functions, and shortcuts
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists())
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -22936,11 +22675,9 @@ global.showToast = (msg, isErr) => { lastToast = { msg, isErr }; };
         ):
             self.assertIn(token, html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # Verify '*' shortcut registered in cheatsheet
         self.assertIn('"*"', html)
         self.assertIn("Star / unstar selected change", html)
 
-        # 2. Headless Node/VM DOM Harness Verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -23330,7 +23067,6 @@ global.document = {
             if os.path.exists(script_path):
                 os.remove(script_path)
 
-        # 3. Python Service & Enrichment Verification
         from commands.gerrit.services.queue_service import (
             build_viewer_gerrit_query,
             enrich_change_for_ui,
@@ -23338,11 +23074,9 @@ global.document = {
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from unittest.mock import MagicMock
 
-        # Verify build_viewer_gerrit_query for starred scope
         q_starred = build_viewer_gerrit_query("viewer@google.com", scope="starred")
         self.assertEqual(q_starred, "is:starred")
 
-        # Verify enrich_change_for_ui preserves starred & stars (including Unicode subjects)
         raw_starred_cl = {
             "_number": 43299169,
             "subject": "feat(aemu): Unicode 测试_🚀_é support",
@@ -23357,7 +23091,6 @@ global.document = {
         self.assertEqual(enriched["stars"], ["star"])
         self.assertIn("测试_🚀_é", enriched["subject"])
 
-        # Verify modify_star on GerritVoteSubmitService
         from unittest.mock import patch
         mock_client = MagicMock()
         mock_client._request_json.return_value = {}
@@ -23387,7 +23120,6 @@ global.document = {
         import tempfile
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Static Template Verification: DOM elements, CSS classes, helper functions, and shortcuts
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists())
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -23430,11 +23162,9 @@ global.document = {
         ):
             self.assertIn(token, html, msg=f"Expected token '{token}' in PolyGerrit template")
 
-        # Verify 'Shift+Y' shortcut registered in cheatsheet
         self.assertIn('"Shift", "Y"', html)
         self.assertIn("Manage custom dashboard sections & saved searches", html)
 
-        # 2. Headless Node/VM DOM Harness Verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -23806,7 +23536,6 @@ globalThis.showToast = function(msg) {};
         import tempfile
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Static Template Verification: DOM elements, CSS classes, helper functions, and shortcuts
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists())
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -23854,7 +23583,6 @@ globalThis.showToast = function(msg) {};
         ):
             self.assertIn(token, html, f"Expected template to define '{token}'")
 
-        # Verify keyboard shortcuts registered in cheatsheet
         self.assertIn("Next change in dashboard (or next file in change view)", html)
         self.assertIn("Previous change in dashboard (or previous file in change view)", html)
         self.assertIn("Next file in change (advances cursor)", html)
@@ -23865,7 +23593,6 @@ globalThis.showToast = function(msg) {};
         self.assertIn("Extend selection range in file list", html)
         self.assertIn("Navigate file rows in file list", html)
 
-        # 2. Headless Node/VM DOM Harness Verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -24495,7 +24222,6 @@ globalThis.localStorage = mockLocalStorage;
         )
         template_content = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static template token checks
         self.assertIn("function isPgMergeCommit(c, bundle)", template_content)
         self.assertIn("function getPgMergeList(c, bundle)", template_content)
         self.assertIn("function renderMergeListPanelHtml(c, bundle)", template_content)
@@ -24506,7 +24232,6 @@ globalThis.localStorage = mockLocalStorage;
         self.assertIn("merge-list-panel", template_content)
         self.assertIn("merge-list-table", template_content)
 
-        # 2. Extract script body
         script_matches = re.findall(
             r"<script\b[^>]*>(.*?)</script>", template_content, re.DOTALL
         )
@@ -24742,7 +24467,6 @@ console.log("POLYGERRIT_MAGIC_FILES_AND_MERGE_LIST_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static template DOM tokens and CSS classes
         self.assertIn("pg-file-pos-pill", html)
         self.assertIn("pg-diff-nav-group", html)
         self.assertIn("pg-btn-diff-nav", html)
@@ -24758,7 +24482,6 @@ console.log("POLYGERRIT_MAGIC_FILES_AND_MERGE_LIST_OK");
         self.assertIn("window.copyPgFilePath = copyPgFilePath;", html)
         self.assertIn("window.getPgFileOldPath = getPgFileOldPath;", html)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -25040,7 +24763,6 @@ console.log("POLYGERRIT_DIFF_HEADER_NAV_AND_RENAMED_FILES_OK");
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
 
-        # 1. Backend GerritClient.set_commit_message verification
         real_client = GerritClient(host="https://android-review.googlesource.com")
         real_client._request_raw = MagicMock(return_value="{}")
 
@@ -25063,7 +24785,6 @@ console.log("POLYGERRIT_DIFF_HEADER_NAV_AND_RENAMED_FILES_OK");
         self.assertEqual(call_args[1]["data"]["message"], unicode_msg)
         self.assertEqual(call_args[1]["data"]["notify"], "OWNER")
 
-        # 2. Backend GerritVoteSubmitService.save_commit_message verification
         mock_vote_client = MagicMock(spec=GerritClient)
         mock_vote_client.set_commit_message.return_value = {"status": "ok"}
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
@@ -25081,7 +24802,6 @@ console.log("POLYGERRIT_DIFF_HEADER_NAV_AND_RENAMED_FILES_OK");
         with self.assertRaises(ValueError):
             service.save_commit_message(43330099, "   ")
 
-        # 3. Static template DOM tokens, CSS classes, and helper functions
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
@@ -25115,7 +24835,6 @@ console.log("POLYGERRIT_DIFF_HEADER_NAV_AND_RENAMED_FILES_OK");
         self.assertIn("commitMsgPreviewWrap-", html)
         self.assertIn("commitMsgPreviewPane-", html)
 
-        # 4. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js runtime not found; skipping headless DOM harness")
@@ -25428,13 +25147,11 @@ console.log("POLYGERRIT_COMMIT_MESSAGE_INLINE_EDITOR_OK");
            - discardInlineDraftWithConfirm and cancelInlineReplyComposer confirmation.
            - discardAllReplyDialogDraftsWithConfirm renders multi-draft batch list.
         """
-        # 1. Static DOM template assertions
         from commands.gerrit.services.diff_parser import get_gerrit_ui_template_path
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM template assertions
         self.assertIn('id="pgConfirmDiscardBackdrop"', html)
         self.assertIn("pg-confirm-discard-dialog", html)
         self.assertIn('id="pgConfirmDiscardTitle"', html)
@@ -25445,14 +25162,12 @@ console.log("POLYGERRIT_COMMIT_MESSAGE_INLINE_EDITOR_OK");
         self.assertIn('id="pgConfirmDiscardBatchList"', html)
         self.assertIn('id="btnConfirmDiscardAction"', html)
 
-        # 2. Theme CSS assertions
         self.assertIn(".pg-discard-preview-snippet", html)
         self.assertIn('[data-pg-theme="light"] .pg-discard-preview-snippet', html)
         self.assertIn(".pg-discard-batch-list", html)
         self.assertIn(".pg-discard-batch-item", html)
         self.assertIn('[data-pg-theme="light"] .pg-discard-batch-item', html)
 
-        # 3. Static function definitions and exports
         self.assertIn("function openPgConfirmDiscardDialog", html)
         self.assertIn("function closePgConfirmDiscardDialog", html)
         self.assertIn("function executePgConfirmDiscard", html)
@@ -25462,7 +25177,6 @@ console.log("POLYGERRIT_COMMIT_MESSAGE_INLINE_EDITOR_OK");
         self.assertIn("window.openPgConfirmDiscardDialog", html)
         self.assertIn("window.discardReplyDialogDraftWithConfirm", html)
 
-        # 4. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js runtime not found; skipping headless DOM harness")
@@ -25755,7 +25469,6 @@ console.log("POLYGERRIT_CONFIRM_DISCARD_DRAFT_DIALOG_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn('id="btnSaveCodeDraft"', html)
         self.assertIn("saveSelectionDraftFromComposer()", html)
         self.assertIn(".diff-inline-comment.draft-item.is-editing", html)
@@ -25778,7 +25491,6 @@ console.log("POLYGERRIT_CONFIRM_DISCARD_DRAFT_DIALOG_OK");
         self.assertIn("inlineReplyAutosaveBadge-", html)
         self.assertIn('id="composerAutosaveBadge"', html)
 
-        # 2. Static function definitions and exports
         self.assertIn("function editInlineDraftInPlace", html)
         self.assertIn("function saveInlineDraftInPlace", html)
         self.assertIn("function cancelInlineDraftInPlace", html)
@@ -25812,7 +25524,6 @@ console.log("POLYGERRIT_CONFIRM_DISCARD_DRAFT_DIALOG_OK");
         self.assertIn("window.schedulePgComposerDraftAutosave", html)
         self.assertIn("window.flushPgComposerDraftAutosave", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js runtime not found; skipping headless DOM harness")
@@ -26157,7 +25868,6 @@ console.log("POLYGERRIT_INLINE_COMMENT_DRAFT_EDITOR_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn(".pg-thread-nav", html)
         self.assertIn(".pg-thread-pos-pill", html)
         self.assertIn(".pg-btn-thread-nav", html)
@@ -26174,7 +25884,6 @@ console.log("POLYGERRIT_INLINE_COMMENT_DRAFT_EDITOR_OK");
         self.assertIn('"Alt", "N"', html)
         self.assertIn('"Alt", "P"', html)
 
-        # 2. Static function definitions and exports
         self.assertIn("function getPgCommentThreadNavInfo", html)
         self.assertIn("function renderPgCommentThreadNavHtml", html)
         self.assertIn("function navigatePgFileCommentThread", html)
@@ -26188,7 +25897,6 @@ console.log("POLYGERRIT_INLINE_COMMENT_DRAFT_EDITOR_OK");
         self.assertIn("window.onPgCommentThreadKeyDown", html)
         self.assertIn("window.scrollToPgFileHeader", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js runtime not found; skipping headless DOM harness")
@@ -26626,7 +26334,6 @@ console.log("POLYGERRIT_COMMENT_THREAD_NAV_AND_FILE_QUICK_NAV_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn(".pg-file-diff-footer", html)
         self.assertIn(".pg-file-footer-left", html)
         self.assertIn(".pg-file-footer-right", html)
@@ -26636,13 +26343,11 @@ console.log("POLYGERRIT_COMMENT_THREAD_NAV_AND_FILE_QUICK_NAV_OK");
         self.assertIn('[data-pg-theme="light"] .pg-file-diff-footer', html)
         self.assertIn('[data-pg-theme="light"] .pg-file-footer-delta', html)
 
-        # 2. Static function definitions and exports
         self.assertIn("function renderFileDiffBlock", html)
         self.assertIn("function navigatePgFileDiff", html)
         self.assertIn("window.renderFileDiffBlock", html)
         self.assertIn("window.navigatePgFileDiff", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -26907,7 +26612,6 @@ console.log("POLYGERRIT_FILE_DIFF_FOOTER_AND_STACK_NAV_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn(".pg-btn-diff-ln", html)
         self.assertIn(".pg-diff-ln-icon", html)
         self.assertIn(".pg-diff-ln-label", html)
@@ -26923,14 +26627,12 @@ console.log("POLYGERRIT_FILE_DIFF_FOOTER_AND_STACK_NAV_OK");
         self.assertIn(".pg-diff-wrap-lines .ln", html)
         self.assertIn("align-self: start !important;", html)
 
-        # 2. Static function definitions and exports
         self.assertIn("function renderPgDiffLineNumbersButtonHtml", html)
         self.assertIn("function togglePgDiffLineNumbers", html)
         self.assertIn("window.renderPgDiffLineNumbersButtonHtml", html)
         self.assertIn("window.togglePgDiffLineNumbers", html)
         self.assertIn("Toggle diff line numbers visibility (l)", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -27201,7 +26903,6 @@ console.log("POLYGERRIT_DIFF_LINE_NUMBERS_TOGGLE_AND_ALIGNMENT_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn(".pg-btn-comment-file", html)
         self.assertIn(".pg-btn-header-action.pg-btn-comment-file:hover", html)
         self.assertIn('[data-pg-theme="light"] .pg-btn-header-action.pg-btn-comment-file', html)
@@ -27211,14 +26912,12 @@ console.log("POLYGERRIT_DIFF_LINE_NUMBERS_TOGGLE_AND_ALIGNMENT_OK");
         self.assertIn('title="Switch code diff color scheme (Shortcut: Alt+C)"', html)
         self.assertIn("Click or press 'c' to Comment or Ask Agent", html)
 
-        # 2. Static function definitions and exports
         self.assertIn("function triggerPgAddComment", html)
         self.assertIn("window.triggerPgAddComment = triggerPgAddComment;", html)
         self.assertIn("Add new comment on selected lines or focused diff line (c)", html)
         self.assertIn("Cycle diff color scheme (Alt+C)", html)
         self.assertIn("Reply to focused comment thread / Open Reply dialog with comment input focused (r)", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -27598,7 +27297,6 @@ console.log("POLYGERRIT_ADD_COMMENT_SHORTCUT_AND_FILE_HEADER_ACTION_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn('id="pgDownloadMeta"', html)
         self.assertIn('id="pgDownloadRefBadge"', html)
         self.assertIn('id="pgDownloadBranchBadge"', html)
@@ -27633,7 +27331,6 @@ console.log("POLYGERRIT_ADD_COMMENT_SHORTCUT_AND_FILE_HEADER_ACTION_OK");
         self.assertIn('[data-pg-theme="light"] .pg-download-customization-bar', html)
         self.assertIn('[data-pg-theme="light"] .pg-download-branch-input', html)
 
-        # 2. Static function definitions and exports
         self.assertIn("function computePgDownloadCommands", html)
         self.assertIn("function setPgDownloadScheme", html)
         self.assertIn("function cyclePgDownloadScheme", html)
@@ -27662,7 +27359,6 @@ console.log("POLYGERRIT_ADD_COMMENT_SHORTCUT_AND_FILE_HEADER_ACTION_OK");
         self.assertIn("Download patch & checkout commands (d)", html)
         self.assertIn("Cycle download scheme (repo/http/sso/ssh/jj) in Download dialog", html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -28053,7 +27749,6 @@ console.log("POLYGERRIT_DOWNLOAD_DIALOG_AND_PATCH_CONTROLS_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn(".composer-mode-switch", html)
         self.assertIn(".composer-mode-tab", html)
         self.assertIn(".composer-mode-tab:focus-visible", html)
@@ -28068,7 +27763,6 @@ console.log("POLYGERRIT_DOWNLOAD_DIALOG_AND_PATCH_CONTROLS_OK");
         self.assertIn('id="btnComposerTabAsk"', html)
         self.assertIn("onComposerModeTabKeydown", html)
 
-        # 2. Static function definitions & exports
         self.assertIn("function buildCodeSelectionComposerInnerHtml(", html)
         self.assertIn("window.buildCodeSelectionComposerInnerHtml", html)
         self.assertIn("function selectCodeBlockRange(", html)
@@ -28099,13 +27793,11 @@ console.log("POLYGERRIT_DOWNLOAD_DIALOG_AND_PATCH_CONTROLS_OK");
         self.assertIn("function initDiffCodeSelectionListeners(", html)
         self.assertIn("window.initDiffCodeSelectionListeners", html)
 
-        # Keyboard shortcuts cheatsheet entries
         self.assertIn('Switch code composer to Review Comment mode (Alt+1)', html)
         self.assertIn('Switch code composer to Ask Agent mode (Alt+2)', html)
         self.assertIn('Toggle between Comment and Ask Agent modes in code composer (Alt+M or Tab)', html)
         self.assertIn('Toggle between Comment and Ask Agent tabs in code composer (Tab / Shift+Tab)', html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -28650,7 +28342,6 @@ console.log("POLYGERRIT_CODE_COMPOSER_MODES_AND_DBLCLICK_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static DOM & CSS assertions
         self.assertIn("body.is-gutter-dragging", html)
         self.assertIn(".code-line.is-drag-preview", html)
         self.assertIn(".pg-gutter-drag-pill", html)
@@ -28659,7 +28350,6 @@ console.log("POLYGERRIT_CODE_COMPOSER_MODES_AND_DBLCLICK_OK");
         self.assertIn('[data-pg-theme="light"] .pg-gutter-drag-pill', html)
         self.assertIn("Drag across gutter line numbers to select multi-line range", html)
 
-        # 2. Static function definitions & exports
         self.assertIn("function updatePgGutterDragPill(", html)
         self.assertIn("window.updatePgGutterDragPill", html)
         self.assertIn("function removePgGutterDragPill(", html)
@@ -28670,7 +28360,6 @@ console.log("POLYGERRIT_CODE_COMPOSER_MODES_AND_DBLCLICK_OK");
         self.assertIn("window.onDiffLineGutterClick", html)
         self.assertIn("window.initDiffCodeSelectionListeners", html)
 
-        # 3. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -29064,7 +28753,6 @@ console.log("POLYGERRIT_GUTTER_DRAG_TO_SELECT_OK");
             variant="polygerrit",
         )
 
-        # 1. Verify static DOM tokens and CSS classes
         for expected_token in (
             "pg-btn-copy-msg-text",
             "pg-btn-quote-msg",
@@ -29084,7 +28772,6 @@ console.log("POLYGERRIT_GUTTER_DRAG_TO_SELECT_OK");
                 f"Missing expected token in PolyGerrit template: {expected_token}",
             )
 
-        # 2. Verify CSS theme rules
         for css_rule in (
             ".pg-btn-copy-msg-text",
             ".pg-btn-quote-msg",
@@ -29101,7 +28788,6 @@ console.log("POLYGERRIT_GUTTER_DRAG_TO_SELECT_OK");
                 f"Missing expected CSS rule in PolyGerrit template: {css_rule}",
             )
 
-        # 3. Headless Node.js DOM harness execution
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH; skipping headless JS tests")
@@ -29482,8 +29168,6 @@ console.log("POLYGERRIT_MESSAGE_AND_COMMENT_QUOTING_OK");
                 os.remove(script_path)
 
 
-
-
     def test_polygerrit_keyboard_shortcuts_search_filter_highlight_and_categories(self) -> None:
         """Verifies authentic PolyGerrit Keyboard Shortcuts query match highlighting, category chips & badges."""
         import os
@@ -29498,7 +29182,6 @@ console.log("POLYGERRIT_MESSAGE_AND_COMMENT_QUOTING_OK");
             variant="polygerrit",
         )
 
-        # 1. Verify CSS styles for badges, category bar, chips, and highlighting in dark & light themes
         css_tokens = [
             ".pg-shortcuts-match-count",
             '[data-pg-theme="light"] .pg-shortcuts-match-count',
@@ -29521,7 +29204,6 @@ console.log("POLYGERRIT_MESSAGE_AND_COMMENT_QUOTING_OK");
         for token in css_tokens:
             self.assertIn(token, html, msg=f"Expected CSS token '{token}' in PolyGerrit HTML")
 
-        # 2. Verify DOM and JS function signatures
         js_tokens = [
             'id="pgShortcutsMatchCount"',
             'id="pgShortcutsCategoryBar"',
@@ -29773,7 +29455,6 @@ console.log("POLYGERRIT_KEYBOARD_SHORTCUTS_HIGHLIGHT_AND_CATEGORIES_OK");
         from unittest.mock import MagicMock
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Template: verify static tokens and DOM structure in polygerrit.html
         html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -29790,7 +29471,6 @@ console.log("POLYGERRIT_KEYBOARD_SHORTCUTS_HIGHLIGHT_AND_CATEGORIES_OK");
         self.assertIn("window.splitDiffSubtokens = splitDiffSubtokens;", html)
         self.assertIn("window.refineIntralineTokenPair = refineIntralineTokenPair;", html)
 
-        # 2. Headless Node / VM verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -29799,7 +29479,6 @@ console.log("POLYGERRIT_KEYBOARD_SHORTCUTS_HIGHLIGHT_AND_CATEGORIES_OK");
         self.assertTrue(scripts, "No inline script tags found in PolyGerrit HTML template")
         ui_js = "\n".join(scripts)
 
-        # Remove automatic boot calls so headless Node test has full manual control
         for boot_call in (
             "loadSidebarLayoutPrefs();",
             "initWorkspaceSplitter();",
@@ -30005,7 +29684,6 @@ console.log("POLYGERRIT_DIFF_INTRALINE_SUBWORD_REFINEMENT_OK");
         """Verifies authentic PolyGerrit Verified (-1, 0, +1) label voting, reply dialog row, and batch edit."""
         from unittest.mock import MagicMock
 
-        # 1. Backend vote_submit_service verification with Verified label
         with patch.object(
             GerritUIService, "_detect_auth_email", return_value="joshuaduong@google.com"
         ):
@@ -30020,7 +29698,6 @@ console.log("POLYGERRIT_DIFF_INTRALINE_SUBWORD_REFINEMENT_OK");
         with patch("shutil.which", return_value="/usr/bin/gob-curl"), patch(
             "subprocess.run", side_effect=fake_run
         ):
-            # Standalone Verified +1 vote
             res_v1 = service.cast_batch_vote([43380001], code_review=None, verified=1, message="Verified +1 测试_🚀_é")
             self.assertEqual(res_v1["status"], "ok")
             self.assertEqual(
@@ -30032,7 +29709,6 @@ console.log("POLYGERRIT_DIFF_INTRALINE_SUBWORD_REFINEMENT_OK");
                 },
             )
 
-            # Combined Code-Review +2, Verified +1, Presubmit-Ready +1, Autosubmit +1
             res_all = service.cast_batch_vote(
                 [43380001, 43380002],
                 code_review=2,
@@ -30056,7 +29732,6 @@ console.log("POLYGERRIT_DIFF_INTRALINE_SUBWORD_REFINEMENT_OK");
                 },
             )
 
-        # 2. Template static token assertions in gerrit_ui_polygerrit.html
         pg_template_path = os.path.join(
             os.path.dirname(__file__),
             "..",
@@ -30075,7 +29750,6 @@ console.log("POLYGERRIT_DIFF_INTRALINE_SUBWORD_REFINEMENT_OK");
         self.assertIn("PG_V_SCORE_DESCRIPTIONS", tmpl)
         self.assertIn("Toggle / stage Verified +1 (Alt+V)", tmpl)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("Node.js binary not available for headless DOM tests")
@@ -30258,7 +29932,6 @@ console.log("POLYGERRIT_VERIFIED_LABEL_VOTING_OK");
         )
         tmpl = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify CSS styles for quick reply chips in dark & light themes
         self.assertIn(".pg-reply-quick-section", tmpl)
         self.assertIn(".pg-reply-quick-header", tmpl)
         self.assertIn(".pg-reply-quick-title", tmpl)
@@ -30268,7 +29941,6 @@ console.log("POLYGERRIT_VERIFIED_LABEL_VOTING_OK");
         self.assertIn('[data-pg-theme="light"] .pg-reply-quick-chip', tmpl)
         self.assertIn('[data-pg-theme="light"] .pg-reply-quick-chip.is-active', tmpl)
 
-        # 2. Verify static DOM tokens and presets table
         self.assertIn('aria-label="Quick reply presets"', tmpl)
         self.assertIn("PG_REPLY_QUICK_PRESETS", tmpl)
         self.assertIn("renderPgReplyQuickChipsHtml", tmpl)
@@ -30286,7 +29958,6 @@ console.log("POLYGERRIT_VERIFIED_LABEL_VOTING_OK");
         self.assertIn("Alt+L for LGTM +2", tmpl)
         self.assertIn("Apply quick LGTM +2 preset in Reply dialog (Alt+L)", tmpl)
 
-        # 3. Headless Node/VM DOM harness verification (when node is available)
         node_bin = shutil.which("node")
         if not node_bin:
             return
@@ -30478,7 +30149,6 @@ console.log("POLYGERRIT_REPLY_QUICK_PRESETS_OK");
         )
         tmpl = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify CSS styles for markdown tabs, formatting buttons, and live preview in dark & light themes
         self.assertIn(".pg-reply-message-head-left", tmpl)
         self.assertIn(".pg-reply-message-tabs", tmpl)
         self.assertIn('[data-pg-theme="light"] .pg-reply-message-tabs', tmpl)
@@ -30498,7 +30168,6 @@ console.log("POLYGERRIT_REPLY_QUICK_PRESETS_OK");
         self.assertIn(".pg-reply-md-pre", tmpl)
         self.assertIn(".pg-reply-md-lang", tmpl)
 
-        # 2. Verify static DOM tokens and element IDs
         self.assertIn('id="btnReplyTabEdit"', tmpl)
         self.assertIn('id="btnReplyTabPreview"', tmpl)
         self.assertIn('id="pgReplyMarkdownToolbar"', tmpl)
@@ -30514,14 +30183,12 @@ console.log("POLYGERRIT_REPLY_QUICK_PRESETS_OK");
         self.assertIn('renderPgReplyMessageMarkdownHtml', tmpl)
         self.assertIn('renderPgReplyMessageLivePreview', tmpl)
 
-        # 3. Verify shortcuts registration in cheatsheet
         self.assertIn("Bold text in reply message (**text**)", tmpl)
         self.assertIn("Italic text in reply message (_text_)", tmpl)
         self.assertIn("Inline code in reply message (`code`)", tmpl)
         self.assertIn("Insert link in reply message ([text](url))", tmpl)
         self.assertIn("Toggle Edit / Live Preview mode in reply dialog (Alt+P)", tmpl)
 
-        # 4. Headless Node/VM DOM harness verification (when node is available)
         node_bin = shutil.which("node")
         if not node_bin:
             return
@@ -30773,7 +30440,6 @@ console.log("POLYGERRIT_REPLY_MARKDOWN_TOOLBAR_OK");
             render_static_gerrit_ui_html,
         )
 
-        # 1. Verify build_viewer_gerrit_query and fetch_queue for closed scope
         q_closed = build_viewer_gerrit_query("joshuaduong@google.com", scope="closed")
         self.assertEqual(
             q_closed,
@@ -30831,7 +30497,6 @@ console.log("POLYGERRIT_REPLY_MARKDOWN_TOOLBAR_OK");
         closed_nums = sorted(c["number"] for c in closed_payload["changes"])
         self.assertEqual(closed_nums, [43320202, 43320203])
 
-        # 2. Static PolyGerrit HTML assertions
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for token in (
             '<option value="closed">Recently closed</option>',
@@ -30844,7 +30509,6 @@ console.log("POLYGERRIT_REPLY_MARKDOWN_TOOLBAR_OK");
         ):
             self.assertIn(token, pg_html)
 
-        # 3. Headless Node VM DOM testing
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -31118,7 +30782,6 @@ console.log("POLYGERRIT_RECENTLY_CLOSED_OK");
         )
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Backend service assertions for Verified label mappings & summaries
         self.assertEqual(_LABEL_SHORT_NAMES.get("Verified"), "V")
 
         raw_labels = {
@@ -31187,10 +30850,9 @@ console.log("POLYGERRIT_RECENTLY_CLOSED_OK");
         enriched = enrich_change_for_ui(cl_raw, viewer_email="author@google.com", now_dt=now_dt)
         self.assertEqual(enriched.get("verified_score"), 1)
 
-        # 2. Static HTML/CSS assertions on PolyGerrit template
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for expected_token in (
-            '<span class="pg-col-label-center pg-col-v" title="Verified">V</span>',
+            'className: "pg-col-label-center pg-col-v", title: "Verified", children: "V"',
             'class="pg-cell-label pg-col-v"',
             "function getClVerifiedDisplay(c)",
             "function renderPgVVoteBodyHtml(c)",
@@ -31206,7 +30868,6 @@ console.log("POLYGERRIT_RECENTLY_CLOSED_OK");
                 msg=f"Expected token '{expected_token}' to be present in PolyGerrit UI template",
             )
 
-        # 3. Headless Node / VM DOM test harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -31390,7 +31051,6 @@ console.log("POLYGERRIT_VERIFIED_COLUMN_OK");
         from commands.gerrit.services.queue_service import enrich_change_for_ui
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Backend service assertions for hashtags extraction & default
         cl_with_tags = {
             "_number": 43350001,
             "project": "platform/hardware/google/aemu",
@@ -31413,7 +31073,6 @@ console.log("POLYGERRIT_VERIFIED_COLUMN_OK");
         self.assertIn("hashtags", res_empty)
         self.assertEqual(res_empty["hashtags"], [])
 
-        # 2. Static HTML/CSS assertions on PolyGerrit template
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for expected_token in (
             "pg-meta-hashtags-row",
@@ -31450,7 +31109,6 @@ console.log("POLYGERRIT_VERIFIED_COLUMN_OK");
                 msg=f"Expected token '{expected_token}' to be present in PolyGerrit UI template",
             )
 
-        # 3. Headless Node / VM DOM test harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -31659,7 +31317,6 @@ console.log("POLYGERRIT_METADATA_HASHTAGS_OK");
             render_static_gerrit_ui_html,
         )
 
-        # 1. Verify build_viewer_gerrit_query for cc and wip scopes
         q_cc = build_viewer_gerrit_query("joshuaduong@google.com", scope="cc")
         self.assertEqual(
             q_cc,
@@ -31678,7 +31335,6 @@ console.log("POLYGERRIT_METADATA_HASHTAGS_OK");
             "status:open -is:wip cc:joshuaduong@google.com -owner:joshuaduong@google.com -reviewer:joshuaduong@google.com owner:jansene@google.com",
         )
 
-        # 2. Verify fetch_queue backend filtering for cc and wip
         raw_open_rev = {
             "_number": 43330101,
             "project": "platform/hardware/generic/goldfish",
@@ -31731,7 +31387,6 @@ console.log("POLYGERRIT_METADATA_HASHTAGS_OK");
             wip_numbers = [c["number"] for c in res_wip.get("changes", [])]
             self.assertEqual(wip_numbers, [43330103])
 
-        # 3. Static HTML / CSS token assertions
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         for token in (
             '<option value="wip">Work in progress</option>',
@@ -31744,7 +31399,6 @@ console.log("POLYGERRIT_METADATA_HASHTAGS_OK");
         ):
             self.assertIn(token, pg_html)
 
-        # 4. Headless Node.js VM DOM test
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -32019,7 +31673,6 @@ console.log("POLYGERRIT_CC_AND_WIP_SCOPES_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static HTML & CSS token assertions
         for token in (
             ".commit-msg-footer-line",
             ".commit-msg-footer-key",
@@ -32055,7 +31708,6 @@ console.log("POLYGERRIT_CC_AND_WIP_SCOPES_OK");
         ):
             self.assertIn(token, pg_html)
 
-        # 2. Headless Node.js VM DOM test
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -32343,7 +31995,6 @@ console.log("POLYGERRIT_COMMIT_MESSAGE_HYPERLINKS_AND_TRAILERS_OK");
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static HTML/CSS token assertions
         self.assertIn(".ln-add-btn", html)
         self.assertIn(".ln:hover .ln-add-btn", html)
         self.assertIn('[data-pg-theme="light"] .ln-add-btn', html)
@@ -32356,7 +32007,6 @@ console.log("POLYGERRIT_COMMIT_MESSAGE_HYPERLINKS_AND_TRAILERS_OK");
         self.assertIn("window.renderInlineLineCommentsHtml", html)
         self.assertIn("Click line number gutter or '+' to draft inline comment", html)
 
-        # 2. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js runtime not found in environment")
@@ -32794,7 +32444,6 @@ console.log("POLYGERRIT_DIFF_GUTTER_CLICK_TO_DRAFT_AND_SIDE_SELECTION_OK");
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static HTML/CSS/JS token assertions
         self.assertIn("id=\"pgSearchHelpBackdrop\"", html)
         self.assertIn("pg-search-help-dialog", html)
         self.assertIn("pg-search-help-filter-input", html)
@@ -32825,7 +32474,6 @@ console.log("POLYGERRIT_DIFF_GUTTER_CLICK_TO_DRAFT_AND_SIDE_SELECTION_OK");
         self.assertIn("window.copyPgSearchOperator", html)
         self.assertIn("Open Gerrit search operators cheatsheet", html)
 
-        # 2. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js runtime not found in environment")
@@ -33109,7 +32757,6 @@ console.log("POLYGERRIT_SEARCH_OPERATORS_CHEATSHEET_AND_QUERY_PARSER_OK");
         from commands.gerrit.services.queue_service import enrich_change_for_ui
         from lib.gerrit_api import GerritClient
 
-        # 1. Static template and code token assertions
         tpl_path = get_gerrit_ui_template_path("polygerrit")
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
@@ -33133,7 +32780,6 @@ console.log("POLYGERRIT_SEARCH_OPERATORS_CHEATSHEET_AND_QUERY_PARSER_OK");
         self.assertIn("window.syncPgClMergeability = syncPgClMergeability", html)
         self.assertIn("window.refreshPgMergeableStatus = refreshPgMergeableStatus", html)
 
-        # 2. Python backend GerritClient.get_mergeable verification
         client = GerritClient(host="https://mock.gerrit.test")
         with unittest.mock.patch.object(
             client,
@@ -33161,7 +32807,6 @@ console.log("POLYGERRIT_SEARCH_OPERATORS_CHEATSHEET_AND_QUERY_PARSER_OK");
             client.get_change_detail(43330099)
             self.assertIn("o=SUBMIT_REQUIREMENTS", mock_detail.call_args[0][0])
 
-        # 3. Python queue item enrichment and submit requirement verification
         mock_raw_change = {
             "_number": 43330099,
             "change_id": "I4333009943330099433300994333009943330099",
@@ -33186,7 +32831,6 @@ console.log("POLYGERRIT_SEARCH_OPERATORS_CHEATSHEET_AND_QUERY_PARSER_OK");
         self.assertEqual(mergeable_req["status"], "UNSATISFIED")
         self.assertTrue(any("Merge conflict detected" in f for f in mergeable_req["failing_atoms"]))
 
-        # Test change with raw failing submit_requirements detecting conflict
         mock_raw_change_sr = {
             "_number": 43330100,
             "change_id": "I4333010043330100433301004333010043330100",
@@ -33212,7 +32856,6 @@ console.log("POLYGERRIT_SEARCH_OPERATORS_CHEATSHEET_AND_QUERY_PARSER_OK");
         self.assertFalse(item_sr["mergeable"])
         self.assertTrue(item_sr["contains_git_conflicts"])
 
-        # 4. Headless Node / DOM VM assertions
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH")
@@ -33528,7 +33171,6 @@ console.log("POLYGERRIT_MERGE_CONFLICT_STATUS_AND_DETECTION_OK");
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
         from lib.gerrit_api import GerritCommentMessage, GerritCommentThread
 
-        # 1. Backend data model verification
         test_msg = GerritCommentMessage(
             comment_id="c_001",
             author_name="Reviewer 测试_🚀_é",
@@ -34395,7 +34037,6 @@ console.log("POLYGERRIT_BATCH_VOTING_UI_OK");
         from commands.gerrit.services.queue_service import _extract_autosubmit_and_viewer_votes
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Verify backend vote labels construction
         built_labels = GerritVoteSubmitService._build_vote_labels(
             code_review=2,
             autosubmit=True,
@@ -34429,7 +34070,6 @@ console.log("POLYGERRIT_BATCH_VOTING_UI_OK");
         self.assertEqual(built_labels["Trust"], 1)
         self.assertEqual(built_labels["Custom-Label"], 1)
 
-        # 2. Verify backend viewer vote extraction
         sample_change = {
             "labels": {
                 "Code-Review": {"all": [{"email": "reviewer@google.com", "value": 2}]},
@@ -34460,7 +34100,6 @@ console.log("POLYGERRIT_BATCH_VOTING_UI_OK");
         self.assertEqual(vote_meta["viewer_open_source_licensing_vote"], 1)
         self.assertEqual(vote_meta["viewer_trust_vote"], 1)
 
-        # 3. Verify static HTML tokens in PolyGerrit template
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -35099,7 +34738,6 @@ console.log("POLYGERRIT_EXTENDED_VOTING_OPTIONS_PARITY_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens, CSS classes, and UI buttons
         self.assertIn("pg-btn-next-unreviewed", html)
         self.assertIn("pg-unreviewed-pill-count", html)
         self.assertIn("pg-all-reviewed-badge", html)
@@ -35112,7 +34750,6 @@ console.log("POLYGERRIT_EXTENDED_VOTING_OPTIONS_PARITY_OK");
         self.assertIn("next-unreviewed", html)
         self.assertIn("prev-unreviewed", html)
 
-        # 2. Verify cheatsheet and keydown registration for Alt+], Alt+[, Alt+J, Alt+K, Shift+Alt+U
         self.assertIn("Jump to next unreviewed file diff (Alt+])", html)
         self.assertIn("Jump to previous unreviewed file diff (Alt+[)", html)
         self.assertIn("Move file list cursor to next unreviewed file (Alt+J)", html)
@@ -35123,7 +34760,6 @@ console.log("POLYGERRIT_EXTENDED_VOTING_OPTIONS_PARITY_OK");
         self.assertIn('navigatePgUnreviewedFileDiff("next")', html)
         self.assertIn('navigatePgUnreviewedFileDiff("prev")', html)
 
-        # 3. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -35354,7 +34990,6 @@ console.log("POLYGERRIT_UNREVIEWED_NAVIGATION_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens, CSS classes, and UI buttons
         self.assertIn("pg-chunk-active", html)
         self.assertIn("pg-chunk-focused-flash", html)
         self.assertIn("getPgDiffChunks", html)
@@ -35365,7 +35000,6 @@ console.log("POLYGERRIT_UNREVIEWED_NAVIGATION_OK");
         self.assertIn("Previous code diff chunk (skipping comments) (Shift+Alt+P)", html)
         self.assertIn("e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey", html)
 
-        # 2. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -35730,7 +35364,6 @@ console.log("POLYGERRIT_DIFF_CHUNK_NAVIGATION_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens, CSS classes, and UI buttons
         self.assertIn("pg-file-range-bar", html)
         self.assertIn("pg-range-count-label", html)
         self.assertIn("pg-range-anchor-hint", html)
@@ -35753,7 +35386,6 @@ console.log("POLYGERRIT_DIFF_CHUNK_NAVIGATION_OK");
         self.assertIn("window.cancelPgFileListDrag = cancelPgFileListDrag;", html)
         self.assertIn("window.initPgFileListRangeDragListeners = initPgFileListRangeDragListeners;", html)
 
-        # 2. Verify Light Theme CSS for Range Action Bar & Drag Preview
         self.assertIn('[data-pg-theme="light"] .pg-file-range-bar', html)
         self.assertIn('[data-pg-theme="light"] .pg-btn-range-reviewed', html)
         self.assertIn('[data-pg-theme="light"] .pg-btn-range-unreviewed', html)
@@ -35765,14 +35397,12 @@ console.log("POLYGERRIT_DIFF_CHUNK_NAVIGATION_OK");
         self.assertIn(".pg-file-row.is-drag-preview", html)
         self.assertIn('[data-pg-theme="light"] .pg-file-row.is-drag-preview', html)
 
-        # 3. Verify shortcuts registered in cheatsheet
         self.assertIn("Mark range of files reviewed or unreviewed", html)
         self.assertIn("Drag across gutter line numbers to select multi-line range (or across file rows / checkboxes to select files)", html)
         self.assertIn("Extend selection range in file list", html)
         self.assertIn("Mark selected range as unreviewed (u)", html)
         self.assertIn("Clear file list range selection (Esc)", html)
 
-        # 4. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -36076,7 +35706,6 @@ console.log("POLYGERRIT_RANGE_ACTION_BAR_OK");
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static CSS tokens and drag classes
         self.assertIn(".cl-card.is-drag-preview", html)
         self.assertIn(".cl-card.is-range-hover", html)
         self.assertIn("body.is-dashboard-dragging", html)
@@ -36085,7 +35714,6 @@ console.log("POLYGERRIT_RANGE_ACTION_BAR_OK");
         self.assertIn('[data-pg-theme="light"] .cl-card.is-range-hover', html)
         self.assertIn('[data-pg-theme="light"] .pg-dashboard-drag-pill', html)
 
-        # 2. Verify functions and window exports
         self.assertIn("updatePgDashboardDragPill", html)
         self.assertIn("removePgDashboardDragPill", html)
         self.assertIn("clearPgDashboardRangeHover", html)
@@ -36097,11 +35725,9 @@ console.log("POLYGERRIT_RANGE_ACTION_BAR_OK");
         self.assertIn("window.cancelPgDashboardDrag = cancelPgDashboardDrag;", html)
         self.assertIn("window.initPgDashboardRangeDragListeners = initPgDashboardRangeDragListeners;", html)
 
-        # 3. Verify shortcuts in cheatsheet
         self.assertIn("Range select changes for Batch Edit (or drag across rows / checkboxes)", html)
         self.assertIn("Clear file list range selection (Esc)", html)
 
-        # 4. Headless Node/VM DOM harness verification when node is present
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -36364,7 +35990,6 @@ process.exit(0);
         self.assertTrue(tpl_path.exists(), f"PolyGerrit template missing at {tpl_path}")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Verify static HTML tokens, CSS classes, and UI buttons
         self.assertIn("pg-btn-file-mark-next", html)
         self.assertIn("pg-btn-file-footer-mark-next", html)
         self.assertIn("markActiveFileReviewedAndGoToNextUnreviewed", html)
@@ -36372,7 +35997,6 @@ process.exit(0);
         self.assertIn(".pg-btn-file-mark-next", html)
         self.assertIn('[data-pg-theme="light"] .pg-btn-file-mark-next', html)
 
-        # 2. Verify cheat sheet and global shortcut registrations
         self.assertIn("Mark file as reviewed and jump to next unreviewed file (M)", html)
         self.assertIn("Increase diff context lines (Alt+↑)", html)
         self.assertIn("Decrease diff context lines (Alt+↓)", html)
@@ -36380,7 +36004,6 @@ process.exit(0);
         self.assertIn('stepPgDiffContext(1)', html)
         self.assertIn('stepPgDiffContext(-1)', html)
 
-        # 3. Headless Node/VM DOM harness verification
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             return
@@ -36595,7 +36218,6 @@ console.log("POLYGERRIT_MARK_REVIEWED_NEXT_WORKFLOW_OK");
         """Test PolyGerrit Expand all (Shift+I) and Collapse all (Shift+E) buttons, engines, and shortcuts."""
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Assert static tokens in HTML template
         expected_tokens = [
             "function expandAllPgFileDiffs(clNum, patchSet",
             "function collapseAllPgFileDiffs(clNum, patchSet",
@@ -36620,7 +36242,6 @@ console.log("POLYGERRIT_MARK_REVIEWED_NEXT_WORKFLOW_OK");
         for token in expected_tokens:
             self.assertIn(token, pg_html, f"Missing token in polygerrit HTML: {token}")
 
-        # 2. Run headless Node VM test
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not available in environment")
@@ -36814,7 +36435,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_WORKFLOW_OK");
         from unittest.mock import MagicMock
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService, OWNER_NOTIFY_HANDLING
 
-        # 1. Backend set_work_in_progress tests
         mock_client = MagicMock()
         mock_client._request_json.return_value = {"status": "ok"}
         with patch("commands.gerrit.services.diff_parser.GerritClient"):
@@ -36823,7 +36443,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_WORKFLOW_OK");
         service._invalidate_cl_caches = MagicMock()
         service.fetch_single_enriched_change = MagicMock(return_value={"number": 12345, "work_in_progress": True})
 
-        # Test WIP = True
         res_wip = service.set_work_in_progress(12345, work_in_progress=True, message="Refactoring in progress for 测试_🚀_é")
         self.assertEqual(res_wip["status"], "ok")
         self.assertEqual(res_wip["action"], "wip")
@@ -36835,7 +36454,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_WORKFLOW_OK");
             data={"notify": OWNER_NOTIFY_HANDLING, "message": "Refactoring in progress for 测试_🚀_é"},
         )
 
-        # Test WIP = False (Ready for review)
         service.fetch_single_enriched_change.return_value = {"number": 12345, "work_in_progress": False}
         res_ready = service.set_work_in_progress(12345, work_in_progress=False, message="Ready for review 测试_🚀_é")
         self.assertEqual(res_ready["status"], "ok")
@@ -36848,7 +36466,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_WORKFLOW_OK");
             data={"notify": OWNER_NOTIFY_HANDLING, "message": "Ready for review 测试_🚀_é"},
         )
 
-        # 2. Template static token assertions
         html_path = os.path.join(
             os.path.dirname(__file__),
             "..",
@@ -36877,7 +36494,6 @@ console.log("POLYGERRIT_EXPAND_COLLAPSE_ALL_WORKFLOW_OK");
         self.assertIn(".pg-btn-header-action.pg-btn-ready", template)
         self.assertIn("Toggle Work in Progress (WIP) / Ready for review", template)
 
-        # 3. Headless Node DOM harness testing
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH; skipping headless Node test")
@@ -37028,7 +36644,6 @@ executePgSetWip().then(() => {
         )
         template = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static template assertions
         self.assertIn(".pg-status-mini", template)
         self.assertIn(".pg-status-full", template)
         self.assertIn(".pg-mini-size-chip", template)
@@ -37036,7 +36651,6 @@ executePgSetWip().then(() => {
         self.assertIn('data-sidebar-density="mini"', template)
         self.assertIn("pg-mini-size-chip", template)
 
-        # 2. Headless Node DOM harness testing
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH; skipping headless Node test")
@@ -37139,7 +36753,6 @@ console.log("POLYGERRIT_COMPACT_MINI_SIDEBAR_TUNING_OK");
         import tempfile
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Static HTML / CSS token assertions
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -37157,7 +36770,6 @@ console.log("POLYGERRIT_COMPACT_MINI_SIDEBAR_TUNING_OK");
         ):
             self.assertIn(expected_token, pg_html)
 
-        # Assert renderCommitNavButtonsHtml is inside renderCommitHarnessActionsHtml in the harness area
         harness_fn_idx = pg_html.index("function renderCommitHarnessActionsHtml(c, bundle = null)")
         nav_call_idx = pg_html.index("renderCommitNavButtonsHtml()", harness_fn_idx)
         harness_group_idx = pg_html.index('class="harness-group"', harness_fn_idx)
@@ -37165,13 +36777,11 @@ console.log("POLYGERRIT_COMPACT_MINI_SIDEBAR_TUNING_OK");
         harness_toggle_idx = pg_html.index('id="btnHarnessMenuToggle"', harness_group_idx)
         self.assertLess(nav_embed_idx, harness_toggle_idx)
 
-        # Assert renderPgChangeHeaderHtml embeds the harness actions area
         header_fn_idx = pg_html.index("function renderPgChangeHeaderHtml(c, bundle)")
         header_actions_idx = pg_html.index('class="pg-commit-actions commit-sec-actions"', header_fn_idx)
         harness_call_idx = pg_html.index("${renderCommitHarnessActionsHtml(c", header_actions_idx)
         self.assertGreater(harness_call_idx, header_actions_idx)
 
-        # Assert renderCommitNavButtonsHtml is NOT duplicated in diff or checks controls
         files_controls_idx = pg_html.index('id="pgFilesControls-${c.number}"')
         pane_close_idx = pg_html.index('id="pgFilesTabPane-${c.number}"')
         files_controls_slice = pg_html[files_controls_idx:pane_close_idx]
@@ -37182,7 +36792,6 @@ console.log("POLYGERRIT_COMPACT_MINI_SIDEBAR_TUNING_OK");
         checks_slice = pg_html[checks_fn_idx:checks_fn_end]
         self.assertNotIn("${renderCommitNavButtonsHtml()}", checks_slice)
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = None
         for candidate in ("/usr/bin/node", "/usr/local/bin/node", "node"):
             if subprocess.run(["which", candidate], capture_output=True).returncode == 0:
@@ -37381,7 +36990,6 @@ console.log("POLYGERRIT_COMMIT_HEADER_NAV_BUTTONS_OK");
         import tempfile
         from commands.gerrit.ui_server import render_static_gerrit_ui_html
 
-        # 1. Static HTML / CSS token assertions
         pg_html = render_static_gerrit_ui_html(
             initial_payload={"viewer": "tester@google.com"},
             variant="polygerrit",
@@ -37402,20 +37010,17 @@ console.log("POLYGERRIT_COMMIT_HEADER_NAV_BUTTONS_OK");
         ):
             self.assertIn(expected_token, pg_html)
 
-        # Assert renderCommitAemuMapButtonHtml is inside renderCommitHarnessActionsHtml in harness-group
         harness_fn_idx = pg_html.index("function renderCommitHarnessActionsHtml(c, bundle = null)")
         harness_group_idx = pg_html.index('class="harness-group"', harness_fn_idx)
         map_btn_idx = pg_html.index("${aemuMapBtnHtml}", harness_group_idx)
         harness_toggle_idx = pg_html.index('id="btnHarnessMenuToggle"', harness_group_idx)
         self.assertLess(map_btn_idx, harness_toggle_idx, "Architecture Map button must be in same harness-group before dropdown toggle")
 
-        # Assert openAemuMapLink is in harness-drawer alongside openGerritLink
         drawer_idx = pg_html.index('class="harness-drawer"')
         drawer_map_idx = pg_html.index('id="openAemuMapLink"', drawer_idx)
         drawer_gerrit_idx = pg_html.index('id="openGerritLink"', drawer_idx)
         self.assertLess(drawer_map_idx, drawer_gerrit_idx, "openAemuMapLink must sit beside openGerritLink in harness-drawer")
 
-        # 2. Headless Node/VM DOM harness verification
         node_bin = None
         for candidate in ("/usr/bin/node", "/usr/local/bin/node", "node"):
             if subprocess.run(["which", candidate], capture_output=True).returncode == 0:
@@ -37608,7 +37213,6 @@ console.log("POLYGERRIT_ARCHITECTURE_MAP_OK");
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
         for expected_token in (
-            # 1. Workspace responsive breakpoints & container sizing
             "@media (max-width: 1200px)",
             "@media (max-width: 980px)",
             "@media (max-width: 840px)",
@@ -37617,7 +37221,6 @@ console.log("POLYGERRIT_ARCHITECTURE_MAP_OK");
             ".workspace.sidebar-collapsed > .diff-pane",
             ".workspace:not(.sidebar-collapsed) > .queue-pane",
             "container-type: inline-size;",
-            # 2. Top header responsive rules
             "@media (max-width: 1200px)",
             "@media (max-width: 1080px)",
             "@media (max-width: 900px)",
@@ -37626,27 +37229,22 @@ console.log("POLYGERRIT_ARCHITECTURE_MAP_OK");
             "pg-header-btn-text",
             "#btnPgThemeToggle {",
             "max-width: 38px;",
-            # 3. Change header and two-column change info container queries
             "@container (max-width: 1380px)",
             "@container (max-width: 980px)",
             "@container (max-width: 940px)",
             "@container (max-width: 820px)",
             "flex-direction: column !important;",
             "@container (max-width: 520px)",
-            # 4. Tabs bar & controls container queries
             "@container (max-width: 1100px)",
             "@container (max-width: 720px)",
-            # 5. File list header bar & table column compaction container queries
             "@container (max-width: 1180px)",
             "@container (max-width: 850px)",
             "@container (max-width: 580px)",
             "@container (max-width: 440px)",
-            # 6. Checks grid container query
             "@container (max-width: 820px)",
         ):
             self.assertIn(expected_token, pg_html)
 
-        # Headless Node/VM DOM harness verification
         node_bin = None
         for candidate in ("/usr/bin/node", "/usr/local/bin/node", "node"):
             if subprocess.run(["which", candidate], capture_output=True).returncode == 0:
@@ -37851,7 +37449,6 @@ console.log("POLYGERRIT_RESPONSIVE_LAYOUT_OK");
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
         for expected_token in (
-            # 1. Dialog modal elements & structure
             'id="pgCodeOwnersBackdrop"',
             'class="pg-action-dialog pg-code-owners-dialog"',
             'id="pgCodeOwnersTitle"',
@@ -37859,7 +37456,6 @@ console.log("POLYGERRIT_RESPONSIVE_LAYOUT_OK");
             'id="pgCodeOwnersHeaderIcon"',
             'id="pgCodeOwnersBody"',
             'id="pgCodeOwnersFooter"',
-            # 2. CSS classes & styling tokens
             ".pg-code-owners-dialog",
             ".pg-owners-status-banner",
             ".pg-owners-status-banner.status-approved",
@@ -37878,7 +37474,6 @@ console.log("POLYGERRIT_RESPONSIVE_LAYOUT_OK");
             '[data-pg-theme="light"] .pg-owners-rule-box',
             '[data-pg-theme="light"] .pg-owner-item',
             '[data-pg-theme="light"] .pg-btn-add-owner',
-            # 3. JS functions & event handlers
             "function getPgFileOwnerStatus(",
             "function renderPgFileOwnerBadgeHtml(",
             "function openPgCodeOwnersDialog(",
@@ -37894,7 +37489,6 @@ console.log("POLYGERRIT_RESPONSIVE_LAYOUT_OK");
             "function addPgOwnerAsReviewer(",
             "window.openPgCodeOwnersDialog = openPgCodeOwnersDialog;",
             "window.closePgCodeOwnersDialog = closePgCodeOwnersDialog;",
-            # 4. Rich Code Owners Hover Tooltip tokens
             'id="pgOwnerTooltip"',
             'class="pg-owner-tooltip"',
             ".pg-owner-tooltip",
@@ -38232,7 +37826,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
         )
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. CSS rules for hiding left pane and buttons
         for expected_css in (
             ".pg-diff-hide-left",
             ".pg-diff-hide-left .code-table.diff-mode-side-by-side .ln-old",
@@ -38248,7 +37841,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
         ):
             self.assertIn(expected_css, pg_html)
 
-        # 2. Markup elements
         for expected_markup in (
             'id="pgGoToLineBackdrop"',
             'id="pgGoToLineInput"',
@@ -38258,7 +37850,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
         ):
             self.assertIn(expected_markup, pg_html)
 
-        # 3. JS Functions & event handlers
         for expected_token in (
             "function togglePgLeftDiffPane(",
             "function openPgGoToLineModal(",
@@ -38274,7 +37865,6 @@ console.log("POLYGERRIT_CODE_OWNERS_OK");
         ):
             self.assertIn(expected_token, pg_html)
 
-        # 4. Keyboard shortcuts documentation
         self.assertIn("Toggle hide / show left diff pane", pg_html)
         self.assertIn("Go to line number in active file diff", pg_html)
 
@@ -38454,7 +38044,6 @@ console.log("POLYGERRIT_DIFF_LEFT_PANE_GOTO_OK");
         self.assertTrue(os.path.exists(tpl_path), f"Missing template: {tpl_path}")
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static token assertions
         self.assertIn("jumpToPgCommitMessage", pg_html)
         self.assertIn("jumpToPgMergeList", pg_html)
         self.assertIn("window.jumpToPgCommitMessage", pg_html)
@@ -38807,7 +38396,6 @@ console.log("POLYGERRIT_MAGIC_ROWS_NAV_OK");
         self.assertTrue(os.path.exists(tpl_path), f"Missing template: {tpl_path}")
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static token assertions
         self.assertIn(".pg-rel-ps-badge.is-clickable", pg_html)
         self.assertIn(".pg-rel-latest-chip", pg_html)
         self.assertIn(".pg-rel-checked-badge", pg_html)
@@ -39049,7 +38637,6 @@ console.log("POLYGERRIT_RELATION_CHAIN_NAV_OK");
         self.assertTrue(os.path.exists(tpl_path), f"Missing template: {tpl_path}")
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static token assertions
         self.assertIn("getPgCommentAuthors", pg_html)
         self.assertIn("getPgCommentsAuthorFilter", pg_html)
         self.assertIn("setPgCommentsAuthorFilter", pg_html)
@@ -39779,7 +39366,6 @@ console.log("POLYGERRIT_LINE_PERMALINK_OK");
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static CSS token assertions
         self.assertIn(".pg-copy-file-paths-wrap", html)
         self.assertIn(".pg-btn-copy-paths", html)
         self.assertIn(".pg-copy-paths-menu", html)
@@ -39789,17 +39375,14 @@ console.log("POLYGERRIT_LINE_PERMALINK_OK");
         self.assertIn('[data-pg-theme="light"] .pg-btn-copy-paths', html)
         self.assertIn('[data-pg-theme="light"] .pg-copy-paths-menu', html)
 
-        # 2. Static JS functions and DOM IDs
         self.assertIn("function copyPgFilePaths(", html)
         self.assertIn("function closePgCopyFilePathsMenu(", html)
         self.assertIn("function togglePgCopyFilePathsMenu(", html)
         self.assertIn("function renderPgCopyFilePathsDropdownHtml(", html)
         self.assertIn("btnFooterCopyPaths-", html)
 
-        # 3. Shortcut cheatsheet
         self.assertIn("Copy focused file path (p) or all file paths (Shift+P)", html)
 
-        # 4. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js binary not available in test environment")
@@ -40072,7 +39655,6 @@ console.log("POLYGERRIT_COPY_FILE_PATHS_OK");
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static CSS token assertions
         self.assertIn(".pg-file-diff-content", html)
         self.assertIn(".pg-diff-overview-bar", html)
         self.assertIn(".pg-diff-ov-track", html)
@@ -40087,7 +39669,6 @@ console.log("POLYGERRIT_COPY_FILE_PATHS_OK");
         self.assertIn('[data-pg-theme="light"] .pg-diff-ov-thumb', html)
         self.assertIn('[data-pg-theme="light"] .pg-diff-ov-marker.is-unresolved', html)
 
-        # 2. Static JS functions and DOM IDs
         self.assertIn("function buildPgDiffOverviewMarkers(", html)
         self.assertIn("function renderPgDiffOverviewBarHtml(", html)
         self.assertIn("function renderPgDiffOverviewToggleButtonHtml(", html)
@@ -40097,10 +39678,8 @@ console.log("POLYGERRIT_COPY_FILE_PATHS_OK");
         self.assertIn('id="pgDiffPrefShowOverviewBar"', html)
         self.assertIn("btnToggleDiffOverview-", html)
 
-        # 3. Shortcut cheatsheet
         self.assertIn("Toggle diff chunk overview minimap (Shift+Alt+O, or Alt+O in diff)", html)
 
-        # 4. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js binary not available in test environment")
@@ -40393,7 +39972,6 @@ console.log("POLYGERRIT_DIFF_OVERVIEW_BAR_OK");
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static CSS and JS function assertions
         self.assertIn("function isPgDiffNavContext(", html)
         self.assertIn("function navigatePgDiffLine(", html)
         self.assertIn("function stepPgDiffLineSelection(", html)
@@ -40403,7 +39981,6 @@ console.log("POLYGERRIT_DIFF_OVERVIEW_BAR_OK");
         self.assertIn("Navigate diff lines down / up in diff view", html)
         self.assertIn("Extend line selection range down / up in diff view", html)
 
-        # 2. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js binary not available in test environment")
@@ -40791,7 +40368,6 @@ console.log("POLYGERRIT_DIFF_LINE_NAV_AND_SELECTION_OK");
         template_path = get_gerrit_ui_template_path("polygerrit")
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static template CSS and markup assertions
         self.assertIn(".pg-file-status-badge.status-C", html)
         self.assertIn(".pg-status-preset-btn.status-C", html)
         self.assertIn(".pg-file-similarity-pill", html)
@@ -40804,7 +40380,6 @@ console.log("POLYGERRIT_DIFF_LINE_NAV_AND_SELECTION_OK");
         self.assertIn("window.getPgFileSimilarity = getPgFileSimilarity;", html)
         self.assertIn("window.renderPgFileRenamePillHtml = renderPgFileRenamePillHtml;", html)
 
-        # 2. Python backend diff_parser tests for rename, copy, similarity and Unicode
         rename_diff = """diff --git a/emulator/old_测试_🚀_é.cc b/emulator/new_测试_🚀_é.cc
 similarity index 95%
 rename from emulator/old_测试_🚀_é.cc
@@ -40841,7 +40416,6 @@ copy to src/base_copy_测试_🚀_é.h
         self.assertEqual(f_copied["additions"], 0)
         self.assertEqual(f_copied["deletions"], 0)
 
-        # 3. Headless Node/VM DOM harness testing JS helpers, similarity scores, and pure rename notice
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not available in PATH")
@@ -41083,7 +40657,6 @@ console.log("POLYGERRIT_RENAME_AND_COPY_PILLS_OK");
         )
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static assertions for CSS and JS exports
         self.assertIn(".pg-btn-hunk-expand", html)
         self.assertIn(".pg-hunk-btn-group", html)
         self.assertIn("[data-pg-theme=\"light\"] .pg-btn-hunk-expand", html)
@@ -41092,7 +40665,6 @@ console.log("POLYGERRIT_RENAME_AND_COPY_PILLS_OK");
         self.assertIn("window.onPgHunkHeaderKeyDown = onPgHunkHeaderKeyDown;", html)
         self.assertIn('keys: ["▲ +10", "▲ +25", "▲ +50"]', html)
 
-        # 2. Headless Node / VM evaluation
         node_bin = shutil.which("node")
         if not node_bin:
             return
@@ -41287,7 +40859,6 @@ console.log('POLYGERRIT_HUNK_EXPANDERS_OK');
         )
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static CSS and JS token assertions
         self.assertIn(".pg-trailing-context-bar", html)
         self.assertIn('[data-pg-theme="light"] .pg-trailing-context-bar', html)
         self.assertIn(".pg-trailing-eof-badge", html)
@@ -41296,7 +40867,6 @@ console.log('POLYGERRIT_HUNK_EXPANDERS_OK');
         self.assertIn("renderPgTrailingContextControlBarHtml", html)
         self.assertIn("Expand trailing context lines below diff to EOF", html)
 
-        # 2. Python diff_parser assertions for total_lines handling
         from commands.gerrit.services.diff_parser import parse_unified_diff_files
 
         unicode_file = "emulator/libs/file/测试_🚀_é.cc"
@@ -41343,7 +40913,6 @@ console.log('POLYGERRIT_HUNK_EXPANDERS_OK');
         self.assertEqual(deleted_files[0]["status"], "D")
         self.assertEqual(deleted_files[0]["total_lines"], 0)
 
-        # 3. Headless Node/VM DOM harness
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH")
@@ -41516,7 +41085,6 @@ console.log('POLYGERRIT_TRAILING_EXPANDERS_OK');
         )
         html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static CSS and JS assertions
         self.assertIn(".pg-meta-topic-val", html)
         self.assertIn(".pg-topic-chip", html)
         self.assertIn(".pg-btn-add-topic", html)
@@ -41532,7 +41100,6 @@ console.log('POLYGERRIT_TRAILING_EXPANDERS_OK');
         self.assertIn("window.onPgEditTopicKeyDown = onPgEditTopicKeyDown", html)
         self.assertIn("Add or edit topic on change in metadata (Alt+T)", html)
 
-        # 2. Python backend endpoint and service assertions with Unicode topic
         from unittest.mock import MagicMock
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
         from commands.gerrit.handlers.ui_handler import _GerritRouteEndpoints, _build_gerrit_router
@@ -41563,7 +41130,6 @@ console.log('POLYGERRIT_TRAILING_EXPANDERS_OK');
             method="DELETE",
         )
 
-        # Test post_topic route handler
         mock_service = MagicMock()
         mock_service.set_topic.return_value = {"status": "ok", "cl": "2001", "topic": unicode_topic}
         endpoints = _GerritRouteEndpoints(mock_service)
@@ -41580,7 +41146,6 @@ console.log('POLYGERRIT_TRAILING_EXPANDERS_OK');
         router = _build_gerrit_router(mock_service, mock_agent_proxy)
         self.assertIsNotNone(router.resolve_post("/api/gerrit/topic"))
 
-        # 3. Headless Node/VM DOM harness testing
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH")
@@ -41778,7 +41343,6 @@ console.log('POLYGERRIT_TOPIC_EDITING_OK');
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static CSS, JS function, and shortcut assertions
         self.assertIn(".code-line.pg-line-focused .code-side-cell.is-focused-side", html)
         self.assertIn('[data-pg-theme="light"] .code-line.pg-line-focused .code-side-cell.is-focused-side', html)
         self.assertIn("function switchPgDiffSide(", html)
@@ -41786,7 +41350,6 @@ console.log('POLYGERRIT_TOPIC_EDITING_OK');
         self.assertIn("Switch diff side to Base (a / Left) or Revision (b / Right)", html)
         self.assertIn("Switch active diff side (Left / Right) in side-by-side diff", html)
 
-        # 2. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js binary not available in test environment")
@@ -42161,7 +41724,6 @@ console.log("POLYGERRIT_DIFF_SIDE_NAV_OK");
         html = render_static_gerrit_ui_html(variant="polygerrit")
         html = html.replace("__GERRIT_UI_BOOTSTRAP_JSON__", "{}")
 
-        # 1. Static CSS and JS assertions
         self.assertIn(".pg-gutter-comment-badge", html)
         self.assertIn(".pg-gutter-comment-badge.has-unresolved", html)
         self.assertIn(".pg-gutter-comment-badge.has-draft", html)
@@ -42177,7 +41739,6 @@ console.log("POLYGERRIT_DIFF_SIDE_NAV_OK");
         self.assertIn("window.renderPgGutterCommentBadgeHtml = renderPgGutterCommentBadgeHtml;", html)
         self.assertIn("window.onPgGutterCommentBadgeClick = onPgGutterCommentBadgeClick;", html)
 
-        # 2. Headless Node/VM DOM harness
         node_bin = _resolve_node_bin(self)
         if not node_bin:
             self.skipTest("Node.js binary not available in test environment")
@@ -42453,7 +42014,6 @@ console.log("POLYGERRIT_DIFF_GUTTER_COMMENT_MARKERS_OK");
         self.assertTrue(os.path.exists(tpl_path), f"Missing template: {tpl_path}")
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static token assertions
         self.assertIn(".pg-blame-col", pg_html)
         self.assertIn(".code-table.has-blame", pg_html)
         self.assertIn(".pg-btn-file-blame", pg_html)
@@ -42474,7 +42034,6 @@ console.log("POLYGERRIT_DIFF_GUTTER_COMMENT_MARKERS_OK");
         self.assertIn("window.onPgBlameCellMouseEnter", pg_html)
         self.assertIn("window.onPgBlameCellMouseLeave", pg_html)
 
-        # 2. Python backend unit testing
         mock_client = MagicMock()
         mock_blame_entries = [
             {
@@ -42506,12 +42065,10 @@ console.log("POLYGERRIT_DIFF_GUTTER_COMMENT_MARKERS_OK");
             "43330055", unicode_path, revision="3", parent=False
         )
 
-        # Verify caching
         cached_blame = service.fetch_file_blame(43330055, unicode_path, patch_set=3)
         self.assertEqual(cached_blame, res_blame)
         self.assertEqual(mock_client.get_revision_file_blame.call_count, 1)
 
-        # Verify REST endpoint
         mock_handler = MagicMock()
         endpoints = _GerritRouteEndpoints(service=service)
         mock_req = WebRequest.from_get(
@@ -42526,7 +42083,6 @@ console.log("POLYGERRIT_DIFF_GUTTER_COMMENT_MARKERS_OK");
         self.assertEqual(resp_payload.get("file"), unicode_path)
         self.assertEqual(len(resp_payload.get("blame", [])), 2)
 
-        # 3. Headless Node VM harness testing
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not available in environment")
@@ -42883,7 +42439,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertTrue(os.path.exists(tpl_path), f"Missing template: {tpl_path}")
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static token & window export assertions
         self.assertIn("window.syncPgReviewedFilesFromServer", pg_html)
         self.assertIn("window.syncPgFileListReviewedDom", pg_html)
         self.assertIn("window.syncPgFileReviewedToServer", pg_html)
@@ -42893,7 +42448,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertIn("/api/gerrit/batch-files-reviewed", pg_html)
         self.assertIn("/api/gerrit/reviewed-files", pg_html)
 
-        # 2. Lib GerritClient unit testing
         client = GerritClient(host="https://android-review.googlesource.com")
         unicode_file = "emulator/libs/file/测试_🚀_é.cc"
         magic_file = "/COMMIT_MSG"
@@ -42903,7 +42457,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertEqual(rev_files, [magic_file, unicode_file])
         client._request_json.assert_called_once_with("/a/changes/556677/revisions/2/files?reviewed")
 
-        # Test dict format return from Gerrit
         client._request_json = MagicMock(
             return_value={
                 magic_file: {"reviewed": True},
@@ -42916,7 +42469,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertIn(unicode_file, rev_files_dict)
         self.assertNotIn("foo.cc", rev_files_dict)
 
-        # Test set_revision_file_reviewed
         client._request_raw = MagicMock(return_value="")
         ok = client.set_revision_file_reviewed("556677", magic_file, reviewed=True, revision="2")
         self.assertTrue(ok)
@@ -42931,7 +42483,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
             method="DELETE",
         )
 
-        # 3. Domain service GerritDiffService unit testing
         mock_cli = MagicMock()
         mock_cli.get_revision_reviewed_files.return_value = [magic_file, unicode_file]
         mock_cli.set_revision_file_reviewed.return_value = True
@@ -42944,27 +42495,22 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertEqual(len(files), 2)
         self.assertEqual(mock_cli.get_revision_reviewed_files.call_count, 1)
 
-        # Verify caching
         cached_files = service.fetch_reviewed_files(556677, patch_set=2)
         self.assertEqual(cached_files, files)
         self.assertEqual(mock_cli.get_revision_reviewed_files.call_count, 1)
 
-        # Test set_file_reviewed updates cache
         service.set_file_reviewed(556677, "new_file.cc", reviewed=True, patch_set=2)
         self.assertIn("new_file.cc", service.fetch_reviewed_files(556677, patch_set=2))
 
-        # Test batch reviewed
         batch_res = service.set_files_reviewed_batch(
             556677, [magic_file, unicode_file], reviewed=True, patch_set=2
         )
         self.assertEqual(batch_res["count"], 2)
         self.assertEqual(batch_res["status"], "ok")
 
-        # 4. Web handler route endpoints testing
         endpoints = _GerritRouteEndpoints(service=service)
         mock_handler = MagicMock()
 
-        # GET /api/gerrit/reviewed-files
         mock_req = WebRequest.from_get("/api/gerrit/reviewed-files", "cl=556677&ps=2")
         endpoints.get_reviewed_files(mock_handler, mock_req)
         mock_handler.send_json.assert_called_once()
@@ -42973,7 +42519,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertEqual(resp.get("cl"), "556677")
         self.assertIn(magic_file, resp.get("reviewed_files", []))
 
-        # POST /api/gerrit/file-reviewed
         mock_handler.reset_mock()
         mock_req = WebRequest.from_post(
             "/api/gerrit/file-reviewed",
@@ -42986,7 +42531,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertEqual(resp.get("reviewed"), True)
         self.assertEqual(resp.get("synced"), True)
 
-        # POST /api/gerrit/batch-files-reviewed
         mock_handler.reset_mock()
         mock_req = WebRequest.from_post(
             "/api/gerrit/batch-files-reviewed",
@@ -42998,7 +42542,6 @@ console.log("POLYGERRIT_DIFF_BLAME_VIEW_OK");
         self.assertEqual(resp.get("status"), "ok")
         self.assertEqual(resp.get("count"), 2)
 
-        # 5. Headless Node VM harness testing
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not available in environment")
@@ -43193,7 +42736,6 @@ console.log("POLYGERRIT_REVIEWED_FILES_SYNC_OK");
         self.assertTrue(template_path.exists())
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
 
-        # 1. Static HTML/JS/CSS assertions
         self.assertIn("extractPgFileDiffSymbols", pg_html)
         self.assertIn("renderPgFileOutlineButtonHtml", pg_html)
         self.assertIn("renderPgFileOutlineDropdownHtml", pg_html)
@@ -43207,7 +42749,6 @@ console.log("POLYGERRIT_REVIEWED_FILES_SYNC_OK");
         self.assertIn(".pg-outline-item", pg_html)
         self.assertIn(".pg-symbol-jump-highlight", pg_html)
 
-        # 2. Backend diff_parser extraction of symbols (C++, Python, Unicode)
         sample_diff = (
             "diff --git a/emulator/device.cc b/emulator/device.cc\n"
             "index 1111111..2222222 100644\n"
@@ -43234,7 +42775,6 @@ console.log("POLYGERRIT_REVIEWED_FILES_SYNC_OK");
         self.assertTrue(any("DeviceController" in n or "InitDevice" in n for n in symbol_names))
         self.assertTrue(any("ProcessPacket" in n or "测试_🚀_é" in n for n in symbol_names))
 
-        # 3. Headless Node VM harness testing outline DOM and interactions
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH for Headless PolyGerrit VM test")
@@ -43423,7 +42963,6 @@ console.log("POLYGERRIT_SYMBOL_OUTLINE_OK");
         from unittest.mock import MagicMock, patch
         from commands.gerrit.services.vote_submit_service import GerritVoteSubmitService
 
-        # 1. Backend: verify GerritVoteSubmitService.revert_change
         mock_client = MagicMock()
         mock_client._request_json.return_value = {
             "_number": 43330199,
@@ -43456,7 +42995,6 @@ console.log("POLYGERRIT_SYMBOL_OUTLINE_OK");
             },
         )
 
-        # 2. Template verification
         pg_html = render_static_gerrit_ui_html(variant="polygerrit")
         self.assertIn('id="pgRevertBackdrop"', pg_html)
         self.assertIn('id="pgRevertTitle"', pg_html)
@@ -43469,7 +43007,6 @@ console.log("POLYGERRIT_SYMBOL_OUTLINE_OK");
         self.assertIn("pg-btn-revert", pg_html)
         self.assertIn("pg-btn-revert-confirm", pg_html)
 
-        # 3. Headless Node VM harness testing
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on PATH")
@@ -44116,9 +43653,12 @@ const htmlFile = {
 state.selectedClNumber = 43741371;
 state.diffsByCl[43741371] = { patch_set: 2, files: [htmlFile] };
 const blockHtml = renderFileDiffBlock(htmlFile, 43741371, 2);
-for (const expected of ['class="pg-html-viewer"', 'class="pg-html-preview-iframe"', 'sandbox="allow-same-origin"', "🌐 Writing End-to-End (E2E) Tests for Android Device Hub 测试_🚀_é", "2 sections · 1 table · 1 code block · 4 lines"]) {
+for (const expected of ['class="pg-html-viewer"', 'class="pg-html-preview-iframe"', 'sandbox=""', 'Content-Security-Policy', "🌐 Writing End-to-End (E2E) Tests for Android Device Hub 测试_🚀_é", "2 sections · 1 table · 1 code block · 4 lines"]) {
   assert.equal(blockHtml.includes(expected), true, `Missing: ${expected}`);
 }
+assert.equal(blockHtml.includes("allow-same-origin"), false, "HTML preview iframe must not grant allow-same-origin");
+assert.equal(blockHtml.includes("openPgHtmlPreviewInNewTab"), false, "Must not render unsandboxed New Tab blob button");
+assert.equal(typeof openPgHtmlPreviewInNewTab, "undefined", "openPgHtmlPreviewInNewTab must be removed");
 const safeId = "cli_android-device-hub_electron_e2e_e2e-test_html";
 setPgHtmlViewportPreset(null, 43741371, safeId, "tablet");
 assert.equal(domMap[`pgHtmlStage-43741371-${safeId}`].classList.contains("viewport-tablet"), true);
@@ -48253,9 +47793,6 @@ console.log("COMMIT_CODE_VIEWER_DIRECTORY_TREE_MODE_OK");
         )
         if out:
             self.assertIn("COMMIT_CODE_VIEWER_DIRECTORY_TREE_MODE_OK", out)
-
-
-
 
 
 def _iter_test_cases(suite: unittest.TestSuite) -> list[unittest.TestCase]:

@@ -23,6 +23,16 @@ from pathlib import Path
 from core.errors import CommandValidationError
 
 
+DEFAULT_MENTION_ONLY_FORCED_ARMS: tuple[str, ...] = (
+    "disable_only_reply_when_mentioned:disabled",
+    "proactivity:control",
+    "admin_controls:enabled",
+)
+VALID_PROVISIONING_MODES: frozenset[str] = frozenset(
+    {"ganpati", "2pc", "pdeio", "crash_bug", "manual"}
+)
+
+
 @dataclass(frozen=True)
 class AccessCheckSpec:
     """Declarative access group check loaded from a fleet roster."""
@@ -30,6 +40,9 @@ class AccessCheckSpec:
     id: str
     label: str
     group: str
+    provisioning: str = "ganpati"
+    request_url: str = ""
+    approval_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -40,6 +53,8 @@ class GcsConfig:
     agents_prefix: str = "agents/"
     shared_prefix: str = "agents/shared/"
     doctor_prefix: str = "agents/shared/doctor/"
+    folder_iam_role: str = "roles/storage.objectUser"
+    folder_admins_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -52,6 +67,24 @@ class SourceAccessConfig:
     tracker_component_id: int | None = None
     troubleshoot_script: str = ""
     controller_required_group: str = ""
+    onboard_script: str = ""
+    request_form_url: str = ""
+
+
+@dataclass(frozen=True)
+class SetupConfig:
+    """Optional fleet-level settings consumed by `emu-dev-cli otto setup`."""
+
+    gerrit_sidecar_path: str = ""
+    blueprint_patch_target: str = ""
+    mention_only_forced_arms: tuple[str, ...] = DEFAULT_MENTION_ONLY_FORCED_ARMS
+    marina_allowlist_group: str = ""
+    marina_allowlist_url: str = ""
+    marina_quota_group: str = ""
+    marina_quota_url: str = ""
+    lfa_acl_group: str = ""
+    min_lfa_cells: int = 578
+    identities_doc_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -67,6 +100,7 @@ class FleetConfig:
     gcs: GcsConfig | None
     source_access: SourceAccessConfig
     access: tuple[AccessCheckSpec, ...]
+    setup: SetupConfig = SetupConfig()
 
     def access_by_id(self) -> dict[str, AccessCheckSpec]:
         """Returns a mapping from access check ID to its spec."""

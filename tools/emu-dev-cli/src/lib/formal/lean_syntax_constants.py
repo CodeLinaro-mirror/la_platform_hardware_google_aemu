@@ -30,7 +30,6 @@ ALLOWED_STANDARD_AXIOMS: Final[frozenset[str]] = frozenset({
     "propext",
 })
 
-# Linear-time matcher rejecting embedded `._native.` segments before suffix.
 BV_DECIDE_AXIOM_RE: Final[re.Pattern[str]] = re.compile(
     r"^(?:(?!\._native\.)[A-Za-z0-9_'.])+"
     r"\._native\.bv_decide\.ax_(\d+(?:_\d+)*)$")
@@ -38,7 +37,6 @@ BV_DECIDE_AXIOM_RE: Final[re.Pattern[str]] = re.compile(
 NATIVE_DECIDE_AXIOM_RE: Final[re.Pattern[str]] = re.compile(
     r"^.*\._native\.(?:native_decide|decide)\..*$")
 
-# Shared declaration modifier prefix reused across `decls` and `rules`.
 DECL_MOD_PREFIX_PATTERN: Final[str] = (
     r"(?:@\s*\[[^\]]*\]\s*|"
     r"(?:private|protected|public|meta|noncomputable|partial|unsafe|"
@@ -69,7 +67,6 @@ WIDE_SCALAR_TYPE_HEADS: Final[frozenset[str]] = frozenset(
     "Array ByteArray Char Float Float32 ISize Int Int16 Int32 Int64 Int8 List "
     "Nat String Substring UInt16 UInt32 UInt64 UInt8 USize Vector".split())
 
-# Closed set of standard dotted `Init`/`Std` typeclass instance owners.
 BENIGN_STD_INST_PREFIXES: Final[tuple[str, ...]] = (
     "BitVec.inst",
     "Bool.inst",
@@ -87,7 +84,6 @@ BENIGN_STD_INST_PREFIXES: Final[tuple[str, ...]] = (
     "UInt8.inst",
 )
 
-# Exact `Init`/`Std` prelude-owned instance names (closed suffix checking).
 BENIGN_STD_INST_NAMES: Final[frozenset[str]] = frozenset(
     "Nat.instOfNat Nat.instAdd Nat.instHAdd Nat.instSub Nat.instHSub "
     "Nat.instMul Nat.instHMul Nat.instDiv Nat.instHDiv Nat.instMod "

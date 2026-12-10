@@ -103,7 +103,6 @@ def scan_heredoc_body_substitutions(
     if strip_tabs:
         buf, offset_map = build_tab_stripped_body_with_map(
             source, body_start, body_end)
-        # Keep IssueCollector coordinates aligned with `source`.
         prev_map = collector.offset_map
         collector.offset_map = offset_map
     else:
