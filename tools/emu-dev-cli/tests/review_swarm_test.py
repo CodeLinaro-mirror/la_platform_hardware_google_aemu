@@ -1264,7 +1264,7 @@ class ReviewSwarmTest(unittest.TestCase):
 
     def test_stage0_multiple_commit_findings_survive_aggregation(self) -> None:
         # Subject too long + non-semantic + trailing period, missing body/Bug/Test footers.
-        bad_msg = "wip too long " + "x" * 50 + "."
+        bad_msg = "wip too long " + "x" * 62 + "."
         stage0_outputs = run_deterministic_stage0({
             "target_type": "git_commit",
             "dialect": "aemu_semantic",
@@ -1312,6 +1312,46 @@ class ReviewSwarmTest(unittest.TestCase):
                 for c in colocated_agg["gerrit_review_payload"]["comments"]["/COMMIT_MSG"]
             )
         )
+
+        # Misplaced or empty ORIGINAL_AUTHOR= must stay blocking in Stage 0,
+        # while own-paragraph placement above the trailer block passes cleanly.
+        for label, oa_msg, expected_code in (
+            (
+                "misplaced",
+                "feat(cli): Add helper\n\nBody.\n\n"
+                "ORIGINAL_AUTHOR=joe_username\nBug: 123\nTest: unit\n",
+                "MISPLACED_ORIGINAL_AUTHOR",
+            ),
+            (
+                "empty",
+                "feat(cli): Add helper\n\nBody.\n\n"
+                "ORIGINAL_AUTHOR=\n\nBug: 123\nTest: unit\n",
+                "INVALID_ORIGINAL_AUTHOR",
+            ),
+        ):
+            with self.subTest(original_author_case=label):
+                oa_out = run_deterministic_stage0({
+                    "target_type": "git_commit",
+                    "dialect": "aemu_semantic",
+                    "commit_message": oa_msg,
+                    "changed_files": [],
+                    "file_patches": {},
+                })
+                oa_agg = filter_and_aggregate_findings(oa_out, {})
+                self.assertEqual([f["code"] for f in oa_agg["findings"]], [expected_code])
+                self.assertEqual(oa_agg["blocking_count"], 1)
+
+        valid_oa_out = run_deterministic_stage0({
+            "target_type": "git_commit",
+            "dialect": "aemu_semantic",
+            "commit_message": (
+                "feat(cli): Add helper\n\nBody.\n\n"
+                "ORIGINAL_AUTHOR=joe_username\n\nBug: 123\nTest: unit\n"
+            ),
+            "changed_files": [],
+            "file_patches": {},
+        })
+        self.assertEqual(filter_and_aggregate_findings(valid_oa_out, {})["findings"], [])
 
         # Duplicate findings with the same (file, line, category, code) still collapse,
         # preserving the higher severity entry.

@@ -4,174 +4,114 @@ import os
 from pathlib import Path
 import platform
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
 
 RELEASE_SRC_ASSET_EXTENSIONS: tuple[str, ...] = (".py", ".html", ".md", ".css", ".js", ".json")
 
+from install.installer_fs_ops import (
+    collect_skill_candidates,
+    ensure_managed_dir,
+    is_managed_path,
+    proc_pid_matches_uid,
+    read_first_skill_content,
+    reconcile_plugin_asset,
+    resolve_session_user_fs,
+    safe_copy_file,
+    safe_symlink,
+    safe_write_text,
+)
+from install.installer_runfiles import (
+    copy_src_tree_to_release_lib,
+    extract_built_runfiles,
+    install_companion_binary,
+)
+from install.user_home_fs import (
+    TargetUserIdentity,
+    UserHomeFs,
+    build_plugin_bundle_fs_adapter,
+    resolve_target_user_identity,
+)
+from lib.bazel import BAZEL_RUNNER_SUBPROCESS_KWARGS_API, BazelRunner
+from lib.output import print_result
 from lib.source_config import (
+    SOURCE_CONFIG_USER_HOME_FS_API,
     ensure_codesearch_urls_config,
     get_all_source_directories,
     get_source_directory,
 )
-from lib.bazel import BazelRunner
-from lib.output import print_result
-from lib.version import UNKNOWN_COMMIT, inspect_source_version, write_installed_version
+from install.resource_monitor_bundle import (
+    built_runfiles_candidates,
+    copy_resource_monitor_to_release_lib,
+)
+from lib.version import (
+    UNKNOWN_COMMIT,
+    VERSION_TEXT_WRITER_API_VERSION,
+    inspect_source_version,
+    write_installed_version,
+)
 from lib.workspace import WorkspacePathResolver
 
+# Imported at module load so an older `emu-dev-cli update` process with warm
+# `lib.{bazel,source_config,version}` modules raises `ImportError` before any
+# file mutations begin and falls back cleanly to its bundled installer hooks.
+_LIB_API_SENTINELS = (
+    BAZEL_RUNNER_SUBPROCESS_KWARGS_API,
+    SOURCE_CONFIG_USER_HOME_FS_API,
+    VERSION_TEXT_WRITER_API_VERSION,
+)
 
-def detect_default_install_path():
+
+def detect_default_install_path(
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+):
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
     system = platform.system().lower()
     if system == "windows":
         local_appdata = os.environ.get(
-            "LOCALAPPDATA", str(Path.home() / "AppData" / "Local")
-        )
+            "LOCALAPPDATA", str(ident.home_dir / "AppData" / "Local"))
         emu_dev_dir = Path(local_appdata) / "Google" / "EmuDevCLI"
-        emu_dev_dir.mkdir(parents=True, exist_ok=True)
+        ensure_managed_dir(emu_dev_dir, ufs)
         return str(emu_dev_dir / "emu-dev-cli.exe")
     else:
         try:
-            android_bin = os.path.expanduser("~/.android/bin")
-            os.makedirs(android_bin, exist_ok=True)
+            android_bin = os.path.join(str(ident.home_dir), ".android", "bin")
+            ensure_managed_dir(android_bin, ufs)
             return os.path.join(android_bin, "emu-dev-cli")
-        except Exception:
-            fallback = get_fallback_install_path()
-            os.makedirs(os.path.dirname(fallback), exist_ok=True)
+        except OSError:
+            fallback = get_fallback_install_path(target_identity=ident)
+            ensure_managed_dir(os.path.dirname(fallback), ufs)
             return fallback
 
 
-def get_fallback_install_path():
-    system = platform.system().lower()
-    if system == "windows":
-        return os.path.join(os.path.expanduser("~"), "bin", "emu-dev-cli.exe")
-    return os.path.join(os.path.expanduser("~"), ".local", "bin", "emu-dev-cli")
+def get_fallback_install_path(target_identity: TargetUserIdentity |
+                              None = None):
+    ident = (target_identity
+             if target_identity is not None else resolve_target_user_identity())
+    home_str = str(ident.home_dir)
+    if platform.system().lower() == "windows":
+        return os.path.join(home_str, "bin", "emu-dev-cli.exe")
+    return os.path.join(home_str, ".local", "bin", "emu-dev-cli")
 
 
-def get_release_package_directory(dest_path):
+def get_release_package_directory(dest_path,
+                                  target_identity: TargetUserIdentity |
+                                  None = None):
     """Returns the dedicated release package root directory."""
     del dest_path
-    return str(_default_user_release_dir())
+    return str(_default_user_release_dir(target_identity=target_identity))
 
 
-def _safe_unlink(path: str) -> None:
-    """Removes a file or symlink, clearing read-only attributes or renaming locked executables on Windows."""
-    if not os.path.exists(path) and not os.path.islink(path):
-        return
-    try:
-        os.unlink(path)
-        return
-    except PermissionError:
-        try:
-            os.chmod(path, 0o600)
-            os.unlink(path)
-            return
-        except OSError:
-            pass
-        if platform.system().lower() == "windows":
-            old_path = path + ".old"
-            try:
-                if os.path.exists(old_path) or os.path.islink(old_path):
-                    os.chmod(old_path, 0o600)
-                    os.unlink(old_path)
-            except OSError:
-                pass
-            try:
-                os.replace(path, old_path)
-                return
-            except OSError as exc:
-                logging.getLogger(__name__).debug("Ignored error in _safe_unlink rename: %s", exc)
-    except OSError as exc:
-        logging.getLogger(__name__).debug("Ignored error in _safe_unlink: %s", exc)
-
-
-def _safe_copy2(src: str, dst: str) -> None:
-    """Copies file contents and permissions while tolerating sandbox xattr EACCES and read-only targets."""
-    if os.path.abspath(src) == os.path.abspath(dst):
-        return
-    if os.path.exists(dst) or os.path.islink(dst):
-        _safe_unlink(dst)
-    try:
-        shutil.copy2(src, dst)
-    except PermissionError:
-        shutil.copyfile(src, dst)
-    try:
-        mode = os.stat(dst).st_mode
-        os.chmod(dst, mode | 0o600)
-    except OSError as exc:
-        logging.getLogger(__name__).debug("Ignored error in _safe_copy2: %s", exc)
-
-
-def copy_src_to_release_lib(src_dir, release_lib_dir):
-    """
-    Copies python modules to release/lib/ directory.
-    Includes .py source files and cleans up stale .pyc bytecodes.
-    Also copies workflows/ directory if present.
-    """
-    os.makedirs(release_lib_dir, exist_ok=True)
-    for root, _, files in os.walk(release_lib_dir):
-        for f in files:
-            if f.endswith(".pyc"):
-                try:
-                    os.remove(os.path.join(root, f))
-                except OSError as exc:
-                    logging.getLogger(__name__).debug("Ignored error in copy_src_to_release_lib: %s", exc)
-
-    for root, _, files in os.walk(src_dir):
-        for f in files:
-            if not f.endswith(RELEASE_SRC_ASSET_EXTENSIONS) or (f.startswith("tsconfig") and f.endswith(".json")):
-                continue
-            rel_path = os.path.relpath(os.path.join(root, f), src_dir)
-            dest_py = os.path.join(release_lib_dir, rel_path)
-            os.makedirs(os.path.dirname(dest_py), exist_ok=True)
-            source_py = os.path.join(root, f)
-            if os.path.abspath(source_py) != os.path.abspath(dest_py):
-                _safe_copy2(source_py, dest_py)
-
-    # Copy workflows/ directory into release/lib/workflows/ if present
-    if os.path.abspath(src_dir) != os.path.abspath(release_lib_dir):
-        parent_dir = os.path.dirname(src_dir)
-        workflows_dir = os.path.join(parent_dir, "workflows")
-        if os.path.isdir(workflows_dir):
-            dest_workflows = os.path.join(release_lib_dir, "workflows")
-            for root, _, files in os.walk(workflows_dir):
-                for f in files:
-                    if not (f.endswith(".py") or f.endswith(".md") or f.endswith(".yaml") or f.endswith(".yml") or f.endswith(".html")):
-                        continue
-                    rel_path = os.path.relpath(os.path.join(root, f), workflows_dir)
-                    dest_file = os.path.join(dest_workflows, rel_path)
-                    os.makedirs(os.path.dirname(dest_file), exist_ok=True)
-                    source_file = os.path.join(root, f)
-                    if os.path.abspath(source_file) != os.path.abspath(dest_file):
-                        _safe_copy2(source_file, dest_file)
-
-        for subdir in ("docs", "skills"):
-            src_subdir = os.path.join(parent_dir, subdir)
-            if os.path.isdir(src_subdir):
-                dest_subdir = os.path.join(release_lib_dir, subdir)
-                for root, _, files in os.walk(src_subdir):
-                    for f in files:
-                        if not f.endswith(".md"):
-                            continue
-                        rel_path = os.path.relpath(os.path.join(root, f), src_subdir)
-                        dest_file = os.path.join(dest_subdir, rel_path)
-                        os.makedirs(os.path.dirname(dest_file), exist_ok=True)
-                        source_file = os.path.join(root, f)
-                        if os.path.abspath(source_file) != os.path.abspath(dest_file):
-                            _safe_copy2(source_file, dest_file)
-
-        harness_dir = os.path.join(parent_dir, "harness")
-        if os.path.isdir(harness_dir):
-            dest_harness = os.path.join(release_lib_dir, "harness")
-            for root, _, files in os.walk(harness_dir):
-                for f in files:
-                    rel_path = os.path.relpath(os.path.join(root, f), harness_dir)
-                    dest_file = os.path.join(dest_harness, rel_path)
-                    os.makedirs(os.path.dirname(dest_file), exist_ok=True)
-                    source_file = os.path.join(root, f)
-                    if os.path.abspath(source_file) != os.path.abspath(dest_file):
-                        _safe_copy2(source_file, dest_file)
+def copy_src_to_release_lib(src_dir,
+                            release_lib_dir,
+                            user_fs: UserHomeFs | None = None):
+    """Copies python modules, workflows, docs, skills, and harness assets."""
+    copy_src_tree_to_release_lib(src_dir,
+                                 release_lib_dir,
+                                 RELEASE_SRC_ASSET_EXTENSIONS,
+                                 user_fs=user_fs)
 
 
 def resolve_source_directory(source_dir=None):
@@ -189,13 +129,24 @@ def resolve_source_directory(source_dir=None):
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def resolve_built_artifact(source_workspace, target, binary_name=None):
+def resolve_built_artifact(
+    source_workspace,
+    target,
+    binary_name=None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+):
     """Dynamically resolves built artifact via BazelRunner cquery."""
+    del binary_name
     is_windows = platform.system().lower() == "windows"
     src_path = Path(source_workspace)
 
     try:
-        runner = BazelRunner(source_dir=src_path)
+        sub_kwargs = (target_identity.build_subprocess_kwargs()
+                      if target_identity is not None else
+                      resolve_target_user_identity().build_subprocess_kwargs())
+        runner = (BazelRunner(source_dir=src_path, subprocess_kwargs=sub_kwargs)
+                  if sub_kwargs else BazelRunner(source_dir=src_path))
         artifacts = runner.query_artifacts([target], cwd=src_path)
         for art in artifacts:
             if art.is_file() and (is_windows or os.access(art, os.X_OK)):
@@ -208,260 +159,148 @@ def resolve_built_artifact(source_workspace, target, binary_name=None):
     return None
 
 
-def _resolve_version_source_dir(source_dir: str | None) -> str | None:
+def _resolve_version_source_dir(
+    source_dir: str | None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+) -> str | None:
     """Resolves the source directory to inspect when recording `version.json`."""
     if source_dir is not None:
         return source_dir
     module_dir = str(Path(__file__).resolve().parent)
     if inspect_source_version(module_dir)["commit"] != UNKNOWN_COMMIT:
         return module_dir
-    return get_source_directory("emu-main-next")
+    ident = (target_identity
+             if target_identity is not None else resolve_target_user_identity())
+    return get_source_directory("emu-main-next", home_dir=ident.home_dir)
 
 
-def install_launcher_wrapper(built_bin, dest_path, source_dir=None):
-    release_dir = get_release_package_directory(dest_path)
+def install_launcher_wrapper(
+    built_bin,
+    dest_path,
+    source_dir=None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+    refresh_plugin: bool = True,
+    pstack_skills: str | None = None,
+):
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
+    release_dir = get_release_package_directory(dest_path,
+                                                target_identity=ident)
     release_lib_dir = os.path.join(release_dir, "lib")
-    os.makedirs(release_dir, exist_ok=True)
-    os.makedirs(release_lib_dir, exist_ok=True)
+    ensure_managed_dir(release_dir, ufs)
+    ensure_managed_dir(release_lib_dir, ufs)
 
-    # 1. Install regular C++ compiled ELF executable into release directory ~/.android/emu-dev-cli/emu-dev-cli
-    release_bin = os.path.join(release_dir, "emu-dev-cli")
-    if platform.system().lower() == "windows":
-        release_bin += ".exe"
+    # 1. Stage compiled C++ launcher binary into release directory.
+    is_windows = platform.system().lower() == "windows"
+    release_bin = os.path.join(
+        release_dir, "emu-dev-cli.exe" if is_windows else "emu-dev-cli")
     if (
         os.path.exists(built_bin)
         and os.path.abspath(built_bin) != os.path.abspath(release_bin)
         and not built_bin.endswith(".py")
     ):
-        if os.path.exists(release_bin) or os.path.islink(release_bin):
-            _safe_unlink(release_bin)
-        _safe_copy2(built_bin, release_bin)
-        if platform.system().lower() != "windows":
-            os.chmod(release_bin, 0o755)
+        safe_copy_file(built_bin,
+                       release_bin,
+                       ufs,
+                       mode=None if is_windows else 0o755)
 
-    # 2. Copy python source code to release/lib/ directory
+    # 2. Copy python source code and runfiles assets into release/lib/.
     src_dir = resolve_source_directory(source_dir)
-    copy_src_to_release_lib(src_dir, release_lib_dir)
+    copy_src_to_release_lib(src_dir, release_lib_dir, user_fs=ufs)
+    extract_built_runfiles(built_bin, release_lib_dir, user_fs=ufs)
 
-    # Copy third-party site-packages, aemu gRPC modules, and bundled APKs from runfiles if present
-    rf_candidates = [built_bin + ".runfiles"]
-    if built_bin.endswith("emu-dev-cli"):
-        rf_candidates.append(built_bin + "-backend.runfiles")
-    elif built_bin.endswith("emu-dev-cli.exe"):
-        base_bin = built_bin[:-4]
-        rf_candidates.extend(
-            [
-                base_bin + ".runfiles",
-                base_bin + "-backend.exe.runfiles",
-                base_bin + "-backend.runfiles",
-            ]
-        )
-    for built_rf in rf_candidates:
-        if not os.path.exists(built_rf):
-            continue
-        pb_overlay_dirs: list[str] = []
-        for root, _, files in os.walk(built_rf):
-            norm_root = root.replace("\\", "/")
-            if os.path.basename(root) == "site-packages":
-                for item in os.listdir(root):
-                    if item.startswith((".", "_")) and not item.endswith(
-                        (".py", ".so", ".pyd", ".dll")
-                    ):
-                        continue
-                    item_path = os.path.join(root, item)
-                    dest_item = os.path.join(release_lib_dir, item)
-                    if not os.path.exists(dest_item):
-                        try:
-                            if os.path.isdir(item_path):
-                                shutil.copytree(
-                                    item_path,
-                                    dest_item,
-                                    symlinks=False,
-                                    copy_function=_safe_copy2,
-                                )
-                            else:
-                                _safe_copy2(item_path, dest_item)
-                        except OSError as exc:
-                            logging.getLogger(__name__).debug("Ignored error in install_launcher_wrapper: %s", exc)
-            if norm_root.endswith("/python/google/protobuf"):
-                pb_overlay_dirs.append(root)
-            if (
-                norm_root.endswith("/bin")
-                and "rules_python" in norm_root
-                and "python3" in files
-            ):
-                py_target = os.path.realpath(os.path.join(root, "python3"))
-                py_link = os.path.join(release_lib_dir, "python3")
-                try:
-                    if os.path.exists(py_link) or os.path.islink(py_link):
-                        os.unlink(py_link)
-                    os.symlink(py_target, py_link)
-                except OSError as exc:
-                    logging.getLogger(__name__).debug("Ignored error in install_launcher_wrapper: %s", exc)
-            if (
-                "rules_python" in norm_root
-                and "python.exe" in files
-                and "python3.dll" in files
-            ):
-                py_target_dir = os.path.dirname(
-                    os.path.realpath(os.path.join(root, "python.exe"))
-                )
-                py_runtime_link = os.path.join(release_lib_dir, "python_runtime")
-                try:
-                    if os.path.islink(py_runtime_link):
-                        os.unlink(py_runtime_link)
-                    elif os.path.exists(py_runtime_link):
-                        shutil.rmtree(py_runtime_link)
-                    os.symlink(
-                        py_target_dir, py_runtime_link, target_is_directory=True
-                    )
-                except OSError:
-                    try:
-                        shutil.copytree(
-                            py_target_dir,
-                            py_runtime_link,
-                            symlinks=False,
-                            dirs_exist_ok=True,
-                            copy_function=_safe_copy2,
-                        )
-                    except OSError as exc:
-                        logging.getLogger(__name__).debug(
-                            "Ignored error in install_launcher_wrapper: %s", exc
-                        )
-            if norm_root.endswith("/protos/aemu-grpc/src/aemu"):
-                dest_aemu = os.path.join(release_lib_dir, "aemu")
-                try:
-                    shutil.copytree(
-                        root,
-                        dest_aemu,
-                        symlinks=False,
-                        dirs_exist_ok=True,
-                        copy_function=_safe_copy2,
-                    )
-                except OSError as exc:
-                    logging.getLogger(__name__).debug("Ignored error in install_launcher_wrapper: %s", exc)
-            if "/protos/" in norm_root:
-                proto_dir = os.path.join(release_lib_dir, "aemu", "proto")
-                os.makedirs(proto_dir, exist_ok=True)
-                for f in files:
-                    if f.endswith(("_pb2.py", "_pb2_grpc.py")):
-                        src_pb = os.path.join(root, f)
-                        try:
-                            _safe_copy2(src_pb, os.path.join(release_lib_dir, f))
-                            _safe_copy2(src_pb, os.path.join(proto_dir, f))
-                        except OSError as exc:
-                            logging.getLogger(__name__).debug("Ignored error in install_launcher_wrapper: %s", exc)
-            if "perf_probe.apk" in files:
-                apks_dir = os.path.join(release_lib_dir, "apks")
-                os.makedirs(apks_dir, exist_ok=True)
-                try:
-                    _safe_copy2(
-                        os.path.join(root, "perf_probe.apk"),
-                        os.path.join(apks_dir, "perf_probe.apk"),
-                    )
-                except OSError as exc:
-                    logging.getLogger(__name__).debug("Ignored error in install_launcher_wrapper: %s", exc)
-        for pb_dir in pb_overlay_dirs:
-            dest_pb = os.path.join(release_lib_dir, "google", "protobuf")
-            try:
-                shutil.copytree(
-                    pb_dir,
-                    dest_pb,
-                    symlinks=False,
-                    dirs_exist_ok=True,
-                    copy_function=_safe_copy2,
-                )
-            except OSError as exc:
-                logging.getLogger(__name__).debug("Ignored error in install_launcher_wrapper: %s", exc)
+    copy_resource_monitor_to_release_lib(
+        src_dir,
+        release_lib_dir,
+        built_runfiles_candidates(built_bin),
+        copy_fn=lambda src, dst: safe_copy_file(src, dst, ufs),
+        mkdir_fn=lambda path: ensure_managed_dir(path, ufs),
+    )
 
-    # Copy advisor self-contained executable and runfiles if built
-    source_workspace = source_dir or get_source_directory("emu-main-next")
+    # Copy advisor / crashreport companion binaries if built.
+    source_workspace = source_dir or get_source_directory(
+        "emu-main-next", home_dir=ident.home_dir)
     if not source_workspace or not os.path.exists(source_workspace):
         source_workspace = resolve_source_directory(source_dir)
 
     if source_workspace:
-        exe_suffix = ".exe" if platform.system().lower() == "windows" else ""
+        exe_suffix = ".exe" if is_windows else ""
         advisor_src = resolve_built_artifact(
             source_workspace,
             target="@goldfish//emulator/crashreport/tool/advisor:advisor",
             binary_name=f"advisor{exe_suffix}",
+            target_identity=ident,
         )
         if advisor_src and os.path.exists(advisor_src):
-            bin_dir = os.path.join(release_lib_dir, "bin")
-            os.makedirs(bin_dir, exist_ok=True)
-            advisor_dest = os.path.join(bin_dir, f"advisor{exe_suffix}")
-            if os.path.exists(advisor_dest) or os.path.islink(advisor_dest):
-                _safe_unlink(advisor_dest)
-            _safe_copy2(advisor_src, advisor_dest)
-            if platform.system().lower() != "windows":
-                os.chmod(advisor_dest, 0o755)
-
-            advisor_rf = advisor_src + ".runfiles"
-            advisor_rf_dest = advisor_dest + ".runfiles"
-            if os.path.exists(advisor_rf):
-                if os.path.exists(advisor_rf_dest) or os.path.islink(advisor_rf_dest):
-                    if os.path.islink(advisor_rf_dest):
-                        _safe_unlink(advisor_rf_dest)
-                    else:
-                        shutil.rmtree(
-                            advisor_rf_dest,
-                            onerror=lambda func, p, _: (os.chmod(p, 0o600), func(p)),
-                        )
-                try:
-                    shutil.copytree(
-                        advisor_rf,
-                        advisor_rf_dest,
-                        symlinks=True,
-                        copy_function=_safe_copy2,
-                    )
-                except OSError as e:
-                    sys.stderr.write(
-                        f"⚠️ Warning: Failed to copy advisor runfiles from {advisor_rf} to {advisor_rf_dest}: {e}\n"
-                    )
-
-        # Copy compiled emu-main-next crashreport executable directly to bin/
+            install_companion_binary(
+                advisor_src,
+                release_lib_dir,
+                f"advisor{exe_suffix}",
+                user_fs=ufs,
+                include_runfiles=True,
+            )
         crashreport_src = resolve_built_artifact(
             source_workspace,
             target="@goldfish//emulator/crashreport/tool:crashreport",
             binary_name=f"crashreport{exe_suffix}",
+            target_identity=ident,
         )
         if crashreport_src and os.path.exists(crashreport_src):
+            install_companion_binary(
+                crashreport_src,
+                release_lib_dir,
+                f"crashreport{exe_suffix}",
+                user_fs=ufs,
+            )
 
-            bin_dir = os.path.join(release_lib_dir, "bin")
-            os.makedirs(bin_dir, exist_ok=True)
-            crashreport_dest = os.path.join(bin_dir, f"crashreport{exe_suffix}")
-            if os.path.exists(crashreport_dest) or os.path.islink(crashreport_dest):
-                _safe_unlink(crashreport_dest)
-            _safe_copy2(crashreport_src, crashreport_dest)
-            if platform.system().lower() != "windows":
-                os.chmod(crashreport_dest, 0o755)
-
-    # 3. Create PATH executable symlink at ~/.android/bin/emu-dev-cli pointing to release_bin
-    dest_dir = os.path.dirname(dest_path)
+    # 3. Create PATH executable symlink pointing to release_bin.
+    dest_dir = os.path.dirname(str(dest_path))
     if dest_dir:
-        os.makedirs(dest_dir, exist_ok=True)
+        ensure_managed_dir(dest_dir, ufs)
 
-    if os.path.abspath(dest_path) != os.path.abspath(release_bin):
-        if os.path.exists(dest_path) or os.path.islink(dest_path):
-            _safe_unlink(dest_path)
+    if os.path.abspath(str(dest_path)) != os.path.abspath(release_bin):
         try:
-            os.symlink(release_bin, dest_path)
+            safe_symlink(release_bin, str(dest_path), ufs)
         except OSError:
-            _safe_copy2(release_bin, dest_path)
+            safe_copy_file(
+                release_bin,
+                str(dest_path),
+                ufs,
+                mode=None if is_windows else 0o755,
+            )
 
+    version_writer = (ufs.atomic_write_text if is_managed_path(
+        release_dir, ufs) else None)
     write_installed_version(
-        release_dir, source_dir=_resolve_version_source_dir(source_dir)
+        release_dir,
+        source_dir=_resolve_version_source_dir(source_dir,
+                                               target_identity=ident),
+        text_writer=version_writer,
     )
 
-    if Path(release_dir).resolve() == _default_user_release_dir().resolve():
-        refresh_installed_harness_plugin(
-            str(dest_path), source_dir=source_dir, release_dir=release_dir
+    if (refresh_plugin and Path(release_dir).resolve()
+            == _default_user_release_dir(target_identity=ident).resolve()):
+        extra = ({"pstack_skills": pstack_skills}
+                 if pstack_skills is not None else {})
+        return refresh_installed_harness_plugin(
+            str(dest_path),
+            source_dir=source_dir,
+            release_dir=release_dir,
+            target_identity=ident,
+            user_fs=ufs,
+            **extra,
         )
+    return None
 
 
-def _default_user_release_dir() -> Path:
+def _default_user_release_dir(
+    target_identity: TargetUserIdentity | None = None,) -> Path:
     """Returns the real user release root without test mocks on `get_release_package_directory`."""
-    home_dir = os.path.expanduser("~")
+    ident = (target_identity
+             if target_identity is not None else resolve_target_user_identity())
+    home_dir = str(ident.home_dir)
     if platform.system().lower() == "windows":
         local_appdata = os.environ.get(
             "LOCALAPPDATA", os.path.join(home_dir, "AppData", "Local")
@@ -529,7 +368,12 @@ def _capture_sidecar_launch_spec(proc_root: Path, pid: int) -> dict | None:
 
 
 def _respawn_sidecar_if_needed(
-    spec: dict, old_pid: int, sidecars_dir: Path, scan_root: Path
+    spec: dict,
+    old_pid: int,
+    sidecars_dir: Path,
+    scan_root: Path,
+    *,
+    target_identity: TargetUserIdentity | None = None,
 ) -> None:
     """Waits briefly for `old_pid` to exit and respawns `spec` if not already respawned."""
     import time
@@ -554,29 +398,39 @@ def _respawn_sidecar_if_needed(
                     continue
     except OSError:
         pass
+    ident = (target_identity
+             if target_identity is not None else resolve_target_user_identity())
+    extra_kwargs = ident.build_subprocess_kwargs(base_env=spec["env"])
+    spawn_env = extra_kwargs.pop("env", spec["env"])
     try:
         subprocess.Popen(
             spec["cmdline"],
             cwd=spec["cwd"],
-            env=spec["env"],
+            env=spawn_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            **extra_kwargs,
         )
     except OSError:
         pass
 
 
 def restart_running_harness_sidecars(
-    plugin_dir: Path, proc_root: Path | None = None
+    plugin_dir: Path,
+    proc_root: Path | None = None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
 ) -> list[int]:
-    """Terminates running `aemu-harness` sidecars and ensures updated servers are running."""
+    """Terminates running `aemu-harness` sidecars owned by `target_identity`."""
     sidecars_dir = (Path(plugin_dir) / "sidecars").resolve()
     scan_root = Path(proc_root) if proc_root else Path("/proc")
     if not sidecars_dir.is_dir() or not scan_root.is_dir():
         return []
 
+    ident = (target_identity
+             if target_identity is not None else resolve_target_user_identity())
     restarted_pids: list[int] = []
     specs_to_respawn: list[tuple[int, dict]] = []
     self_pid = os.getpid()
@@ -588,6 +442,9 @@ def restart_running_harness_sidecars(
     for entry in entries:
         pid = _matching_sidecar_pid_from_proc(entry, sidecars_dir, self_pid, scan_root)
         if pid is None:
+            continue
+        if sys.platform != "win32" and not proc_pid_matches_uid(
+                scan_root, pid, ident.uid):
             continue
         spec = _capture_sidecar_launch_spec(scan_root, pid) if proc_root is None else None
         if spec is not None and "ANTIGRAVITY_SIDECAR_WEB_PORT" in (spec.get("env") or {}):
@@ -602,7 +459,11 @@ def restart_running_harness_sidecars(
             continue
 
     for old_pid, spec in specs_to_respawn:
-        _respawn_sidecar_if_needed(spec, old_pid, sidecars_dir, scan_root)
+        _respawn_sidecar_if_needed(spec,
+                                   old_pid,
+                                   sidecars_dir,
+                                   scan_root,
+                                   target_identity=ident)
     return restarted_pids
 
 
@@ -637,6 +498,10 @@ def refresh_installed_harness_plugin(
     source_dir: str | None = None,
     release_dir: str | None = None,
     target_plugin_dir: Path | None = None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+    pstack_skills: str | None = None,
 ) -> dict:
     """Re-installs `aemu-harness` if already present and restarts sidecars."""
     try:
@@ -646,126 +511,160 @@ def refresh_installed_harness_plugin(
             "Could not import plugin_bundle_installer: %s", exc)
         return {"refreshed": False}
 
-    plugin_dir = (Path(target_plugin_dir)
-                  if target_plugin_dir else mod.get_default_plugin_dest_dir())
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
+    plugin_dir = (Path(target_plugin_dir) if target_plugin_dir else
+                  mod.get_default_plugin_dest_dir(home_dir=ident.home_dir))
     if not plugin_dir.is_dir():
         return {"refreshed": False, "plugin_dir": str(plugin_dir)}
 
     cli_src_dir = os.path.join(release_dir, "lib") if release_dir else None
+    fs_adapter = build_plugin_bundle_fs_adapter(ufs)
+    extra = ({"pstack_skills": pstack_skills}
+             if pstack_skills is not None else {})
     report = mod.install_harness_plugin(
         target_dir=plugin_dir,
         source_plugin_dir=source_dir,
         cli_command=str(dest_path) if dest_path else None,
         cli_src_dir=cli_src_dir,
+        fs=fs_adapter,
+        **extra,
     )
     report["restarted_sidecar_pids"] = restart_running_harness_sidecars(
-        plugin_dir)
+        plugin_dir, target_identity=ident)
     return report
 
 
-def install_launcher_with_sudo(built_bin, dest_path, source_dir=None):
+def install_launcher_with_sudo(
+    built_bin,
+    dest_path,
+    source_dir=None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+):
     if platform.system().lower() == "windows":
         return False
-    release_dir = get_release_package_directory(dest_path)
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
+    release_dir = get_release_package_directory(dest_path,
+                                                target_identity=ident)
     release_lib_dir = os.path.join(release_dir, "lib")
-    os.makedirs(release_dir, exist_ok=True)
-    os.makedirs(release_lib_dir, exist_ok=True)
+    ensure_managed_dir(release_dir, ufs)
+    ensure_managed_dir(release_lib_dir, ufs)
 
     release_bin = os.path.join(release_dir, "emu-dev-cli")
-    if os.path.exists(release_bin) or os.path.islink(release_bin):
-        os.unlink(release_bin)
-    shutil.copy2(built_bin, release_bin)
-    os.chmod(release_bin, 0o755)
+    safe_copy_file(built_bin, release_bin, ufs, mode=0o755)
 
     src_dir = resolve_source_directory(source_dir)
-    copy_src_to_release_lib(src_dir, release_lib_dir)
+    copy_src_to_release_lib(src_dir, release_lib_dir, user_fs=ufs)
+    version_writer = (ufs.atomic_write_text if is_managed_path(
+        release_dir, ufs) else None)
     write_installed_version(
-        release_dir, source_dir=_resolve_version_source_dir(source_dir)
+        release_dir,
+        source_dir=_resolve_version_source_dir(source_dir,
+                                               target_identity=ident),
+        text_writer=version_writer,
     )
 
+    quoted_dest_dir = shlex.quote(
+        os.path.dirname(os.path.abspath(str(dest_path))))
     quoted_release_bin = shlex.quote(release_bin)
     quoted_dest = shlex.quote(str(dest_path))
     cmd = [
         "sudo",
         "sh",
         "-c",
-        f"ln -sf {quoted_release_bin} {quoted_dest} || cp {quoted_release_bin} {quoted_dest}",
+        (f"mkdir -p {quoted_dest_dir} && "
+         f"(ln -sf {quoted_release_bin} {quoted_dest} || "
+         f"cp {quoted_release_bin} {quoted_dest})"),
     ]
     res = subprocess.run(cmd, check=False)
     return res.returncode == 0
 
 
-def install_skill(source_dir=None):
-    home_dir = os.path.expanduser("~")
+def install_skill(
+    source_dir=None,
+    *,
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+):
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
+    home_dir = str(ident.home_dir)
     target_dirs = [
         os.path.join(home_dir, ".gemini", "config", "skills", "emu_dev_cli"),
         os.path.join(home_dir, ".gemini", "skills", "emu_dev_cli"),
     ]
-    installed_files = []
-
-    candidate_skills = []
-    if source_dir:
-        candidate_skills.append(
-            os.path.join(
-                source_dir,
-                "hardware",
-                "google",
-                "aemu",
-                "tools",
-                "emu-dev-cli",
-                "skills",
-                "SKILL.md",
-            )
-        )
-        candidate_skills.append(os.path.join(source_dir, "skills", "SKILL.md"))
-    module_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    candidate_skills.append(os.path.join(module_root, "skills", "SKILL.md"))
-    candidate_skills.append(
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "SKILL.md")
-    )
-    candidate_skills.append(
-        os.path.join(home_dir, ".android", "emu-dev-cli", "skills", "SKILL.md")
-    )
-    candidate_skills.append(
-        os.path.join(home_dir, ".android", "emu-dev-cli", "lib", "skills", "SKILL.md")
-    )
-    resolved_ws_skill = WorkspacePathResolver("emu-main-next").find_file(
-        "hardware/google/aemu/tools/emu-dev-cli/skills/SKILL.md"
-    )
-    if resolved_ws_skill:
-        candidate_skills.append(str(resolved_ws_skill))
-
-    content_to_write = None
-    for cand in candidate_skills:
-        if cand and os.path.exists(cand):
-            try:
-                with open(cand, "r", encoding="utf-8") as f:
-                    content_to_write = f.read()
-                break
-            except OSError as e:
-                sys.stderr.write(f"ℹ️ Could not read skill from {cand}: {e}\n")
-
-    if not content_to_write:
-        searched = ", ".join(c for c in candidate_skills if c)
+    ws_skill = WorkspacePathResolver(
+        "emu-main-next", home_dir=ident.home_dir).find_file(
+            "hardware/google/aemu/tools/emu-dev-cli/skills/SKILL.md")
+    candidates = collect_skill_candidates(source_dir, __file__, home_dir,
+                                          ws_skill)
+    content = read_first_skill_content(candidates, user_fs=ufs)
+    if not content:
+        searched = ", ".join(c for c in candidates if c)
         sys.stderr.write(
             f"⚠️ Warning: Could not locate skills/SKILL.md to install (searched: {searched}). "
             "Configure the workspace path with 'emu-dev-cli source-directory set emu-main-next <path>' or pass --source-dir.\n"
         )
         return []
-
+    installed_files = []
     for target_dir in target_dirs:
         try:
-            os.makedirs(target_dir, exist_ok=True)
             skill_file = os.path.join(target_dir, "SKILL.md")
-            with open(skill_file, "w", encoding="utf-8") as f:
-                f.write(content_to_write)
+            safe_write_text(skill_file, content, ufs)
             installed_files.append(skill_file)
         except OSError as e:
             sys.stderr.write(
                 f"⚠️ Warning: Could not install skill to {target_dir}: {e}\n"
             )
-
     return installed_files
+
+
+def reconcile_agent_assets(
+    dest_path: str | Path,
+    *,
+    release_dir: str | None = None,
+    refresh_plugin_only: bool = False,
+    target_identity: TargetUserIdentity | None = None,
+    user_fs: UserHomeFs | None = None,
+    pstack_skills: str | None = None,
+) -> dict:
+    """Reconciles skills, `aemu-harness` plugin, sidecars, and user config."""
+    ident, ufs = resolve_session_user_fs(target_identity, user_fs)
+    dest_str = str(dest_path) if dest_path else ""
+    rel_dir = (str(release_dir) if release_dir is not None else
+               get_release_package_directory(dest_str, target_identity=ident))
+    skill_files = install_skill(target_identity=ident, user_fs=ufs)
+    extra = ({"pstack_skills": pstack_skills}
+             if pstack_skills is not None else {})
+    if refresh_plugin_only:
+        harness_report = refresh_installed_harness_plugin(
+            dest_str,
+            release_dir=rel_dir,
+            target_identity=ident,
+            user_fs=ufs,
+            **extra,
+        )
+    else:
+        harness_report = reconcile_plugin_asset(
+            _load_fresh_plugin_installer_module,
+            dest_str,
+            rel_dir,
+            None,
+            None,
+            ident.home_dir,
+            build_plugin_bundle_fs_adapter(ufs),
+            lambda pdir: restart_running_harness_sidecars(
+                pdir, target_identity=ident),
+            **extra,
+        )
+    ensure_codesearch_urls_config(home_dir=ident.home_dir,
+                                  text_writer=ufs.atomic_write_text)
+    return {
+        "skill_files": skill_files,
+        "harness_plugin": harness_report,
+        "codesearch_urls_updated": True,
+        "plugin_installed": bool(harness_report.get("installed")),
+    }
 
 
 KNOWN_LEGACY_SHA256_HASHES = {
@@ -1051,13 +950,15 @@ class InstallCommand(Command):
     help = "Install emu-dev-cli global launcher and agent SKILL.md into user environment"
 
     def configure_parser(self, parser) -> None:
-        default_path = detect_default_install_path()
         parser.add_argument(
             "--path",
             type=str,
-            default=default_path,
-            help=f"Destination executable path (defaults to '{default_path}')",
+            default=None,
+            help=
+            "Destination executable path (defaults to ~/.android/bin/emu-dev-cli)",
         )
+        from install.pstack_skills_preference import add_pstack_skills_argument
+        add_pstack_skills_argument(parser)
 
     def execute(self, args, ctx: ExecutionContext) -> CommandResult:
         del ctx
@@ -1071,7 +972,9 @@ def register_parser(subparsers):
 
 def run_install_cmd(args) -> CommandResult:
     json_mode = getattr(args, "json", False)
-    dest_path = getattr(args, "path", None) or detect_default_install_path()
+    ident, ufs = resolve_session_user_fs()
+    dest_path = getattr(args, "path", None) or detect_default_install_path(
+        target_identity=ident, user_fs=ufs)
 
     built_bin = os.path.normpath(
         os.environ.get("EMU_DEV_CLI_LAUNCHER_EXE") or sys.argv[0]
@@ -1085,51 +988,98 @@ def run_install_cmd(args) -> CommandResult:
 
     final_installed = None
     try:
-        install_launcher_wrapper(built_bin, dest_path)
+        install_launcher_wrapper(
+            built_bin,
+            dest_path,
+            target_identity=ident,
+            user_fs=ufs,
+            refresh_plugin=False,
+        )
         final_installed = dest_path
     except PermissionError:
-        if install_launcher_with_sudo(built_bin, dest_path):
+        if install_launcher_with_sudo(built_bin,
+                                      dest_path,
+                                      target_identity=ident,
+                                      user_fs=ufs):
             final_installed = dest_path
         else:
-            fallback = get_fallback_install_path()
-            install_launcher_wrapper(built_bin, fallback)
+            fallback = get_fallback_install_path(target_identity=ident)
+            install_launcher_wrapper(
+                built_bin,
+                fallback,
+                target_identity=ident,
+                user_fs=ufs,
+                refresh_plugin=False,
+            )
             final_installed = fallback
 
-    skill_files = install_skill()
-    harness_report = {}
-    try:
-        release_pkg_dir = get_release_package_directory(final_installed or dest_path)
-        installed_lib = os.path.join(release_pkg_dir, "lib")
-        plugin_mod = _load_fresh_plugin_installer_module(release_pkg_dir)
-        harness_report = plugin_mod.install_harness_plugin(
-            cli_command=str(final_installed) if final_installed else None,
-            cli_src_dir=installed_lib if os.path.isdir(installed_lib) else None,
-        )
-        if harness_report.get("installed") and harness_report.get("plugin_dir"):
-            harness_report["restarted_sidecar_pids"] = restart_running_harness_sidecars(
-                Path(harness_report["plugin_dir"])
-            )
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Could not install harness plugin: %s", exc)
-    ensure_codesearch_urls_config()
+    from install.pstack_skills_preference import persist_pstack_skills_if_explicit
+
+    pstack_skills = getattr(args, "pstack_skills", None)
+    reconciled = reconcile_agent_assets(
+        str(final_installed or dest_path),
+        release_dir=get_release_package_directory(final_installed or dest_path,
+                                                  target_identity=ident),
+        target_identity=ident,
+        user_fs=ufs,
+        **({"pstack_skills": pstack_skills} if pstack_skills is not None else {}),
+    )
+    skill_files = reconciled["skill_files"]
+    harness_report = reconciled["harness_plugin"]
+    plugin_installed = bool(harness_report.get("installed"))
+    persist_pstack_skills_if_explicit(
+        harness_report, pstack_skills, user_fs=ufs, home_dir=ident.home_dir
+    )
 
     cleanup_reports = {}
-    for entry in get_all_source_directories():
+    all_sources = get_all_source_directories(home_dir=ident.home_dir)
+    for entry in all_sources:
         s_path = entry.get("path") if isinstance(entry, dict) else entry
         if s_path and os.path.isdir(s_path):
             cleanup_reports[s_path] = cleanup_legacy_workspace_files(
                 s_path, quiet=json_mode
             )
 
+    if not plugin_installed:
+        plugin_err = harness_report.get(
+            "error", "Failed to install aemu-harness plugin.")
+        result = print_result(
+            {
+                "status": "error",
+                "action": "install",
+                "summary":
+                    ("Installed emu_dev_cli release package, but failed to "
+                     f"install aemu-harness plugin: {plugin_err}"),
+                "error_message": plugin_err,
+                "exit_code": 1,
+                "launcher_path": str(final_installed),
+                "skill_files": skill_files,
+                "harness_plugin": harness_report,
+                "legacy_cleanup": cleanup_reports,
+            },
+            json_mode=json_mode,
+            is_error=True,
+        )
+        if final_installed and not json_mode:
+            print_path_instructions(final_installed)
+        return result
+
     result = print_result(
         {
-            "status": "success",
-            "action": "install",
-            "summary": f"Successfully installed emu_dev_cli compiled release package, skills, and aemu-harness plugin",
-            "launcher_path": str(final_installed),
-            "skill_files": skill_files,
-            "harness_plugin": harness_report,
-            "legacy_cleanup": cleanup_reports,
+            "status":
+                "success",
+            "action":
+                "install",
+            "summary":
+                "Successfully installed emu_dev_cli compiled release package, skills, and aemu-harness plugin",
+            "launcher_path":
+                str(final_installed),
+            "skill_files":
+                skill_files,
+            "harness_plugin":
+                harness_report,
+            "legacy_cleanup":
+                cleanup_reports,
         },
         json_mode=json_mode,
     )

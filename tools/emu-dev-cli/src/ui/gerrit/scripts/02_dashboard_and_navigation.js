@@ -1917,7 +1917,9 @@
     const pvEntry = state.presubmitTargetsByCl && state.presubmitTargetsByCl[num];
     const pvRunStatus = pvEntry && pvEntry.data ? (pvEntry.data.run_status || "") : "";
     const pvTotal = pvEntry && pvEntry.data && pvEntry.data.counts ? `${pvEntry.data.counts.total}:${pvEntry.data.counts.running}:${pvEntry.data.counts.queued}` : "";
-    const swarmSig = swarmObj ? `${swarmObj.state || ""}:${swarmObj.findings_count || 0}:${swarmObj.elapsed_sec || 0}` : "";
+    const swarmSig = swarmObj
+      ? `${swarmObj.state || ""}:${swarmObj.total_findings || swarmObj.findings_count || 0}:${swarmObj.elapsed_sec || 0}:${typeof getFormalGateCacheKey === "function" ? getFormalGateCacheKey(swarmObj) : ""}`
+      : "";
     return `${commitSig}|${stackId || ""}|${stateBits}|${state.sortBy || "smart"}|${state.viewer || ""}|${pvRunStatus}|${pvTotal}|${swarmSig}`;
   }
 

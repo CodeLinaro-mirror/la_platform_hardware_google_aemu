@@ -923,8 +923,17 @@ class WorkflowUISecurityTest(unittest.TestCase):
         self.state_dir = self.temp_dir / "state"
         self.cache_dir = self.temp_dir / "cache"
         self.workspace = self.temp_dir / "workspace"
+        self.formal_dir = self.temp_dir / "formal"
+        self.harness_dir = self.temp_dir / "harness"
         self.outside = self.temp_dir / "outside"
-        for directory in (self.state_dir, self.cache_dir, self.workspace, self.outside):
+        for directory in (
+            self.state_dir,
+            self.cache_dir,
+            self.workspace,
+            self.formal_dir,
+            self.harness_dir,
+            self.outside,
+        ):
             directory.mkdir()
         self.secret = self.outside / "secret.txt"
         self.secret.write_text("top secret", encoding="utf-8")
@@ -937,7 +946,14 @@ class WorkflowUISecurityTest(unittest.TestCase):
             patcher = mock.patch.object(server_module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        env_patcher = mock.patch.dict(os.environ, {"JETSKI_BRAIN_DIR": str(self.temp_dir / "brain")})
+        env_patcher = mock.patch.dict(
+            os.environ,
+            {
+                "JETSKI_BRAIN_DIR": str(self.temp_dir / "brain"),
+                "EMU_DEV_CLI_FORMAL_DIR": str(self.formal_dir),
+                "EMU_DEV_CLI_HARNESS_DIR": str(self.harness_dir),
+            },
+        )
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
 
@@ -1127,9 +1143,141 @@ class WorkflowUISecurityTest(unittest.TestCase):
     def test_artifact_rejection_names_the_allowed_roots(self):
         status, _, data = self.artifact(self.secret)
         self.assertEqual(status, 403)
-        for root in (self.state_dir, self.cache_dir, self.workspace):
+        for root in (self.state_dir, self.cache_dir, self.formal_dir, self.harness_dir, self.workspace):
             self.assertIn(str(root), data["error"])
         self.assertIn("source-directory set", data["error"])
+
+    def test_artifact_sandboxed_previews_and_truncation_default_mode(self):
+        svg_file = self.formal_dir / "run1" / "state_graph.svg"
+        svg_file.parent.mkdir(parents=True)
+        svg_file.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg"><text>∀x → y</text></svg>',
+            encoding="utf-8",
+        )
+        status, headers, data = self.artifact(svg_file)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertFalse(data["truncated"])
+        self.assertEqual(data["preview_kind"], "svg")
+        self.assertTrue(data["renderable"])
+        self.assertEqual(data["default_mode"], "rendered")
+        self.assertIn("data:image/svg+xml;base64,", data["sandboxed_srcdoc"])
+
+        # Oversized SVG falls back to default_mode == "raw" with truncation notice card.
+        big_svg = self.formal_dir / "run1" / "huge.svg"
+        big_svg.write_text(
+            "<svg>" + ("a" * (self.server_module.MAX_ARTIFACT_PREVIEW_BYTES + 64)) + "</svg>",
+            encoding="utf-8",
+        )
+        st_big, _, d_big = self.artifact(big_svg)
+        self.assertEqual(st_big, 200)
+        self.assertTrue(d_big["truncated"])
+        self.assertEqual(d_big["default_mode"], "raw")
+        self.assertIn("SVG preview truncated", d_big["sandboxed_srcdoc"])
+
+        # Markdown with sibling SVG image inlines confined asset as data: URI.
+        md_file = self.formal_dir / "run1" / "report.md"
+        md_file.write_text("# Proof\n\n![g](./state_graph.svg)\n", encoding="utf-8")
+        st_md, hdr_md, d_md = self.artifact(md_file)
+        self.assertEqual(st_md, 200)
+        self.assertEqual(hdr_md.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(d_md["preview_kind"], "markdown")
+        self.assertEqual(d_md["default_mode"], "rendered")
+        self.assertEqual(d_md["inlined_assets"]["count"], 1)
+        self.assertIn("data:image/svg+xml;base64,", d_md["sandboxed_srcdoc"])
+
+        # HTML under harness cache strips <script> and <meta http-equiv="refresh">.
+        html_file = self.harness_dir / "review-swarm" / "cl1" / "chart.html"
+        html_file.parent.mkdir(parents=True)
+        html_file.write_text(
+            '<html><head><meta http-equiv="refresh" content="0;url=https://evil.example">'
+            "</head><body><script>alert(1)</script><p>Safe</p></body></html>",
+            encoding="utf-8",
+        )
+        st_h, _, d_h = self.artifact(html_file)
+        self.assertEqual(st_h, 200)
+        self.assertEqual(d_h["preview_kind"], "html")
+        self.assertEqual(d_h["default_mode"], "rendered")
+        self.assertNotIn("<script>", d_h["sandboxed_srcdoc"].lower())
+        self.assertNotIn("evil.example", d_h["sandboxed_srcdoc"])
+        self.assertIn("Safe", d_h["sandboxed_srcdoc"])
+
+        # Symlink escape from formal root is blocked with 403.
+        escape_link = self.formal_dir / "bad_link.svg"
+        try:
+            escape_link.symlink_to(self.secret)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            st_esc, _, _ = self.artifact(escape_link)
+            self.assertEqual(st_esc, 403)
+
+    def test_understand_prove_endpoint_auth_and_repo_containment(self):
+        self.assertEqual(self.request("/api/understand-prove", token="bad")[0], 401)
+        status, headers, empty_data = self.request("/api/understand-prove")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(empty_data["status"], "empty")
+
+        receipt_dir = self.harness_dir / "review-swarm" / "sha_abc"
+        receipt_dir.mkdir(parents=True)
+        (receipt_dir / "formal_proof_receipt.json").write_text(
+            json.dumps({"verified_mode": "state_transition_proof", "engine": "tlc"}),
+            encoding="utf-8",
+        )
+        receipt_dir_2 = self.harness_dir / "review-swarm" / "sha_other"
+        receipt_dir_2.mkdir(parents=True)
+        (receipt_dir_2 / "formal_proof_receipt.json").write_text(
+            json.dumps({"verified_mode": "equivalence_proof", "engine": "z3"}),
+            encoding="utf-8",
+        )
+        st_ok, _, populated = self.request("/api/understand-prove?digests=1")
+        self.assertEqual(st_ok, 200)
+        self.assertEqual(populated["status"], "stale")
+        self.assertEqual(populated["summary"]["receipt_count"], 2)
+        self.assertEqual(populated["summary"]["matching_head_count"], 0)
+
+        # Filters by ?target= query param.
+        st_filt, _, filtered = self.request("/api/understand-prove?target=sha_abc")
+        self.assertEqual(st_filt, 200)
+        self.assertEqual(filtered["summary"]["receipt_count"], 1)
+        self.assertEqual(filtered["receipts"][0]["target_id"], "sha_abc")
+
+        # Accepts valid ?repo= inside allowed workspace roots.
+        st_ws, _, ws_data = self.request(
+            "/api/understand-prove?repo=" + urllib.parse.quote(str(self.workspace), safe="")
+        )
+        self.assertEqual(st_ws, 200)
+        self.assertIn("git_context", ws_data)
+
+        # Rejects ?repo= pointing outside allowed workspace roots.
+        st_bad_repo, _, err_data = self.request(
+            "/api/understand-prove?repo=" + urllib.parse.quote(str(self.outside), safe="")
+        )
+        self.assertEqual(st_bad_repo, 403)
+        self.assertIn("outside allowed workspaces", err_data["error"])
+
+    def test_understand_prove_endpoint_rejects_repo_symlink_escape(self):
+        escape_repo = self.workspace / "escape_repo_link"
+        try:
+            escape_repo.symlink_to(self.outside)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unsupported: {exc}")
+        st_esc, _, err_data = self.request(
+            "/api/understand-prove?repo=" + urllib.parse.quote(str(escape_repo), safe="")
+        )
+        self.assertEqual(st_esc, 403)
+        self.assertIn("outside allowed workspaces", err_data["error"])
+
+    def test_index_html_artifact_modal_uses_sandboxed_iframe_and_toggle(self):
+        html = self.server_module.get_ui_html_path().read_text(encoding="utf-8")
+        self.assertIn('id="modalPreviewFrame" sandbox=""', html)
+        self.assertIn('id="btnModalRendered"', html)
+        self.assertIn('id="btnModalRaw"', html)
+        self.assertIn('id="modalTruncBanner"', html)
+        self.assertIn("data.renderable", html)
+        self.assertIn("navigator.clipboard.writeText(currentModalRawContent)", html)
+        self.assertNotIn("URL.createObjectURL", html)
 
     def test_session_create_confines_repo_to_workspace(self):
         steps = [{"type": "custom_step", "custom_instructions": "Say hello 测试_🚀_é"}]

@@ -301,7 +301,10 @@ fn discover_emulator_pid_ini_with(
         },
     };
     #[cfg(not(unix))]
-    let eff_expected_uid: Option<u32> = None;
+    let eff_expected_uid: Option<u32> = {
+        let _ = expected_uid;
+        None
+    };
 
     let mut dirs = get_netsim_discovery_dirs(environ, os);
     extend_unique(&mut dirs, host_dirs);

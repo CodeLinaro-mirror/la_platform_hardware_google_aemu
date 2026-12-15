@@ -37,6 +37,8 @@ from core.process import (
     ProcessResult,
     SubprocessRunner,
     TIMEOUT_EXIT_CODE,
+    describe_signal,
+    why_not_runnable,
 )
 
 
@@ -226,6 +228,27 @@ class ProcessTest(unittest.TestCase):
         events = bus.recorded_events(SubprocessInvoked)
         self.assertEqual(len(events), 6)
         self.assertTrue(events[1].timed_out)
+
+    def test_describe_signal_and_why_not_runnable(self) -> None:
+        self.assertEqual(describe_signal(9), "signal 9 (SIGKILL)")
+        self.assertEqual(describe_signal(999), "signal 999")
+
+        with tempfile.TemporaryDirectory(prefix="emu_runnable_测试_") as tmp_dir:
+            root = Path(tmp_dir)
+            self.assertEqual(why_not_runnable(str(root / "missing")), "does not exist")
+            self.assertEqual(why_not_runnable(str(root)), "is not a file")
+
+            script = root / "tool.py"
+            script.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            script.chmod(0o644)
+            self.assertIsNone(why_not_runnable(str(script), allow_python_script=True))
+            if os.name != "nt":
+                self.assertEqual(why_not_runnable(str(script)), "is not executable")
+
+            exe = root / "tool.bin"
+            exe.write_text("binary", encoding="utf-8")
+            exe.chmod(0o755)
+            self.assertIsNone(why_not_runnable(str(exe)))
 
 
 if __name__ == "__main__":

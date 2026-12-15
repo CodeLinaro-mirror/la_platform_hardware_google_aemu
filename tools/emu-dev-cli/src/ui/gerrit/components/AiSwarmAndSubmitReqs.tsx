@@ -147,11 +147,80 @@ export interface CommitAiAnalysisPanelProps {
   analyzedByLdap?: string;
   shared?: boolean;
   bottomLineHtml?: string;
+  inYourOwnWordsHtml?: string;
   underlyingProblemHtml?: string;
   chosenSolutionHtml?: string;
+  blastRadiusHtml?: string;
+  stateMachineDeltaHtml?: string;
+  swarmStatus?: SwarmStateEntry | null;
+  formalGateFailed?: boolean;
+  formalGateDegraded?: boolean;
+  formalGateMode?: string;
+  formalGateReason?: string;
+  wouldBlockUnderEnforce?: boolean;
   tradeoffsHtmlList?: string[];
   alternativesCount?: number;
   alternativesCardsHtml?: string;
+}
+
+export type QuickPromptChipKey = 'how' | 'why' | 'blast-radius' | 'statechart';
+
+export interface QuickPromptChipDef {
+  key: QuickPromptChipKey;
+  label: string;
+  title: string;
+  buildPrompt: (clNum: number) => string;
+}
+
+export const AI_QUICK_PROMPT_CHIP_DEFS: readonly QuickPromptChipDef[] = Object.freeze([
+  {
+    key: 'how',
+    label: '/how',
+    title: 'Ask Agent to explain how this CL works end-to-end',
+    buildPrompt: (num: number): string =>
+      `/how Explain how ag/${num} works end-to-end: entry points, control flow, data flow, and key callers.`,
+  },
+  {
+    key: 'why',
+    label: '/why',
+    title: 'Ask Agent why this CL was designed this way',
+    buildPrompt: (num: number): string =>
+      `/why Explain why ag/${num} was designed this way: motivation, history, linked bugs, and constraints.`,
+  },
+  {
+    key: 'blast-radius',
+    label: '/blast-radius',
+    title: 'Ask Agent to trace callers, subsystems, and impact scope',
+    buildPrompt: (num: number): string =>
+      `/blast-radius Trace the blast radius of ag/${num}: affected callers, subsystems, rollout risks, and untouched paths.`,
+  },
+  {
+    key: 'statechart',
+    label: 'Show Statechart / Invariants',
+    title: 'Ask Agent to summarize state transitions and invariants',
+    buildPrompt: (num: number): string =>
+      `Show the statechart, state transitions, and key invariants introduced or relied upon by ag/${num}.`,
+  },
+]);
+
+export function AiQuickPromptChipsBar(props: { num: number }): React.ReactElement {
+  const safeNum = Number(props.num);
+  return (
+    <div className="ai-quick-prompt-chips" role="group" aria-label="Quick analysis prompts">
+      {AI_QUICK_PROMPT_CHIP_DEFS.map((chip) => (
+        <button
+          key={chip.key}
+          type="button"
+          className="ai-intangibles-btn ai-quick-chip-btn"
+          data-chip-key={chip.key}
+          onClick={`openAiQuickPromptChip(${safeNum}, '${chip.key}')` as unknown as React.MouseEventHandler}
+          title={chip.title}
+        >
+          {chip.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export function CommitAiAnalysisPanel(props: CommitAiAnalysisPanelProps): React.ReactElement {
@@ -164,12 +233,41 @@ export function CommitAiAnalysisPanel(props: CommitAiAnalysisPanelProps): React.
     analyzedByLdap = '',
     shared = false,
     bottomLineHtml = '',
+    inYourOwnWordsHtml = '',
     underlyingProblemHtml = '',
     chosenSolutionHtml = '',
+    blastRadiusHtml = '',
+    stateMachineDeltaHtml = '',
+    swarmStatus = null,
+    formalGateFailed = false,
+    formalGateDegraded = false,
+    formalGateMode = '',
+    formalGateReason = '',
+    wouldBlockUnderEnforce = false,
     tradeoffsHtmlList = [],
     alternativesCount = 0,
     alternativesCardsHtml = '',
   } = props;
+
+  const hasScalarFormalGate = Boolean(
+    formalGateFailed ||
+      formalGateDegraded ||
+      formalGateMode ||
+      formalGateReason ||
+      wouldBlockUnderEnforce
+  );
+  const effectiveSwarm: SwarmStateEntry | null = swarmStatus
+    ? swarmStatus
+    : hasScalarFormalGate
+      ? {
+          verified_mode: formalGateMode || undefined,
+          formal_gate_failed: formalGateFailed || undefined,
+          formal_gate_degraded: formalGateDegraded || undefined,
+          formal_gate_reason: formalGateReason || undefined,
+          would_block_under_enforce: wouldBlockUnderEnforce || undefined,
+        }
+      : null;
+  const gateMeta = resolveFormalGateMeta(effectiveSwarm);
 
   return (
     <div
@@ -182,6 +280,9 @@ export function CommitAiAnalysisPanel(props: CommitAiAnalysisPanelProps): React.
           <span className="ai-intangibles-title">{`🧠 Problem & Alternatives · ag/${num}`}</span>
           <span className={`ai-scope-badge tone-${scopeTone}`}>
             {`${scopeIcon} ${scopeLabel}`}
+          </span>
+          <span className="pg-formal-gate-slot" data-formal-gate-cl={String(num)}>
+            <FormalGateBadge sw={effectiveSwarm} />
           </span>
           {analyzedByLdap || shared ? (
             <span
@@ -219,8 +320,20 @@ export function CommitAiAnalysisPanel(props: CommitAiAnalysisPanelProps): React.
         </div>
       </div>
       <div className="ai-intangibles-body">
+        <div
+          className="pg-formal-gate-banner-slot"
+          data-formal-gate-banner-cl={String(num)}
+        >
+          <FormalGateStatusBanner meta={gateMeta} />
+        </div>
         {bottomLineHtml ? (
           <div className="ai-bottom-line" dangerouslySetInnerHTML={{ __html: bottomLineHtml }} />
+        ) : null}
+        {inYourOwnWordsHtml ? (
+          <div className="ai-intangibles-box ai-intangibles-own-words">
+            <div className="ai-intangibles-box-label">In Your Own Words</div>
+            <div dangerouslySetInnerHTML={{ __html: inYourOwnWordsHtml }} />
+          </div>
         ) : null}
         <div className="ai-intangibles-grid">
           <div className="ai-intangibles-box">
@@ -238,7 +351,20 @@ export function CommitAiAnalysisPanel(props: CommitAiAnalysisPanelProps): React.
               </ul>
             ) : null}
           </div>
+          {blastRadiusHtml ? (
+            <div className="ai-intangibles-box ai-intangibles-blast-radius">
+              <div className="ai-intangibles-box-label">Blast Radius</div>
+              <div dangerouslySetInnerHTML={{ __html: blastRadiusHtml }} />
+            </div>
+          ) : null}
+          {stateMachineDeltaHtml ? (
+            <div className="ai-intangibles-box ai-intangibles-state-delta">
+              <div className="ai-intangibles-box-label">State Machine Delta</div>
+              <div dangerouslySetInnerHTML={{ __html: stateMachineDeltaHtml }} />
+            </div>
+          ) : null}
         </div>
+        <AiQuickPromptChipsBar num={num} />
         {alternativesCount > 0 ? (
           <div>
             <div className="ai-alt-section-title">{`Alternative Solutions (${alternativesCount})`}</div>
@@ -271,6 +397,22 @@ export interface SwarmFindingItem {
   locHtml?: string;
 }
 
+export interface FormalProofReceiptSummary {
+  verified_mode?: string;
+  status?: string;
+  commit_sha?: string;
+  patch_id?: string;
+  would_block_under_enforce?: boolean;
+  failed?: boolean;
+  degraded?: boolean;
+  degraded_reason?: string;
+  banner?: string;
+  verifier_surface_modified?: boolean;
+  verifier_surface_paths?: string[];
+  engine?: string;
+  recorded_at?: string;
+}
+
 export interface SwarmStateEntry {
   state?: string;
   phase?: string;
@@ -281,34 +423,206 @@ export interface SwarmStateEntry {
   parallel_speedup?: number;
   agents?: SwarmAgentStatus[];
   findings?: SwarmFindingItem[];
+  verified_mode?: string;
+  would_block_under_enforce?: boolean;
+  formal_gate_failed?: boolean;
+  formal_gate_degraded?: boolean;
+  formal_gate_banner?: string;
+  formal_gate_reason?: string;
+  formal_proof_receipt?: FormalProofReceiptSummary | null;
+}
+
+const PASSING_VERIFIED_MODES: ReadonlySet<string> = new Set([
+  'state_transition_proof',
+  'equivalence_proof',
+  'verified',
+  'not_state_mutating',
+  'stateless_fast_skip',
+]);
+
+const FAILED_VERIFIED_MODES: ReadonlySet<string> = new Set([
+  'failed_counterexample',
+  'rejected',
+]);
+
+const DEGRADED_VERIFIED_MODES: ReadonlySet<string> = new Set([
+  'inconclusive_boundary',
+  'advisory_unverified',
+]);
+
+const FAILED_STATUS_VALUES: ReadonlySet<string> = new Set([
+  'failed',
+  'rejected',
+  'failed_counterexample',
+]);
+
+interface ResolvedFormalGateMeta {
+  hasReceipt: boolean;
+  verifiedMode: string;
+  isVerified: boolean;
+  isDegraded: boolean;
+  isFailed: boolean;
+  wouldBlock: boolean;
+  reason: string;
+  title: string;
+}
+
+function resolveFormalGateMeta(sw?: SwarmStateEntry | null): ResolvedFormalGateMeta {
+  const receipt = sw && sw.formal_proof_receipt ? sw.formal_proof_receipt : null;
+  const verifiedMode = String(
+    (sw && sw.verified_mode) || (receipt && receipt.verified_mode) || ''
+  )
+    .trim()
+    .toLowerCase();
+  const statusVal = String((receipt && receipt.status) || '')
+    .trim()
+    .toLowerCase();
+  const wouldBlock = Boolean(
+    (sw && sw.would_block_under_enforce === true) ||
+      (receipt && receipt.would_block_under_enforce === true)
+  );
+  const explicitFailed = Boolean(
+    (sw && sw.formal_gate_failed === true) ||
+      (receipt && receipt.failed === true) ||
+      FAILED_VERIFIED_MODES.has(verifiedMode) ||
+      FAILED_STATUS_VALUES.has(statusVal)
+  );
+  const explicitDegraded = Boolean(
+    (sw && sw.formal_gate_degraded === true) ||
+      (receipt && receipt.degraded === true) ||
+      DEGRADED_VERIFIED_MODES.has(verifiedMode) ||
+      statusVal === 'degraded'
+  );
+  const reason = String(
+    (sw && sw.formal_gate_reason) || (receipt && receipt.degraded_reason) || ''
+  ).trim();
+  const hasReceipt = Boolean(
+    receipt ||
+      verifiedMode ||
+      explicitFailed ||
+      explicitDegraded ||
+      wouldBlock ||
+      (sw && sw.state === 'formal_receipt')
+  );
+  const isFailed = explicitFailed;
+  const isVerified = Boolean(
+    hasReceipt &&
+      !isFailed &&
+      !explicitDegraded &&
+      !wouldBlock &&
+      PASSING_VERIFIED_MODES.has(verifiedMode)
+  );
+  const isDegraded = Boolean(hasReceipt && !isFailed && !isVerified);
+  const parts: string[] = [];
+  if (verifiedMode) {
+    parts.push(`mode: ${verifiedMode}`);
+  } else if (isDegraded) {
+    parts.push('mode: unverified');
+  }
+  if (wouldBlock) parts.push('would block under ENFORCE');
+  if (reason) parts.push(reason);
+  return {
+    hasReceipt,
+    verifiedMode,
+    isVerified,
+    isDegraded,
+    isFailed,
+    wouldBlock,
+    reason,
+    title: parts.join(' · ') || 'Formal State Gate status',
+  };
+}
+
+export function FormalGateBadge(props: { sw?: SwarmStateEntry | null }): React.ReactElement | null {
+  const meta = resolveFormalGateMeta(props.sw);
+  if (!meta.hasReceipt) return null;
+  if (meta.isFailed) {
+    return (
+      <span
+        className="slot slot-swarm-failed"
+        data-formal-gate="failed"
+        title={meta.title}
+      >
+        {'✕ [Formal State Gate: FAILED]'}
+      </span>
+    );
+  }
+  if (meta.isDegraded) {
+    return (
+      <span
+        className="slot slot-swarm-degraded"
+        data-formal-gate="degraded"
+        title={meta.title}
+      >
+        {'⚠ [Formal State Gate: DEGRADED]'}
+      </span>
+    );
+  }
+  return null;
+}
+
+function FormalGateStatusBanner(props: { meta: ResolvedFormalGateMeta }): React.ReactElement | null {
+  const { meta } = props;
+  if (!meta.isFailed && !meta.isDegraded) return null;
+  const cls = meta.isFailed ? 'formal-gate-banner is-failed' : 'formal-gate-banner is-degraded';
+  const label = meta.isFailed ? '✕ [Formal State Gate: FAILED]' : '⚠ [Formal State Gate: DEGRADED]';
+  return (
+    <div className={cls} role="status" data-formal-gate={meta.isFailed ? 'failed' : 'degraded'}>
+      <strong>{label}</strong>
+      {meta.verifiedMode ? (
+        <span className="formal-gate-meta">{meta.verifiedMode}</span>
+      ) : (
+        <span className="formal-gate-meta">unverified</span>
+      )}
+      {meta.wouldBlock ? (
+        <span className="formal-gate-meta is-block">would block under ENFORCE</span>
+      ) : null}
+      {meta.reason ? <span className="formal-gate-reason">{meta.reason}</span> : null}
+    </div>
+  );
 }
 
 export function ClSwarmBadge(props: { sw?: SwarmStateEntry | null; elapsedSec?: number }): React.ReactElement | null {
   const { sw, elapsedSec = 0 } = props;
   if (!sw) return null;
+  const gateMeta = resolveFormalGateMeta(sw);
+  const gateBadge =
+    gateMeta.isDegraded || gateMeta.isFailed ? <FormalGateBadge sw={sw} /> : null;
   if (sw.state === 'running') {
     const done = Number(sw.completed_specialists || 0);
     const total = Number(sw.total_specialists || 8);
-    return (
+    const runSpan = (
       <span className="slot slot-swarm-running">
         <span className="swarm-spinner"></span>
         {` Review Swarm · ${done}/${total} (${elapsedSec}s)`}
       </span>
     );
+    return gateBadge ? <>{runSpan} {gateBadge}</> : runSpan;
   }
   if (sw.state === 'completed') {
     const findings = Number(sw.total_findings || (sw.findings ? sw.findings.length : 0));
     const wall = sw.wall_clock_sec ? `${Number(sw.wall_clock_sec).toFixed(1)}s` : 'done';
-    if (findings === 0) {
-      return <span className="slot slot-swarm-clean">{`✓ Swarm Clean (${wall})`}</span>;
-    }
-    return (
-      <span className="slot slot-swarm-findings">
-        {`★ Swarm: ${findings} finding${findings === 1 ? '' : 's'} (${wall})`}
-      </span>
-    );
+    const doneSpan =
+      findings === 0 ? (
+        <span className="slot slot-swarm-clean">{`✓ Swarm Clean (${wall})`}</span>
+      ) : (
+        <span className="slot slot-swarm-findings">
+          {`★ Swarm: ${findings} finding${findings === 1 ? '' : 's'} (${wall})`}
+        </span>
+      );
+    return gateBadge ? <>{doneSpan} {gateBadge}</> : doneSpan;
   }
-  return null;
+  if (sw.state === 'formal_receipt') {
+    if (gateBadge) return gateBadge;
+    if (gateMeta.isVerified) {
+      return (
+        <span className="slot slot-swarm-clean" data-formal-gate="verified" title={gateMeta.title}>
+          {`✓ Formal: ${gateMeta.verifiedMode}`}
+        </span>
+      );
+    }
+  }
+  return gateBadge;
 }
 
 export function SpecialistChips(props: {
@@ -413,6 +727,7 @@ export function CommitSwarmPanel(props: {
 }): React.ReactElement | null {
   const { clNum, sw, elapsedSec = 0, defaultSpecialists = [] } = props;
   if (!sw) return null;
+  const gateMeta = resolveFormalGateMeta(sw);
   if (sw.state === 'running') {
     const done = Number(sw.completed_specialists || 0);
     const total = Math.max(1, Number(sw.total_specialists || 8));
@@ -437,6 +752,7 @@ export function CommitSwarmPanel(props: {
             {phaseLabel}
           </span>
         </div>
+        <FormalGateStatusBanner meta={gateMeta} />
         <div className="swarm-specialist-grid">
           <SpecialistChips
             agents={sw.agents}
@@ -452,12 +768,19 @@ export function CommitSwarmPanel(props: {
     const fCnt = Number(sw.total_findings != null ? sw.total_findings : findings.length);
     const wall = sw.wall_clock_sec ? `${Number(sw.wall_clock_sec).toFixed(1)}s` : '';
     const speedup = sw.parallel_speedup ? ` · ${Number(sw.parallel_speedup).toFixed(2)}x parallel speedup` : '';
-    const cleanCls = fCnt === 0 ? 'completed-clean' : '';
+    const cleanCls = fCnt === 0 && !gateMeta.isDegraded && !gateMeta.isFailed ? 'completed-clean' : '';
     const headline =
       fCnt === 0
         ? '✓ 8-Specialist Review Swarm Clean (0 findings)'
         : `★ 8-Specialist Review Swarm Complete · ${fCnt} Verified Finding${fCnt === 1 ? '' : 's'}`;
-    const headColor = fCnt === 0 ? '#96d9ab' : '#d2c4f0';
+    const headColor =
+      fCnt === 0
+        ? gateMeta.isFailed
+          ? '#fecaca'
+          : gateMeta.isDegraded
+            ? '#fde68a'
+            : '#96d9ab'
+        : '#d2c4f0';
     return (
       <div className={`swarm-live-panel ${cleanCls}`}>
         <div className="swarm-panel-header">
@@ -482,6 +805,7 @@ export function CommitSwarmPanel(props: {
             </button>
           </div>
         </div>
+        <FormalGateStatusBanner meta={gateMeta} />
         <div className="swarm-specialist-grid">
           <SpecialistChips
             agents={sw.agents}
@@ -490,6 +814,29 @@ export function CommitSwarmPanel(props: {
           />
         </div>
         <SwarmFindingsList clNum={clNum} findings={findings} />
+      </div>
+    );
+  }
+  if (sw.state === 'formal_receipt' && gateMeta.hasReceipt) {
+    const stateCls = gateMeta.isFailed
+      ? 'formal-failed'
+      : gateMeta.isDegraded
+        ? 'formal-degraded'
+        : 'completed-clean';
+    return (
+      <div className={`swarm-live-panel ${stateCls}`} data-formal-gate-panel="true">
+        {gateMeta.isVerified ? (
+          <div className="swarm-panel-header">
+            <strong style={{ color: '#96d9ab' }}>
+              {`✓ Formal State Gate Verified · ${gateMeta.verifiedMode}`}
+            </strong>
+          </div>
+        ) : (
+          <FormalGateStatusBanner meta={gateMeta} />
+        )}
+        <div className="swarm-specialist-grid">
+          <AiQuickPromptChipsBar num={clNum} />
+        </div>
       </div>
     );
   }
@@ -970,6 +1317,16 @@ export function renderCommitAiAnalysisPanelHtml(props: CommitAiAnalysisPanelProp
 export function renderClSwarmBadgeHtml(sw?: SwarmStateEntry | null, elapsedSec = 0): string {
   if (!sw) return '';
   return renderReactToHtml(<ClSwarmBadge sw={sw} elapsedSec={elapsedSec} />);
+}
+
+export function renderFormalGateBadgeHtml(sw?: SwarmStateEntry | null): string {
+  if (!sw) return '';
+  return renderReactToHtml(<FormalGateBadge sw={sw} />);
+}
+
+export function renderFormalGateStatusBannerHtml(sw?: SwarmStateEntry | null): string {
+  if (!sw) return '';
+  return renderReactToHtml(<FormalGateStatusBanner meta={resolveFormalGateMeta(sw)} />);
 }
 
 export function renderSpecialistChipsHtml(

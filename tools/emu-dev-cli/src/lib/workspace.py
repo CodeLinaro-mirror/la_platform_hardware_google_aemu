@@ -58,8 +58,12 @@ class WorkspacePathResolver:
         self,
         default_workspace: str = "emu-main-next",
         custom_roots: Optional[List[Union[str, Path]]] = None,
+        *,
+        home_dir: Optional[Union[str, Path]] = None,
     ):
         self.default_workspace = default_workspace
+        self.home_dir: Optional[Path] = (Path(home_dir)
+                                         if home_dir is not None else None)
         self.custom_roots: List[Path] = (
             [Path(r) for r in custom_roots]
             if custom_roots is not None
@@ -79,14 +83,15 @@ class WorkspacePathResolver:
 
         # 1. Check default workspace
         if self.default_workspace:
-            src_dir = get_source_directory(self.default_workspace)
+            src_dir = get_source_directory(self.default_workspace,
+                                           home_dir=self.home_dir)
             if src_dir:
                 cand = Path(src_dir) / p
                 if cand.is_dir():
                     return cand
 
         # 2. Check all registered source directories
-        for src_dir in get_all_source_directories():
+        for src_dir in get_all_source_directories(home_dir=self.home_dir):
             cand = Path(src_dir) / p
             if cand.is_dir():
                 return cand
@@ -114,14 +119,15 @@ class WorkspacePathResolver:
 
         # 1. Check default workspace
         if self.default_workspace:
-            src_dir = get_source_directory(self.default_workspace)
+            src_dir = get_source_directory(self.default_workspace,
+                                           home_dir=self.home_dir)
             if src_dir:
                 cand = Path(src_dir) / p
                 if cand.is_file():
                     return cand
 
         # 2. Check registry search helper
-        found = find_file_in_source_directories(str(p))
+        found = find_file_in_source_directories(str(p), home_dir=self.home_dir)
         if found and Path(found).is_file():
             return Path(found)
 
@@ -169,7 +175,8 @@ class WorkspacePathResolver:
 
         # 1. First attempt Bazel query for precise source file resolution
         try:
-            src_dir = get_source_directory(self.default_workspace)
+            src_dir = get_source_directory(self.default_workspace,
+                                           home_dir=self.home_dir)
             candidate_roots = [Path(src_dir)] if src_dir else []
             candidate_roots.extend(self.custom_roots)
             for root in candidate_roots:
@@ -270,7 +277,8 @@ class WorkspacePathResolver:
 
         # 1. Dynamically query Bazel target output artifact via BazelRunner cquery
         if bazel_target:
-            src_dir = get_source_directory(self.default_workspace)
+            src_dir = get_source_directory(self.default_workspace,
+                                           home_dir=self.home_dir)
             candidate_roots = [Path(src_dir)] if src_dir else []
             candidate_roots.extend(self.custom_roots)
 
@@ -289,7 +297,8 @@ class WorkspacePathResolver:
 
         # 2. Check bazel_bin_rel if provided
         if bazel_bin_rel:
-            src_dir = get_source_directory(self.default_workspace)
+            src_dir = get_source_directory(self.default_workspace,
+                                           home_dir=self.home_dir)
             if src_dir:
                 cand = Path(src_dir) / bazel_bin_rel
                 if cand.is_file() and (is_windows or os.access(cand, os.X_OK)):
@@ -310,13 +319,13 @@ class WorkspacePathResolver:
                                     return match
 
         # 4. Check pre-installed binary in release lib/bin/ (or ~/.android/emu-dev-cli/lib/bin/)
+        home_base = self.home_dir if self.home_dir is not None else Path.home()
         installed_candidates = [
-            Path.home() / ".android" / "emu-dev-cli" / "lib" / "bin" / exe_name,
+            home_base / ".android" / "emu-dev-cli" / "lib" / "bin" / exe_name,
         ]
         if is_windows:
-            local_appdata = os.environ.get(
-                "LOCALAPPDATA", str(Path.home() / "AppData" / "Local")
-            )
+            local_appdata = os.environ.get("LOCALAPPDATA",
+                                           str(home_base / "AppData" / "Local"))
             installed_candidates.insert(
                 0,
                 Path(local_appdata) / "Google" / "EmuDevCLI" / "lib" / "bin" / exe_name,

@@ -22,6 +22,15 @@ from pathlib import Path
 from typing import Any
 import webbrowser
 
+from commands.gerrit.handlers.ui_request_helpers import (
+    NON_CR_VOTE_LABEL_KEYS as _NON_CR_VOTE_LABEL_KEYS,
+    OPTIONAL_VOTE_LABEL_KEYS as _OPTIONAL_VOTE_LABEL_KEYS,
+    coerce_vote_flag as _coerce_vote_flag,
+    extract_code_question_kwargs as _extract_code_question_kwargs,
+    extract_extra_vote_labels as _extract_extra_vote_labels,
+    extract_optional_vote_labels as _extract_optional_vote_labels,
+    parse_swarm_revisions_query,
+)
 from commands.gerrit.services import inline_qa_service
 from commands.gerrit.services.diff_parser import (
     _candidate_gerrit_ui_template_paths,
@@ -35,11 +44,13 @@ from commands.gerrit.services.queue_service import (
 from commands.gerrit.services.ui_assets import (
     ASSET_ROUTE_APP_JS,
     ASSET_ROUTE_CSS,
+    ASSET_ROUTE_PREVIEW_SANDBOX_JS,
     ASSET_ROUTE_REACT_JS,
     IMMUTABLE_ASSET_CACHE_CONTROL,
     assemble_gerrit_ui_html,
     load_gerrit_ui_app_js,
     load_gerrit_ui_css,
+    load_gerrit_ui_preview_sandbox_js,
     load_gerrit_ui_react_bundle,
 )
 from core.web.agent_proxy import AgentProxy
@@ -72,6 +83,7 @@ MAX_PORT_PROBES = DEFAULT_MAX_PORT_PROBES
 PUBLIC_GET_ROUTES: frozenset[str] = frozenset({
     "/preload.js",
     ASSET_ROUTE_CSS,
+    ASSET_ROUTE_PREVIEW_SANDBOX_JS,
     ASSET_ROUTE_REACT_JS,
     ASSET_ROUTE_APP_JS,
 })
@@ -79,44 +91,6 @@ _UI_TOKEN_HINT = (
     "Open the Gerrit UI from the Jetski side panel, or through the URL printed by "
     "'emu-dev-cli gerrit ui' (it ends with ?token=...)."
 )
-
-_OPTIONAL_VOTE_LABEL_KEYS: tuple[str, ...] = (
-    "verified",
-    "presubmit_verified",
-    "performance",
-    "lint",
-    "bypass_presubmit",
-    "api_review",
-    "owners_override",
-    "rubber_stamp",
-    "commit_queue",
-    "open_source_licensing",
-    "trust",
-)
-_NON_CR_VOTE_LABEL_KEYS: frozenset[str] = frozenset(
-    (*_OPTIONAL_VOTE_LABEL_KEYS, "autosubmit", "presubmit_ready")
-)
-
-
-def _extract_optional_vote_labels(body: dict[str, Any]) -> dict[str, int | None]:
-    """Coerces optional integer Gerrit label values from a `/api/gerrit/vote` payload."""
-    return {
-        k: (int(body[k]) if body.get(k) is not None else None)
-        for k in _OPTIONAL_VOTE_LABEL_KEYS
-    }
-
-
-def _extract_extra_vote_labels(body: dict[str, Any]) -> dict[str, int]:
-    """Coerces custom `labels` dictionary entries from a `/api/gerrit/vote` payload."""
-    raw_labels = dict(body.get("labels") or {}) if isinstance(body.get("labels"), dict) else {}
-    extra_labels: dict[str, int] = {}
-    for k, v in raw_labels.items():
-        try:
-            extra_labels[str(k)] = int(v)
-        except (ValueError, TypeError):
-            pass
-    return extra_labels
-
 
 _is_truthy_query_flag = is_truthy_query_flag
 
@@ -155,38 +129,6 @@ def _resolve_asset_cache_control(req: WebRequest) -> str | None:
     return "default"
 
 
-def _extract_code_question_kwargs(req: WebRequest) -> dict[str, Any]:
-    """Extracts shared inline code question coordinates and metadata from `req`."""
-    body = req.body
-    default_line = int(body.get("line") or 1)
-    kwargs: dict[str, Any] = {
-        "cl_number": body.get("cl", ""),
-        "file_path": str(body.get("file_path") or body.get("file") or ""),
-        "start_line": int(body.get("start_line") or default_line),
-        "end_line": int(body.get("end_line") or default_line),
-        "code_snippet": str(body.get("code_snippet") or body.get("code") or ""),
-        "question": str(body.get("question") or ""),
-        "side": str(body.get("side") or "REVISION"),
-        "conversation_id": req.body_opt_str("conversationId"),
-        "project_id": req.body_opt_str("projectId"),
-        "thread_id": req.body_opt_str("threadId"),
-        "function_name": str(
-            body.get("function_name") or body.get("functionName") or ""
-        ).strip(),
-    }
-    viewer = str(body.get("viewer") or body.get("author") or "").strip()
-    if viewer:
-        kwargs["viewer_email"] = viewer
-    return kwargs
-
-
-def _coerce_vote_flag(raw_val: Any) -> bool | int | None:
-    """Coerces a vote flag (`autosubmit` / `presubmit_ready`) to `bool | int | None`."""
-    if isinstance(raw_val, bool) or raw_val is None:
-        return raw_val
-    return int(raw_val)
-
-
 class _GerritRouteEndpoints:
     """Cohesive Gerrit UI endpoint controller bound to a `GerritUIService` instance."""
 
@@ -200,13 +142,25 @@ class _GerritRouteEndpoints:
         css_text = load_gerrit_ui_css(get_gerrit_ui_template_path())
         handler.send_css(css_text, cache_control=_resolve_asset_cache_control(req))
 
+    def get_asset_preview_sandbox_js(
+        self, handler: JsonRequestHandler, req: WebRequest
+    ) -> None:
+        sandbox_js = load_gerrit_ui_preview_sandbox_js()
+        handler.send_javascript(
+            sandbox_js, cache_control=_resolve_asset_cache_control(req)
+        )
+
     def get_asset_react_js(self, handler: JsonRequestHandler, req: WebRequest) -> None:
         react_js = load_gerrit_ui_react_bundle(get_gerrit_ui_template_path())
-        handler.send_javascript(react_js, cache_control=_resolve_asset_cache_control(req))
+        handler.send_javascript(
+            react_js, cache_control=_resolve_asset_cache_control(req)
+        )
 
     def get_asset_app_js(self, handler: JsonRequestHandler, req: WebRequest) -> None:
         app_js = load_gerrit_ui_app_js(get_gerrit_ui_template_path())
-        handler.send_javascript(app_js, cache_control=_resolve_asset_cache_control(req))
+        handler.send_javascript(
+            app_js, cache_control=_resolve_asset_cache_control(req)
+        )
 
     def get_index(self, handler: JsonRequestHandler, req: WebRequest) -> None:
         req_viewer = _normalize_viewer_email(req.query_str("viewer"))
@@ -314,9 +268,16 @@ class _GerritRouteEndpoints:
         )
 
     def get_swarm_status(self, handler: JsonRequestHandler, req: WebRequest) -> None:
+        revs = parse_swarm_revisions_query(req.query_str("revs", strip=True))
+        cl_list = req.query_csv("cls")
+        statuses = (
+            self._service.get_swarm_statuses(cl_list, revisions=revs)
+            if revs
+            else self._service.get_swarm_statuses(cl_list)
+        )
         handler.send_json(
             {
-                "statuses": self._service.get_swarm_statuses(req.query_csv("cls")),
+                "statuses": statuses,
                 "ui_version": get_gerrit_ui_template_version(),
             }
         )
@@ -925,6 +886,7 @@ def _build_gerrit_router(service: Any, agent_proxy: AgentProxy) -> Router:
 
     router.add_get("/preload.js", endpoints.get_preload)
     router.add_get(ASSET_ROUTE_CSS, endpoints.get_asset_css)
+    router.add_get(ASSET_ROUTE_PREVIEW_SANDBOX_JS, endpoints.get_asset_preview_sandbox_js)
     router.add_get(ASSET_ROUTE_REACT_JS, endpoints.get_asset_react_js)
     router.add_get(ASSET_ROUTE_APP_JS, endpoints.get_asset_app_js)
     router.add_get(["/", "/index.html", "/polygerrit"], endpoints.get_index)

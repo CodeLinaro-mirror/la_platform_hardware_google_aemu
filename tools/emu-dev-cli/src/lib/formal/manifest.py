@@ -62,6 +62,7 @@ PROTECTED_GUARD_TEST_GLOBS: Final[tuple[str, ...]] = (
     "tests/formal/**",
     "tests/commit_dialects_test.py",
     "tests/gerrit_mutation_guardrails_test.py",
+    "tests/harness_developer_contract_test.py",
     "tests/plugin_bundle_test.py",
     "tests/plugin_bundle_loader_contract_test.py",
     "tests/pstack_bundle_sync_test.py",
@@ -69,6 +70,7 @@ PROTECTED_GUARD_TEST_GLOBS: Final[tuple[str, ...]] = (
     "tests/plugin_bundle_installer_test.py",
     "tests/user_home_fs_test.py",
     "tests/pstack_skills_preference_test.py",
+    "tests/commands/test_formal_*_test.py",
 )
 
 VERIFIER_SELF_MODIFICATION_GLOBS: Final[tuple[str, ...]] = (
@@ -108,6 +110,7 @@ VERIFIER_SELF_MODIFICATION_GLOBS: Final[tuple[str, ...]] = (
     "src/commands/__init__.py",
     "src/commands/source_directory.py",
     "src/commands/workflow.py",
+    "src/commands/formal/**",
     "src/commands/harness/**",
     "src/commands/mcp/**",
     "src/commands/gerrit/**",
@@ -167,6 +170,7 @@ GATE_BOUNDARY_STOP_NODES: Final[frozenset[str]] = frozenset({
     "src/commands/__init__.py",
     "src/commands/flakiness/__init__.py",
     "src/commands/gerrit/__init__.py",
+    "src/commands/mcp/__init__.py",
     "src/commands/tidy/__init__.py",
     "src/core/command.py",
     "src/core/context.py",

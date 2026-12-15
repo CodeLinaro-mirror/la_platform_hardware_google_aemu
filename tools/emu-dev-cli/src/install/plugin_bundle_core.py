@@ -20,8 +20,8 @@ imports or names, zero `__file__`, and zero import-time side effects.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import NamedTuple
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple
 
 from install.plugin_bundle_manifest import SkillBundleManifest
 from install.plugin_bundle_stamp import (
@@ -160,10 +160,11 @@ def build_pstack_reconciliation_plan(
     manifest: SkillBundleManifest,
     dest_skills: SkillsDirInspection,
     source_skills: SkillsDirInspection,
+    extra_problems: tuple[BundleProblem, ...] = (),
 ) -> PstackReconciliationPlan:
     """Pure planner combining probe, manifest, and directory inspections."""
-    problems: list[BundleProblem] = list(probe.problems + decision.problems +
-                                         manifest.problems +
+    problems: list[BundleProblem] = list(probe.problems + extra_problems +
+                                         decision.problems + manifest.problems +
                                          dest_skills.problems +
                                          source_skills.problems)
     if alias_problem is not None:
@@ -318,3 +319,45 @@ def evaluate_refresh_due(
                       "colliding_skill_present")
             return RefreshDecision(REFRESH_DUE, f"{prefix}:{name}")
     return RefreshDecision(REFRESH_NOT_DUE, "up_to_date")
+
+
+def build_initial_pstack_meta(
+    requested_mode: object,
+    pruned: list[str],
+) -> dict[str, Any]:
+    """Builds the default mutable `pstack_skills` report metadata dict."""
+    return {
+        "requested_mode":
+            "auto" if requested_mode is None else str(requested_mode),
+        "effective_mode": None,
+        "decision_origin": None,
+        "sibling_kind": "unknown",
+        "sibling_target": None,
+        "pruned": pruned,
+        "problems": [],
+    }
+
+
+def build_initial_status_dict(
+    dest_dir_str: str,
+    cli_command: str,
+    required_plugin_files: Sequence[str],
+) -> dict[str, Any]:
+    """Builds the default mutable status dict before inspection runs."""
+    return {
+        "installed": False,
+        "plugin_dir": dest_dir_str,
+        "present_files": [],
+        "missing_files": list(required_plugin_files),
+        "cli_command": cli_command,
+        "installed_version": None,
+        "stamp_kind": "unknown",
+        "stamped_mode": None,
+        "sibling_kind": "unknown",
+        "sibling_target": None,
+        "probed_mode": None,
+        "expected_version": None,
+        "refresh_due": REFRESH_UNKNOWN,
+        "refresh_reason": "status_exception",
+        "problems": [],
+    }

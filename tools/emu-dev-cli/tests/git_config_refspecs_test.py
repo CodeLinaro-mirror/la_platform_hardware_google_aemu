@@ -198,6 +198,32 @@ class GitPrimitivesAndConfigParserTest(unittest.TestCase):
                 safe = load_git_config(main_cfg)
                 self.assertNotIn("inc", safe.remotes)
 
+            # Non-`1` Git numeric booleans and ambiguous tokens fail closed
+            # for `extensions.worktreeConfig` so `config.worktree` is loaded.
+            for truthy_wt in ("2", "-1", "01", "0x1", "+1", "1k", "maybe"):
+                with self.subTest(worktree_config=truthy_wt):
+                    num_cfg = root / "num.cfg"
+                    num_cfg.write_text(
+                        f"[extensions]\n\tworktreeConfig = {truthy_wt}\n",
+                        encoding="utf-8",
+                    )
+                    wt_loaded = load_git_config(num_cfg,
+                                                worktree_config_path=wt_cfg)
+                    self.assertTrue(wt_loaded.extensions_worktree_config)
+                    self.assertEqual(wt_loaded.push_default, "current")
+
+            for falsy_wt in ("", "0", "false", "no", "off", "00", "0x0", "0k"):
+                with self.subTest(worktree_config_false=falsy_wt):
+                    off_cfg = root / "off.cfg"
+                    off_cfg.write_text(
+                        f"[extensions]\n\tworktreeConfig = {falsy_wt}\n",
+                        encoding="utf-8",
+                    )
+                    wt_skipped = load_git_config(off_cfg,
+                                                 worktree_config_path=wt_cfg)
+                    self.assertFalse(wt_skipped.extensions_worktree_config)
+                    self.assertIsNone(wt_skipped.push_default)
+
     def test_multi_valued_url_empty_reset(self) -> None:
         cfg = parse_git_config_text('[remote "goog"]\n'
                                     '\turl = .\n'

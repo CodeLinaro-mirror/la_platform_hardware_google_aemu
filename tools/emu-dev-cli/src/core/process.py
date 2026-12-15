@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import logging
 import os
+import signal
 import subprocess
 import time
 
@@ -44,6 +45,27 @@ DEFAULT_SUBPROCESS_TIMEOUT_SEC: float = 300.0
 COMMAND_NOT_FOUND_EXIT_CODE: int = 127
 PERMISSION_DENIED_EXIT_CODE: int = 126
 MAX_ERROR_STDERR_CHARS: int = 400
+
+
+def describe_signal(sig_num: int) -> str:
+    """Returns a human-readable description of POSIX signal `sig_num`."""
+    try:
+        sig_name = signal.Signals(sig_num).name
+    except ValueError:
+        # Windows lacks SIGKILL in signal.Signals; keep test output uniform.
+        sig_name = "SIGKILL" if sig_num == 9 else None
+    return f"signal {sig_num} ({sig_name})" if sig_name else f"signal {sig_num}"
+
+
+def why_not_runnable(path: str, *, allow_python_script: bool = False) -> str | None:
+    """Returns why `path` cannot be run, or None when it is runnable."""
+    if not os.path.exists(path):
+        return "does not exist"
+    if not os.path.isfile(path):
+        return "is not a file"
+    if allow_python_script and path.lower().endswith(".py"):
+        return None if os.access(path, os.R_OK) else "is not readable"
+    return None if os.access(path, os.X_OK) else "is not executable"
 
 
 def _coerce_returncode(raw_code: object) -> int:

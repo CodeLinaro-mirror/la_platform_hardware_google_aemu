@@ -64,6 +64,7 @@ from lib.formal.manifest import (
     check_formal_spec_hygiene,
 )
 from lib.git_primitives import GitRefSnapshotError
+from testlib.formal_fakes import isolate_state_proof_check
 from testlib.git_repo import TempGitRepo
 
 GOOD_MESSAGE = (
@@ -167,6 +168,10 @@ class _StubFormalHygieneProvider:
 
 class FormalSpecSyncPreUploadTest(unittest.TestCase):
     """Tests `formal_spec_adapter` and `FormalSpecSyncCheck` end to end."""
+
+    def setUp(self) -> None:
+        # Real-repo runs of the default checks include `StateProofReceiptCheck`.
+        isolate_state_proof_check(self)
 
     def _run_real(self, repo: TempGitRepo,
                   **kwargs) -> tuple[PreUploadReport, int]:

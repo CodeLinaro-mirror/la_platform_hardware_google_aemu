@@ -254,11 +254,6 @@ class TestAmendCommitWorkflowIntegration(WorkflowTestCase):
         self.assertIn("(optional in `generic`;", joined)
         for member in CommitDialect:
             self.assertIn(member.value, joined)
-        aemu_spec = DIALECT_SPECS[CommitDialect.AEMU_SEMANTIC]
-        self.assertIn(
-            f"- {CommitDialect.AEMU_SEMANTIC.value}: at most {aemu_spec.max_subject_len} characters",
-            joined,
-        )
         self.assertIn(
             f"allowed <type> (mandatory): {', '.join(ALLOWED_SEMANTIC_TYPES)}",
             joined,
@@ -270,7 +265,11 @@ class TestAmendCommitWorkflowIntegration(WorkflowTestCase):
         )
         for colon_key in studio_spec.forbidden_colon_trailers:
             self.assertIn(f"{colon_key.title()}:", joined)
-        for member in (CommitDialect.ANDROID_PLATFORM, CommitDialect.GENERIC):
+        for member in (
+            CommitDialect.AEMU_SEMANTIC,
+            CommitDialect.ANDROID_PLATFORM,
+            CommitDialect.GENERIC,
+        ):
             spec = DIALECT_SPECS[member]
             self.assertIn(
                 f"- {member.value}: preferred {spec.preferred_subject_len} characters "

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -201,25 +200,10 @@ def _strip_style_bodies(html_lower: str) -> str:
 
 
 def _resolve_node_bin(test_case: unittest.TestCase) -> str:
-    node_env = os.environ.get("NODE_BIN", "").strip()
-    test_srcdir = os.environ.get("TEST_SRCDIR", "").strip()
-    if node_env:
-        candidates = [node_env]
-        if test_srcdir:
-            rel = (node_env[len("external/"):]
-                   if node_env.startswith("external/") else node_env)
-            candidates.insert(0, os.path.join(test_srcdir, rel))
-            candidates.append(os.path.join(test_srcdir, "_main", node_env))
-        for cand in candidates:
-            if os.path.isfile(cand):
-                return os.path.abspath(cand)
-        test_case.fail(
-            f"Failed to resolve Node binary from NODE_BIN={node_env!r} "
-            f"(TEST_SRCDIR={test_srcdir!r}).")
-    found = shutil.which("node") or ("/usr/bin/node" if
-                                     os.path.exists("/usr/bin/node") else None)
-    if not found:
-        test_case.fail("Node.js binary unavailable for parity verification.")
+    from testlib.node_runner import resolve_node_bin
+
+    found = resolve_node_bin(test_case, fail_when_missing=True)
+    assert found is not None
     return found
 
 

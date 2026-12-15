@@ -27,18 +27,46 @@ from enum import Enum
 import re
 from typing import Final
 
-from core.shell_lexer import QuoteKind, ShellRedirect, ShellToken
+from commands.harness.emu_cli_readonly_policy import (
+    classify_emu_cli_upload_rem,
+    has_dynamic_fix_flag,
+    is_readonly_emu_cli_rem,
+    unwrap_emu_cli_prefix,
+)
+# TODO(b/567559614): Migrate sibling callers (`upload_guardrails.py`,
+# `upload_segment_checks.py`, `commit_flag_parser.py`, `commit_stdin_redirects.py`,
+# `git_global_scan.py`) to direct imports and remove these compatibility re-exports.
+from commands.harness.emu_cli_readonly_policy import (  # noqa: F401
+    contains_actor_policy_flag,
+    strip_emu_cli_globals,
+)
+from commands.harness.external_cli_tables import (
+    CHAT_CLI_EXES,
+    CRITIQUE_EXES,
+    GERRILLA_EXES,
+)
+from commands.harness.gerrit_cli_tables import (
+    CURL_EXES,
+    EMU_CLI_EXES,
+    GERRIT_CLI_EXES,
+)
+from commands.harness.mise_upload_policy import is_mise_upload_tail
+from commands.harness.shell_token_policy import (
+    HELP_FLAGS,
+    is_pure_help_args,
+    matches_long_flag_prefix,
+    normalize_exe_base,
+    token_has_word_expansion,
+    token_is_dynamic,
+)
+from commands.harness.shell_token_policy import (  # noqa: F401
+    has_unquoted_brace_expansion,
+)
+from core.shell_lexer import ShellRedirect
 from core.shell_segments import ScannedShellSegment, SegmentOrigin
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Pre-subcommand global flags accepted by `emu-dev-cli`.
-_EMU_GLOBAL_BOOL_FLAGS: Final[frozenset[str]] = frozenset(
-    "--enforce-formal-state-gate --json --no-color --quiet --verbose "
-    "--version -q -v".split())
-_EMU_GLOBAL_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
-    {"--config", "--log-file"})
-HELP_FLAGS: Final[frozenset[str]] = frozenset({"-h", "--help", "--version"})
 WRITE_REDIRECT_OPS: Final[frozenset[str]] = frozenset(
     {">", ">>", ">|", "&>", "&>>", "<>"})
 _SAFE_SINK_TARGETS: Final[frozenset[str]] = frozenset({"/dev/null"})
@@ -46,22 +74,18 @@ _SAFE_PURE_BUILTINS: Final[frozenset[str]] = frozenset({":", "echo", "true"})
 # Pure read-only text search utility with zero write or command-exec flags;
 # preserves `tests/review_swarm_test.py` (`grep -C 3 ... ; repo upload`).
 _SAFE_READONLY_UTILS: Final[frozenset[str]] = frozenset({"grep"})
-_SAFE_EMU_TOP_QUERY_CMDS: Final[frozenset[str]] = frozenset(
-    {"status", "version"})
-_SAFE_EMU_GERRIT_READONLY: Final[frozenset[str]] = frozenset(
-    {"comments", "diff", "info", "list", "show", "status"})
-_SAFE_EMU_WORKFLOW_READONLY: Final[frozenset[str]] = frozenset(
-    {"list", "show", "status"})
-_SAFE_EMU_HARNESS_READONLY: Final[frozenset[str]] = frozenset(
-    {"presets", "status"})
 _GLOB_CHARS: Final[frozenset[str]] = frozenset({"*", "?", "["})
 _WIN_ABS_RE: Final[re.Pattern[str]] = re.compile(r"\A(?:[A-Za-z]:[/\\]|\\\\)")
 
 # Executables guarded against `sudo` prefix execution.
-SUDO_PROTECTED_EXECUTABLES: Final[frozenset[str]] = frozenset(
-    "buganizer critique curl emu-dev-cli gchat gemini-agents-critique "
-    "gemini-agents-gchat gemini-agents-gerrit gerrit gerrilla git gob-curl "
-    "gob_curl issues issues-cli mise repo".split())
+SUDO_PROTECTED_EXECUTABLES: Final[frozenset[str]] = (
+    GERRIT_CLI_EXES
+    | GERRILLA_EXES
+    | CRITIQUE_EXES
+    | CHAT_CLI_EXES
+    | CURL_EXES
+    | EMU_CLI_EXES
+    | frozenset("buganizer git issues issues-cli mise repo".split()))
 
 
 class UploadSegmentKind(str, Enum):
@@ -75,17 +99,11 @@ class UploadSegmentKind(str, Enum):
     MISE_UPLOAD = "mise_upload"
 
 
-def normalize_exe_base(exe: str | None) -> str:
-    """Normalizes a command executable basename without script extensions."""
-    if not exe:
-        return ""
-    base = exe.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-    low = base.lower()
-    for suffix in (".exe", ".cmd", ".bat", ".par", ".py"):
-        if low.endswith(suffix):
-            low = low[:-len(suffix)]
-            break
-    return low
+_EMU_UPLOAD_KINDS: Final[dict[str, UploadSegmentKind]] = {
+    "gerrit": UploadSegmentKind.EMU_GERRIT_UPLOAD,
+    "flakiness": UploadSegmentKind.EMU_FLAKINESS_UPLOAD,
+    "tidy": UploadSegmentKind.EMU_TIDY_UPLOAD,
+}
 
 
 def is_sudo_protected_executable(exe: str | None) -> bool:
@@ -135,34 +153,6 @@ def has_file_writing_redirect(redirects: Sequence[ShellRedirect]) -> bool:
             continue
         return True
     return False
-
-
-def has_unquoted_brace_expansion(tok: ShellToken) -> bool:
-    """True when unquoted word parts can trigger Bash brace expansion."""
-    # NUL separator prevents quoted fragments (`{1."".2}`) from creating `..`.
-    unq = "\x00".join(p.literal_value or ""
-                      for p in tok.parts
-                      if p.kind == QuoteKind.UNQUOTED)
-    opens: list[int] = []
-    for idx, ch in enumerate(unq):
-        if ch == "{":
-            opens.append(idx)
-        elif ch == "}" and opens and ("," in (inner := unq[opens.pop() + 1:idx])
-                                      or ".." in inner):
-            return True
-    return False
-
-
-def token_is_dynamic(tok: ShellToken) -> bool:
-    """Returns True when `tok` is dynamic, unterminated, or contains NUL."""
-    return (tok.unterminated or tok.has_nul_byte or tok.has_dynamic_expansion or
-            tok.unquoted_literal_value is None)
-
-
-def token_has_word_expansion(tok: ShellToken) -> bool:
-    """True when `tok` triggers dynamic, unquoted glob, or brace expansion."""
-    return (token_is_dynamic(tok) or tok.has_unquoted_glob or
-            has_unquoted_brace_expansion(tok))
 
 
 def is_static_git_help(seg: ScannedShellSegment) -> bool:
@@ -247,50 +237,6 @@ def is_static_cd_builtin(seg: ScannedShellSegment) -> tuple[bool, str]:
     return (True, "")
 
 
-def strip_emu_cli_globals(args: Sequence[str],) -> tuple[tuple[str, ...], bool]:
-    """Strips `emu-dev-cli` pre-subcommand globals; flags `--actor-policy`."""
-    idx = 0
-    n = len(args)
-    saw_actor_policy = contains_actor_policy_flag(args)
-    while idx < n:
-        tok = args[idx]
-        if tok == "--":
-            break
-        if tok in _EMU_GLOBAL_BOOL_FLAGS:
-            idx += 1
-            continue
-        if "=" in tok and tok.split("=", 1)[0] in _EMU_GLOBAL_VALUE_FLAGS:
-            idx += 1
-            continue
-        if tok in _EMU_GLOBAL_VALUE_FLAGS:
-            idx += 2 if idx + 1 < n else 1
-            continue
-        if tok.startswith("-") and tok not in HELP_FLAGS:
-            break
-        break
-    return (tuple(args[idx:]), saw_actor_policy)
-
-
-def contains_actor_policy_flag(args: Sequence[str]) -> bool:
-    """Returns True if any argv token passes `--actor-policy[=...]`."""
-    for tok in args:
-        if tok == "--actor-policy" or tok.startswith("--actor-policy="):
-            return True
-    return False
-
-
-def is_pure_help_args(args: Sequence[str]) -> bool:
-    """Returns True only for `[subcmd...] (--help|-h|--version)` calls."""
-    if not args or args[-1] not in HELP_FLAGS:
-        return False
-    prefix = args[:-1]
-    if len(prefix) > 3:
-        return False
-    return all(
-        bool(tok) and not tok.startswith("-") and
-        tok.replace("-", "").replace("_", "").isalpha() for tok in prefix)
-
-
 def classify_upload_segment(
         seg: ScannedShellSegment) -> UploadSegmentKind | None:
     """Identifies whether `seg` is a Gerrit upload invocation."""
@@ -308,36 +254,23 @@ def classify_upload_segment(
         return None
     exe = normalize_exe_base(seg.executable)
     tail = seg.argv[1:]
-    if exe == "emu-dev-cli":
-        rem, _ = strip_emu_cli_globals(tail)
-        if not rem or is_pure_help_args(rem):
+    if exe in EMU_CLI_EXES:
+        prefix = unwrap_emu_cli_prefix(tail, seg.arg_tokens)
+        if not prefix.rem or (not prefix.saw_separator and
+                              is_pure_help_args(prefix.rem)):
             return None
-        if rem[0] in ("gerrit", "cr"):
-            g_idx = 1
-            while g_idx < len(rem):
-                gtok = rem[g_idx]
-                if gtok == "--host" and g_idx + 1 < len(rem):
-                    g_idx += 2
-                    continue
-                if gtok.startswith("--host="):
-                    g_idx += 1
-                    continue
-                break
-            if g_idx < len(rem) and rem[g_idx] == "upload":
-                return UploadSegmentKind.EMU_GERRIT_UPLOAD
-        if (len(rem) >= 2 and rem[0] == "flakiness" and rem[1] == "fix" and
-                "--upload" in rem[2:]):
-            return UploadSegmentKind.EMU_FLAKINESS_UPLOAD
-        if (len(rem) >= 2 and rem[0] == "tidy" and rem[1] == "fix" and
-                "--upload" in rem[2:]):
-            return UploadSegmentKind.EMU_TIDY_UPLOAD
-        return None
-    if exe == "mise":
-        if is_pure_help_args(tail):
-            return None
-        rest = tail[1:] if tail and tail[0] == "run" else tail
-        if rest and rest[0] in ("presubmit", "submit"):
-            return UploadSegmentKind.MISE_UPLOAD
+        dyn_fix = has_dynamic_fix_flag(
+            prefix.rem, seg.arg_tokens, prefix.subcmd_offset)
+        tag = classify_emu_cli_upload_rem(
+            prefix.rem,
+            has_dynamic_arg=dyn_fix,
+            arg_tokens=seg.arg_tokens,
+            offset=prefix.subcmd_offset,
+        )
+        return _EMU_UPLOAD_KINDS.get(tag) if tag else None
+    if exe == "mise" and not is_pure_help_args(tail) and is_mise_upload_tail(
+            tail, seg.arg_tokens):
+        return UploadSegmentKind.MISE_UPLOAD
     return None
 
 
@@ -345,45 +278,34 @@ def is_safe_printf_builtin(seg: ScannedShellSegment) -> tuple[bool, str]:
     """Rejects `printf -v` / `-v<name>` variable mutation before `--`."""
     for tok in seg.arg_tokens:
         if token_has_word_expansion(tok):
-            return (False, f"Dynamic/glob/brace option {tok.raw_text!r} in "
-                    "'printf' cannot be chained with an upload.")
+            return _deny_sib(f"Dynamic/glob/brace option {tok.raw_text!r} in 'printf' cannot be chained with an upload.")
         lit = tok.unquoted_literal_value or ""
         if lit == "--":
             break
         if lit == "-v" or (lit.startswith("-v") and len(lit) > 2):
-            return (False, f"'printf -v' variable assignment in "
-                    f"{seg.raw_text.strip()!r} is disallowed alongside an "
-                    "upload.")
+            return _deny_sib(f"'printf -v' variable assignment in {seg.raw_text.strip()!r} is disallowed alongside an upload.")
         if not lit.startswith("-") or lit == "-":
             break
     return (True, "")
 
 
 def _is_readonly_emu_cli_segment(seg: ScannedShellSegment) -> bool:
-    """Returns True strictly for allowlisted read-only `emu-dev-cli` queries."""
-    rem, saw_ap = strip_emu_cli_globals(seg.argv[1:])
-    if saw_ap:
+    """Returns True strictly for static allowlisted `emu-dev-cli` queries."""
+    args = seg.argv[1:]
+    prefix = unwrap_emu_cli_prefix(args, seg.arg_tokens)
+    if prefix.saw_actor_policy:
         return False
-    if not rem or rem[0] in HELP_FLAGS or is_pure_help_args(rem):
+    # Reject `--log-file` in the stripped prefix: it writes a log file on disk.
+    if any(matches_long_flag_prefix(t, "--log-file", "--log")
+           for t in args[:prefix.consumed_globals]):
+        return False
+    if any(token_has_word_expansion(t) for t in seg.arg_tokens):
+        return False
+    if not prefix.rem or (not prefix.saw_separator and
+                          (prefix.rem[0] in HELP_FLAGS or
+                           is_pure_help_args(prefix.rem))):
         return True
-    cmd, n = rem[0], len(rem)
-    if cmd in _SAFE_EMU_TOP_QUERY_CMDS:
-        return True
-    if cmd in ("gerrit", "cr") and n >= 2:
-        if rem[1] in _SAFE_EMU_GERRIT_READONLY:
-            return not (rem[1] == "comments" and n >= 3 and rem[2]
-                        in ("publish", "post", "reply", "resolve", "delete"))
-        return rem[1] == "stack" and n >= 3 and rem[2] in ("status", "list")
-    if cmd == "workflow" and n >= 2:
-        return rem[1] in _SAFE_EMU_WORKFLOW_READONLY
-    if cmd == "harness" and n >= 2:
-        return rem[1] in _SAFE_EMU_HARNESS_READONLY
-    if cmd == "docs" and n >= 2 and rem[1] == "lint":
-        return "--fix" not in rem[2:]
-    if cmd == "tidy" and n >= 2 and rem[1] == "check":
-        return True
-    return cmd == "source-directory" and n >= 2 and rem[1] in ("list", "show",
-                                                               "get")
+    return is_readonly_emu_cli_rem(prefix.rem)
 
 
 def _deny_sib(reason: str) -> tuple[bool, str]:
@@ -463,7 +385,7 @@ class SiblingSegmentSafetyPolicy:
                     f"Dynamic expansion before help flag in repo command {raw!r}."
                 )
             return (True, "")
-        if exe == "emu-dev-cli":
+        if exe in EMU_CLI_EXES:
             if _is_readonly_emu_cli_segment(seg):
                 return (True, "")
             return _deny_sib(f"Non-read-only emu-dev-cli command {raw!r}.")
@@ -474,3 +396,27 @@ class SiblingSegmentSafetyPolicy:
 
 DEFAULT_SIBLING_POLICY: Final[SiblingSegmentSafetyPolicy] = (
     SiblingSegmentSafetyPolicy())
+
+__all__ = [
+    "DEFAULT_SIBLING_POLICY",
+    "SUDO_PROTECTED_EXECUTABLES",
+    "SiblingSegmentSafetyPolicy",
+    "UploadSegmentKind",
+    "WRITE_REDIRECT_OPS",
+    "classify_upload_segment",
+    "contains_actor_policy_flag",
+    "extract_windows_cd_slash_d_target",
+    "has_file_writing_redirect",
+    "has_unquoted_brace_expansion",
+    "is_absolute_path_literal",
+    "is_safe_printf_builtin",
+    "is_static_cd_builtin",
+    "is_static_git_help",
+    "is_static_repo_help",
+    "is_sudo_protected_executable",
+    "is_write_redirect",
+    "normalize_exe_base",
+    "strip_emu_cli_globals",
+    "token_has_word_expansion",
+    "token_is_dynamic",
+]

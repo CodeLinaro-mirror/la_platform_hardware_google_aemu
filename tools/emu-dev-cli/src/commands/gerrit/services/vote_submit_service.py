@@ -1060,7 +1060,6 @@ class GerritVoteSubmitService(GerritServiceBase):
             raise RuntimeError(_format_cli_error_text(exc)) from exc
         return result.to_dict()
 
-
     def post_swarm_review(self, cl_number: str | int) -> dict[str, Any]:
         """Posts saved `gerrit_review_payload.json` comments for `cl_number` with `notify: OWNER`."""
         gob_curl = shutil.which("gob-curl")
@@ -1070,7 +1069,9 @@ class GerritVoteSubmitService(GerritServiceBase):
                 "Run `gcert` on a gLinux / Cloudtop machine with `gob-curl` installed."
             )
         cl_id = parse_cl_identifier(str(cl_number), allow_head=False)
-        swarm_dir = resolve_swarm_dir_for_cl(cl_id)
+        swarm_dir = resolve_swarm_dir_for_cl(
+            cl_id, current_revision=self._get_known_revision(cl_id)[0], required_file=GERRIT_REVIEW_PAYLOAD_FILENAME
+        )
         payload_path = (swarm_dir / GERRIT_REVIEW_PAYLOAD_FILENAME) if swarm_dir else None
         if payload_path is None or not payload_path.is_file():
             raise ValueError(
@@ -1087,7 +1088,6 @@ class GerritVoteSubmitService(GerritServiceBase):
             "cl": cl_id,
             "error": post_res.get("error", ""),
         }
-
 
     @staticmethod
     def _extract_posted_comment_meta(

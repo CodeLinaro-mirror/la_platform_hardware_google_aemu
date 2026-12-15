@@ -430,14 +430,21 @@ class CommitValidationTest(unittest.TestCase):
             ("feat(): Add x\n\nBody.\n\nBug: 1\nTest: u\n", "scope"),
             ("wip: Add x\n\nBody.\n\nBug: 1\nTest: u\n", "Semantic Commit"),
             ("fix: Add x.\n\nBody.\n\nBug: 1\nTest: u\n", "period"),
-            ("fix(scope): " + "A" * 39 + "\n\nBody.\n\nBug: 1\nTest: u\n",
-             "50 characters"),
+            ("fix(scope): " + "A" * 61 + "\n\nBody.\n\nBug: 1\nTest: u\n",
+             "72 characters"),
         )
         for msg, needle in cases:
             with self.subTest(needle=needle):
                 errs = validate_commit_message(msg)
                 self.assertTrue(
                     any(needle in e.lower() or needle in e for e in errs), errs)
+
+        # 51..72 chars is valid with a soft SUBJECT_PREFERRED_LENGTH warning.
+        soft = ("fix(scope): " + "A" * 45 + "\n\nBody.\n\nBug: 1\nTest: u\n")
+        soft_res = audit_commit_message(soft, CommitDialect.AEMU_SEMANTIC)
+        self.assertTrue(soft_res.valid, soft_res.error_messages)
+        self.assertEqual([w.code for w in soft_res.warnings],
+                         ["SUBJECT_PREFERRED_LENGTH"])
 
     def test_aemu_semantic_structure_and_whitespace_errors(self) -> None:
         messy = (" feat: Ok \n"
@@ -641,13 +648,94 @@ class CommitValidationTest(unittest.TestCase):
                 self.assertEqual(validate_commit_message(base, dialect), [])
                 dirty = (base + "Tag=agy\nCONV=abc\n"
                          "CONVERSATION=https://example\n"
-                         "AGY=1\nORIGINAL_AUTHOR=someone\n")
+                         "AGY=1\n")
                 errs = validate_commit_message(dirty, dialect)
-                self.assertEqual(len(errs), 5, errs)
+                self.assertEqual(len(errs), 4, errs)
                 joined = "\n".join(errs)
-                for tok in ("TAG=", "Tag=", "CONV=", "CONVERSATION=", "AGY=",
-                            "ORIGINAL_AUTHOR="):
+                for tok in ("TAG=", "Tag=", "CONV=", "CONVERSATION=", "AGY="):
                     self.assertIn(tok, joined)
+
+    def test_original_author_placement_and_validation_across_dialects(
+        self,) -> None:
+        valid_by_dialect = {
+            CommitDialect.AEMU_SEMANTIC:
+                ("feat(docs): Add checklist 测试_🚀_é\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Bug: 123\nTest: unit\nChange-Id: {_SAMPLE_CID}\n"),
+            CommitDialect.STUDIO_BRACKET:
+                ("[Docs] Add checklist 测试_🚀_é\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Bug: 123\nTest: unit\nChange-Id: {_SAMPLE_CID}\n"),
+            CommitDialect.ANDROID_PLATFORM:
+                ("[Goldfish] Add checklist\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Bug: 123\nTest: unit\nChange-Id: {_SAMPLE_CID}\n"),
+            CommitDialect.GENERIC:
+                ("Add checklist\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Change-Id: {_SAMPLE_CID}\n"),
+        }
+        for dialect, msg in valid_by_dialect.items():
+            with self.subTest(valid_dialect=dialect):
+                res = audit_commit_message(msg, dialect, require_change_id=True)
+                self.assertTrue(res.valid, res.error_messages)
+                self.assertEqual(res.warnings, ())
+
+        bad_cases = (
+            ("inside_footer_before_bug",
+             "feat: Add x\n\nBody.\n\nORIGINAL_AUTHOR=joe_username\n"
+             f"Bug: 1\nTest: u\nChange-Id: {_SAMPLE_CID}\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("inside_footer_after_cid",
+             "feat: Add x\n\nBody.\n\n"
+             f"Bug: 1\nTest: u\nChange-Id: {_SAMPLE_CID}\n"
+             "ORIGINAL_AUTHOR=joe_username\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("attached_to_bug_without_blank",
+             "feat: Add x\n\nBody.\nORIGINAL_AUTHOR=joe_username\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("after_footer_paragraph_generic",
+             "Add x\n\nBody.\n\n"
+             f"Change-Id: {_SAMPLE_CID}\n\nORIGINAL_AUTHOR=joe_username\n",
+             CommitDialect.GENERIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("shared_paragraph_after_body_prose",
+             "feat: Add x\n\nBody.\nORIGINAL_AUTHOR=joe_username\n\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("shared_paragraph_before_body_prose",
+             "feat: Add x\n\nORIGINAL_AUTHOR=joe_username\nBody.\n\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("after_signed_off_by_generic",
+             "Add x\n\nBody.\n\nSigned-off-by: Alice <a@b.com>\n\n"
+             "ORIGINAL_AUTHOR=joe_username\n",
+             CommitDialect.GENERIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("empty_value",
+             "feat: Add x\n\nBody.\n\nORIGINAL_AUTHOR=   \n\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "INVALID_ORIGINAL_AUTHOR"),
+            ("only_body_line_still_missing_body",
+             "feat: Add x\n\nORIGINAL_AUTHOR=joe_username\n\nBug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISSING_BODY"),
+        )
+        for label, msg, dialect, expected_code in bad_cases:
+            with self.subTest(case=label):
+                res = audit_commit_message(msg, dialect)
+                self.assertIn(expected_code, [e.code for e in res.errors],
+                              res.error_messages)
+
+        # Fenced/indented ORIGINAL_AUTHOR= lines stay ignored.
+        fenced_oa = (
+            "feat: Document attribution\n\n"
+            "Example:\n\n```\nORIGINAL_AUTHOR=\n```\n\n"
+            "    ORIGINAL_AUTHOR=\n\nBug: 1\nTest: u\n"
+        )
+        self.assertEqual(validate_commit_message(fenced_oa), [])
 
     def test_code_examples_ignore_trailers_and_custom_footer_blocks(
         self,) -> None:

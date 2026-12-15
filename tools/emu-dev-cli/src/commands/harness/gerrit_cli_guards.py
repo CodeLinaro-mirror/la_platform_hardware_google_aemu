@@ -11,226 +11,253 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""CLI subcommand guardrails for `gerrit`, `gerrilla`, `critique`, and Chat."""
+"""Pure zero-I/O CLI subcommand guardrails for `gerrit` invocations."""
 
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from typing import Final
 
-from commands.harness.command_rewrite import (
-    GERRIT_CLI_EXES,
-    GERRIT_COMMENTS_PUBLISH_VALUE_FLAGS,
-    can_rewrite_gerrit_comments_publish,
-    strip_gerrit_leading_flags,
+from commands.harness.cli_guard_policy import (
+    block_or_allow_mutation,
+    format_actor_denial,
+    is_dynamic_cli_token,
+    resolve_cli_subcommand,
+    scan_flag_slice,
+    shift_indices,
 )
-from commands.harness.curl_rest_classifier import CURL_GUARD_PREFIX
-from commands.harness.curl_rest_method import DYNAMIC_INLINE_RE
-from commands.harness.upload_sibling_policy import HELP_FLAGS, is_pure_help_args
-from core.actor_policy import ActorPolicy, StateGateMode
+from commands.harness.gerrit_cli_tables import (
+    COMMENTS_MUTATING_ACTIONS,
+    CURL_GUARD_PREFIX,
+    FLAG_GATED_GROUP_SUBCMDS,
+    GERRIT_BOOL_GLOBAL_FLAGS,
+    GERRIT_INTERACTIVE_REVIEW_SUBCMDS,
+    GERRIT_READONLY_SUBCMDS,
+    GERRIT_VALUE_GLOBAL_FLAGS,
+    GROUPED_GERRIT_SUBCMDS,
+    SIMPLE_GROUP_READONLY_ACTIONS,
+    get_group_value_flags,
+)
+from commands.harness.publish_rewrite_offset import (
+    find_gerrit_publish_insert_offset,
+)
+from commands.harness.shell_token_policy import (
+    is_pure_help_args,
+    matches_long_flag_prefix,
+)
+from core.actor_policy import ActorPolicy
+from core.shell_lexer import ShellToken
 from core.shell_segments import ScannedShellSegment
 
-GERRILLA_EXES: Final[frozenset[str]] = frozenset({"gerrilla"})
-CRITIQUE_EXES: Final[frozenset[str]] = frozenset(
-    {"critique", "gemini-agents-critique"})
-CHAT_CLI_EXES: Final[frozenset[str]] = frozenset({
-    "chat-cli", "chat_cli", "gchat", "gchat-cli", "gchat_cli",
-    "gemini-agents-gchat",
-})
-_CHAT_READONLY_SUBCMDS: Final[frozenset[str]] = frozenset({
-    "get", "help", "list", "read", "readonly", "search", "show", "status",
-    "version",
-})
-_GERRIT_READONLY_SUBCMDS: Final[frozenset[str]] = frozenset({
-    "blame", "capabilities", "cat", "change", "changes", "checkout",
-    "checks", "checksubmit", "commit-log", "completion", "conversations",
-    "diff", "fetch-commit", "file-experts", "files", "get-rationale",
-    "gitiles-diff", "help", "info", "list", "related", "resume", "search",
-    "status", "stream", "ui", "version", "wait", "watch",
-})
-_GERRIT_CHILD_VALUE_FLAGS: Final[frozenset[str]] = (
-    GERRIT_COMMENTS_PUBLISH_VALUE_FLAGS | frozenset({
-        "--category", "--cc", "--commit", "--end", "--end-char", "--end-line",
-        "--mdb", "--path", "--payload", "--repo", "--reviewer", "--severity",
-        "--start", "--start-char", "--start-line", "--user",
-    }))
+__PURE_ZERO_IO__: Final[bool] = True
+
 _UNSAFE_NOTIFY_MSG: Final[str] = (
     f"{CURL_GUARD_PREFIX}: 'gerrit vote' and 'gerrit messages post' "
     "do not support '--notify=OWNER' and trigger GMR Result: 6 "
     "email rejections (b/567559614). Use 'emu-dev-cli gerrit "
     "reply' or 'gob-curl' with '\"notify\": \"OWNER\"' instead."
 )
-_GERRIT_ENFORCE_BLOCKED_SUBCMDS: Final[frozenset[str]] = frozenset(
-    {"abandon", "submit"})
-_GERRIT_INTERACTIVE_REVIEW_SUBCMDS: Final[frozenset[str]] = frozenset(
-    {"comment", "reply", "resolve", "review", "upload"})
-_COMMENTS_MUTATING_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"delete", "post", "publish", "reply", "resolve", "update"})
-_SIMPLE_GROUP_READONLY_ACTIONS: Final[dict[str, frozenset[str]]] = {
-    "attention": frozenset({"list"}),
-    "commit-message": frozenset({"", "get"}),
-    "findings": frozenset({"", "list", "get"}),
-    "labels": frozenset({"", "list"}),
-}
-_CRITIQUE_BOOL_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
-    "--json", "--quiet", "--verbose", "-q", "-v",
-})
-_CRITIQUE_VALUE_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
-    "--cl", "--cls", "--format", "--legacy-mode", "--timeout",
-})
-_CRITIQUE_READONLY_SUBCMDS: Final[frozenset[str]] = frozenset({
-    "approval-status", "audit-description", "autoreview-findings",
-    "check-description", "completion", "diff", "findings", "help", "info",
-    "is-owner-of", "isownerof", "list-attention-set", "list-autoreview-runs",
-    "list-comments", "presubmit-status", "search", "sem-search",
-    "semantic-search", "similar-cls", "status", "stream", "suggest-reviewers",
-    "version", "view", "view-autoreview-findings", "workspace-info",
-})
 
 
-def _extract_notify_values(args: Sequence[str]) -> list[str]:
-    """Extracts `--notify` / `--notify=<val>` operands from `gerrit` args."""
-    vals: list[str] = []
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok == "--":
-            break
-        if tok.startswith("--notify="):
-            vals.append(tok.split("=", 1)[1])
-            idx += 1
-        elif tok == "--notify":
-            if idx + 1 < len(args):
-                vals.append(args[idx + 1])
-                idx += 2
-            else:
-                vals.append("")
-                idx += 1
-        elif ("=" in tok and
-              tok.split("=", 1)[0] in GERRIT_COMMENTS_PUBLISH_VALUE_FLAGS):
-            idx += 1
-        elif tok in GERRIT_COMMENTS_PUBLISH_VALUE_FLAGS:
-            idx += 2 if idx + 1 < len(args) else 1
-        else:
-            idx += 1
-    return vals
+def _scan_attention_flags(flags: Sequence[str]) -> tuple[bool, bool]:
+    """Computes `(has_list, has_mut)` with last-flag-wins on `--list`."""
+    has_list = False
+    has_mut = False
+    for tok in flags:
+        name, sep, val = tok.partition("=")
+        if name in ("--add", "--remove"):
+            has_mut = True
+        elif name == "--list":
+            has_list = not sep or val.lower() in ("true", "t", "1")
+    return (has_list, has_mut)
 
 
-def _has_stack_watch_ping(args: Sequence[str]) -> bool:
-    """Returns True if `stack watch` requests `--ping` or `--ping-reviewers`."""
-    for tok in args:
-        if tok == "--":
-            break
-        if tok in ("--ping", "--ping-reviewers") or tok.startswith(
-            ("--ping=", "--ping-reviewers=")):
-            return True
-    return False
+def _is_ping_flag(tok_name: str) -> bool:
+    """Matches `--ping` and any `--ping-*` prefix (`--ping-r` abbrev)."""
+    return tok_name == "--ping" or tok_name.startswith("--ping-")
 
 
-def _is_dynamic_cli_token(tok: str, is_dyn: bool = False) -> bool:
-    """Returns True if a subcommand/action token has shell expansion/quotes."""
-    return (is_dyn or bool(DYNAMIC_INLINE_RE.search(tok)) or
-            any(ch in tok for ch in ("$", "`", '"', "'", "\\")))
+def _is_presubmit_flag(tok_name: str) -> bool:
+    """Matches `--presubmit` and unambiguous `argparse` prefixes (`--pr*`)."""
+    return matches_long_flag_prefix(tok_name, "--presubmit", "--pr")
 
 
-def _has_dynamic_flag_name(
-    tok: str,
-    is_dyn: bool,
-    value_flags: Collection[str],
-) -> bool:
-    """Returns True if a `-...` flag token has dynamic expansion in its name."""
-    if not tok.startswith("-") or tok == "--":
-        return False
-    if "=" in tok:
-        return _is_dynamic_cli_token(tok.split("=", 1)[0], False)
-    if not tok.startswith("--") and len(tok) >= 2 and tok[:2] in value_flags:
-        return False
-    return _is_dynamic_cli_token(tok, is_dyn)
-
-
-def _extract_subcommand_positionals(
-    args: Sequence[str],
-    dyn_set: frozenset[int] = frozenset(),
-) -> tuple[tuple[tuple[int, str], ...], str | None]:
-    """Extracts `(idx, raw_tok)` positionals and rejects dynamic flag names."""
-    out: list[tuple[int, str]] = []
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok == "--":
-            out.extend((i, args[i]) for i in range(idx + 1, len(args)))
-            break
-        if tok.startswith("-"):
-            if _has_dynamic_flag_name(tok, idx in dyn_set,
-                                      _GERRIT_CHILD_VALUE_FLAGS):
-                return ((), tok)
-            if ("=" not in tok and tok in _GERRIT_CHILD_VALUE_FLAGS and
-                    idx + 1 < len(args)):
-                idx += 2
-                continue
-            idx += 1
-            continue
-        out.append((idx, tok))
-        idx += 1
-    return (tuple(out), None)
-
-
-def _gerrit_denial_detail(actor_policy: ActorPolicy) -> str:
-    """Returns a contextual reason string for blocked `gerrit` CLI actions."""
-    if actor_policy.remote_mutation_disabled:
-        return ("disabled via AEMU_DISABLE_REMOTE_MUTATION; unset it on a "
-                "verified account to re-enable review commands")
-    if actor_policy.can_review_gerrit:
-        return ("not in the interactive review allowlist; use Gerrit UI or "
-                "'reply'/'comment'/'resolve'/'comments publish --notify=OWNER'")
-    return "unverified/ambiguous actor; requires a verified human or role-agent session"
-
-
-def _evaluate_gerrit_comments_publish(
-    command: str, seg: ScannedShellSegment, tail: Sequence[str],
-    actor_policy: ActorPolicy, allow_missing_notify_rewrite: bool,
-) -> tuple[bool, str]:
-    """Evaluates `gerrit comments publish` notify and actor-policy checks."""
-    if not actor_policy.can_review_gerrit:
-        return (False, f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' is "
-                f"blocked for actor {actor_policy.actor_kind.value!r} "
-                f"({_gerrit_denial_detail(actor_policy)}).")
-    notify_vals = _extract_notify_values(tail)
-    if notify_vals:
-        if all(v.upper() == "OWNER" for v in notify_vals):
-            return (True, "Verified '--notify=OWNER' on gerrit comments publish")
-        return (False, f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must "
-                f"use '--notify=OWNER', got {notify_vals!r} (b/567559614).")
-    if allow_missing_notify_rewrite and can_rewrite_gerrit_comments_publish(
-            command, seg, actor_policy):
-        return (True, "Deferred '--notify=OWNER' injection for gerrit comments publish.")
-    return (False, f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must "
-            "include '--notify=OWNER' so bot service accounts do not cause "
-            "GMR email rejections (b/567559614).")
-
-
-def _block_or_allow_gerrit_mutation(
-    label: str,
+def _evaluate_gerrit_comments(
+    command: str,
+    seg: ScannedShellSegment,
+    action: str,
+    flag_operands: Sequence[tuple[str, str | None]],
     actor_policy: ActorPolicy,
     *,
-    enforce_check_sub: str = "",
-    allow_interactive_review: bool = False,
-) -> tuple[bool, str]:
-    """Applies `ActorPolicy` check to a mutating `gerrit` command."""
-    if actor_policy.can_mutate_remote:
-        if (actor_policy.state_gate_mode == StateGateMode.ENFORCE and
-                enforce_check_sub in _GERRIT_ENFORCE_BLOCKED_SUBCMDS):
+    allow_missing_notify_rewrite: bool,
+    is_emu_cli: bool,
+    saw_parent_separator: bool = False,
+) -> tuple[bool, str] | None:
+    """Evaluates `gerrit comments` / `emu-dev-cli gerrit comments [cl]`."""
+    if action == "publish":
+        if not actor_policy.can_review_gerrit:
             return (
                 False,
-                f"{CURL_GUARD_PREFIX}: '{label}' is blocked under "
-                "ENFORCE state-gate mode.",
+                format_actor_denial("gerrit comments publish", actor_policy),
             )
-        return (True, f"Allowed autonomous '{label}'.")
-    if (allow_interactive_review and actor_policy.can_review_gerrit and
-            enforce_check_sub not in _GERRIT_ENFORCE_BLOCKED_SUBCMDS):
-        return (True, f"Allowed interactive review '{label}'.")
-    return (False, f"{CURL_GUARD_PREFIX}: '{label}' is blocked for actor "
-            f"{actor_policy.actor_kind.value!r} ({_gerrit_denial_detail(actor_policy)}).")
+        if saw_parent_separator:
+            return (
+                False,
+                f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' cannot "
+                "verify '--notify=OWNER' past a leading '--' separator "
+                "(b/567559614).",
+            )
+        notify_vals = [
+            val if val is not None else ""
+            for name, val in flag_operands
+            if name == "--notify"
+        ]
+        if notify_vals:
+            if all(v.upper() == "OWNER" for v in notify_vals):
+                return (
+                    True,
+                    "Verified '--notify=OWNER' on gerrit comments publish",
+                )
+            return (
+                False,
+                f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must use "
+                f"'--notify=OWNER', got {notify_vals!r} (b/567559614).",
+            )
+        if (allow_missing_notify_rewrite and
+                find_gerrit_publish_insert_offset(command, seg) is not None):
+            return (
+                True,
+                "Deferred '--notify=OWNER' injection for gerrit comments "
+                "publish.",
+            )
+        return (
+            False,
+            f"{CURL_GUARD_PREFIX}: 'gerrit comments publish' must include "
+            "'--notify=OWNER' so bot service accounts do not cause GMR email "
+            "rejections (b/567559614).",
+        )
+    if action in ("", "list", "get"):
+        return None
+    if action in COMMENTS_MUTATING_ACTIONS:
+        return block_or_allow_mutation(
+            f"gerrit comments {action}",
+            actor_policy,
+            allow_interactive_review=True,
+        )
+    # `emu-dev-cli gerrit comments [cl]` only fetches comment threads;
+    # `pos[0]` is a CL ref unless it matches a known Go `gerrit` action.
+    if is_emu_cli:
+        return None
+    return block_or_allow_mutation(f"gerrit comments {action}", actor_policy)
+
+
+def _evaluate_gerrit_attention(
+    action: str,
+    flags: Sequence[str],
+    actor_policy: ActorPolicy,
+) -> tuple[bool, str] | None:
+    """Evaluates `gerrit attention` with flag-aware `--list` / `--add` / `--remove`."""
+    has_list, has_mut = _scan_attention_flags(flags)
+    if not has_mut and (action == "list" or (action == "" and has_list)):
+        return None
+    label = f"gerrit attention {action}" if action else "gerrit attention"
+    is_known = action in ("", "add", "remove") or (
+        action == "list" and has_mut)
+    return block_or_allow_mutation(
+        label, actor_policy, allow_interactive_review=is_known)
+
+
+def _evaluate_gerrit_reviewers(
+    action: str,
+    flags: Sequence[str],
+    actor_policy: ActorPolicy,
+) -> tuple[bool, str] | None:
+    """Evaluates `gerrit reviewers` (`list`/`suggest` readonly unless `--ready`)."""
+    has_ready = any(tok.split("=", 1)[0] == "--ready" for tok in flags)
+    if action in ("", "list", "suggest") and not has_ready:
+        return None
+    label = (
+        f"gerrit reviewers {action}" if action else "gerrit reviewers --ready")
+    is_known = action in ("", "add", "list", "remove", "suggest")
+    return block_or_allow_mutation(
+        label, actor_policy, allow_interactive_review=is_known)
+
+
+def _evaluate_gerrit_stack(
+    action: str,
+    flags: Sequence[str],
+    actor_policy: ActorPolicy,
+) -> tuple[bool, str] | None:
+    """Evaluates `emu-dev-cli gerrit stack <action>` subcommands."""
+    if action == "watch":
+        names = [tok.split("=", 1)[0] for tok in flags]
+        if any(_is_ping_flag(n) for n in names):
+            return block_or_allow_mutation(
+                "gerrit stack watch --ping / --ping-reviewers", actor_policy)
+        has_presubmit = any(_is_presubmit_flag(n) for n in names)
+        has_no_rebase = any(tok == "--no-rebase" for tok in flags)
+        if has_no_rebase and not has_presubmit:
+            return None
+        return block_or_allow_mutation(
+            "gerrit stack watch", actor_policy, allow_interactive_review=True)
+    if action in ("", "list", "pre-upload", "status"):
+        return None
+    return block_or_allow_mutation(
+        f"gerrit stack {action}",
+        actor_policy,
+        allow_interactive_review=(action == "sync"),
+    )
+
+
+def _scan_grouped_subcmd_args(
+    sub: str,
+    tail: Sequence[str],
+    dyn_set: frozenset[int],
+    unq_set: frozenset[int],
+    *,
+    trust_lexer: bool,
+    shell_tokens: Sequence[ShellToken] | None,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, str | None], ...], bool,
+           str | None]:
+    """Two-phase flag scanner returning `(action, flags, ops, saw_sep, err)`."""
+    phase1 = scan_flag_slice(
+        tail, get_group_value_flags(sub), stop_at_first_pos=True,
+        dyn_set=dyn_set, unq_set=unq_set, trust_lexer=trust_lexer,
+        cmd_label=f"gerrit {sub}", shell_tokens=shell_tokens)
+    if phase1.error is not None:
+        return ("", (), (), False, phase1.error)
+    first_pos = phase1.first_positional
+    if first_pos is None:
+        return ("", phase1.flags, phase1.flag_operands,
+                bool(phase1.pos_after_sep), None)
+    action_idx, action_raw = first_pos
+    if is_dynamic_cli_token(action_raw, action_idx in dyn_set,
+                            trust_lexer=trust_lexer):
+        return ("", (), (), False,
+                f"{CURL_GUARD_PREFIX}: Dynamic action {action_raw!r} in "
+                f"'gerrit {sub}' is prohibited.")
+    action = action_raw.lower()
+    # Always run phase 2 even if `--` preceded `action_idx`: in Python
+    # `argparse`, `--` ends options only on the parent parser.
+    phase2 = scan_flag_slice(
+        tail, get_group_value_flags(sub, action=action),
+        start=action_idx + 1, dyn_set=dyn_set, unq_set=unq_set,
+        trust_lexer=trust_lexer,
+        cmd_label=f"gerrit {sub} {action}" if action else f"gerrit {sub}",
+        shell_tokens=shell_tokens)
+    if phase2.error is not None:
+        return ("", (), (), False, phase2.error)
+    if sub in FLAG_GATED_GROUP_SUBCMDS:
+        bad = next((raw for i, raw in phase2.pos_before_sep
+                    if is_dynamic_cli_token(raw, i in dyn_set,
+                                            trust_lexer=trust_lexer)), None)
+        if bad is not None:
+            return ("", (), (), False,
+                    f"{CURL_GUARD_PREFIX}: Dynamic argument {bad!r} in "
+                    f"'gerrit {sub}' is prohibited.")
+    return (action, phase1.flags + phase2.flags,
+            phase1.flag_operands + phase2.flag_operands,
+            bool(phase1.pos_after_sep), None)
 
 
 def _evaluate_gerrit_grouped_subcmd(
@@ -241,82 +268,45 @@ def _evaluate_gerrit_grouped_subcmd(
     actor_policy: ActorPolicy,
     *,
     allow_missing_notify_rewrite: bool,
-    dynamic_indices: Collection[int] = (),
+    dyn_set: frozenset[int] = frozenset(),
+    unq_set: frozenset[int] = frozenset(),
+    trust_lexer: bool = False,
+    is_emu_cli: bool = False,
+    shell_tokens: Sequence[ShellToken] | None = None,
+    saw_parent_separator: bool = False,
 ) -> tuple[bool, str] | None:
-    """Evaluates grouped `gerrit` subcommands (`comments`, `reviewers`, etc.)."""
-    dyn_set = frozenset(dynamic_indices)
-    pos, dyn_flag = _extract_subcommand_positionals(tail, dyn_set)
-    if dyn_flag is not None:
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: Dynamic flag {dyn_flag!r} in "
-            f"'gerrit {sub}' is prohibited.",
-        )
-    if pos:
-        action_idx, action_raw = pos[0]
-        if _is_dynamic_cli_token(action_raw, action_idx in dyn_set):
-            return (
-                False,
-                f"{CURL_GUARD_PREFIX}: Dynamic action {action_raw!r} in "
-                f"'gerrit {sub}' is prohibited.",
-            )
-        action = action_raw.lower()
-    else:
-        action = ""
-
+    """Two-phase parser/evaluator for grouped `gerrit` subcommands."""
+    action, all_flags, all_operands, phase1_sep, err = (
+        _scan_grouped_subcmd_args(
+            sub, tail, dyn_set, unq_set, trust_lexer=trust_lexer,
+            shell_tokens=shell_tokens))
+    if err is not None:
+        return (False, err)
     if sub == "messages":
         if action in ("", "list"):
             return None
         if action == "post":
             return (False, _UNSAFE_NOTIFY_MSG)
-        return _block_or_allow_gerrit_mutation(f"gerrit messages {action}", actor_policy)
-
+        return block_or_allow_mutation(f"gerrit messages {action}", actor_policy)
     if sub == "comments":
-        if action == "publish":
-            return _evaluate_gerrit_comments_publish(
-                command, seg, tail, actor_policy, allow_missing_notify_rewrite)
-        if action in ("", "list", "get"):
-            return None
-        if action in _COMMENTS_MUTATING_ACTIONS or action:
-            return _block_or_allow_gerrit_mutation(
-                f"gerrit comments {action}", actor_policy,
-                allow_interactive_review=action in _COMMENTS_MUTATING_ACTIONS)
-        return None
-
-    if sub in _SIMPLE_GROUP_READONLY_ACTIONS:
-        if action in _SIMPLE_GROUP_READONLY_ACTIONS[sub]:
+        return _evaluate_gerrit_comments(
+            command, seg, action, all_operands, actor_policy,
+            allow_missing_notify_rewrite=allow_missing_notify_rewrite,
+            is_emu_cli=is_emu_cli,
+            saw_parent_separator=(saw_parent_separator or phase1_sep))
+    if sub == "attention":
+        return _evaluate_gerrit_attention(action, all_flags, actor_policy)
+    if sub in SIMPLE_GROUP_READONLY_ACTIONS:
+        if action in SIMPLE_GROUP_READONLY_ACTIONS[sub]:
             return None
         label = f"gerrit {sub} {action}" if action else f"gerrit {sub}"
-        return _block_or_allow_gerrit_mutation(
-            label, actor_policy, allow_interactive_review=(sub == "attention"))
-
+        return block_or_allow_mutation(label, actor_policy)
     if sub == "reviewers":
-        has_ready = any(t == "--ready" or t.startswith("--ready=") for t in tail)
-        if action in ("", "list") and not has_ready:
-            return None
-        label = f"gerrit reviewers {action}" if action else "gerrit reviewers --ready"
-        return _block_or_allow_gerrit_mutation(
-            label, actor_policy, allow_interactive_review=True)
-
+        return _evaluate_gerrit_reviewers(action, all_flags, actor_policy)
     if sub == "stack":
-        if action == "watch":
-            if _has_stack_watch_ping(tail):
-                return _block_or_allow_gerrit_mutation(
-                    "gerrit stack watch --ping / --ping-reviewers", actor_policy)
-            return None
-        if action in ("", "list", "pre-upload", "status"):
-            return None
-        return _block_or_allow_gerrit_mutation(
-            f"gerrit stack {action}", actor_policy,
-            allow_interactive_review=(action == "sync"))
-
-    return None
-
-
-_GROUPED_GERRIT_SUBCMDS: Final[frozenset[str]] = frozenset({
-    "attention", "comments", "commit-message", "findings", "labels",
-    "messages", "reviewers", "stack",
-})
+        return _evaluate_gerrit_stack(action, all_flags, actor_policy)
+    label = f"gerrit {sub} {action}" if action else f"gerrit {sub}"
+    return block_or_allow_mutation(label, actor_policy)
 
 
 def evaluate_gerrit_subcommand(
@@ -326,33 +316,72 @@ def evaluate_gerrit_subcommand(
     actor_policy: ActorPolicy,
     *,
     allow_missing_notify_rewrite: bool,
-    dynamic_indices: Collection[int] = (),
+    dynamic_indices: Collection[int] | None = None,
+    unquoted_dynamic_indices: Collection[int] = (),
+    is_emu_cli: bool = False,
+    arg_tokens: Sequence[ShellToken] | None = None,
+    saw_parent_separator: bool = False,
 ) -> tuple[bool, str] | None:
-    """Evaluates normalized `gerrit <subcmd> ...` CLI arguments."""
+    """Evaluates normalized `gerrit <subcmd> ...` CLI arguments.
+
+    Args:
+        command: Full raw shell command line (used for offset rewrite checks).
+        seg: Parsed `ScannedShellSegment` covering the `gerrit` invocation.
+        sub_args: Argument vector immediately following `gerrit` / `cr`.
+        actor_policy: Resolved `ActorPolicy` controlling allowed mutation tier.
+        allow_missing_notify_rewrite: When True, `comments publish` without
+            `--notify=OWNER` may pass if `command_rewrite` can safely inject it.
+        dynamic_indices: 0-based indices into `sub_args` containing shell
+            expansions, unquoted globs, or brace expansions. When provided (not
+            `None`), static tokens are trusted by the lexer and literal quotes/
+            apostrophes (e.g. `"o'brien@google.com"`) are not rejected.
+        unquoted_dynamic_indices: 0-based indices into `sub_args` whose
+            expansion can trigger IFS word-splitting, globbing, or multi-word
+            array expansion (`"$@"`, `"${arr[@]}"`, `"${!ref}"`).
+        is_emu_cli: True strictly for `emu-dev-cli gerrit|cr ...` invocations.
+            Allows non-mutating positional CL references on `comments [cl]`,
+            while standalone Go `gerrit comments <unknown>` remains fail-closed.
+        arg_tokens: Unshifted `ShellToken` sequence aligned 1:1 with `sub_args`
+            when available. When provided, `scan_flag_slice` inspects dynamic
+            short-value clusters (`-m"$EMPTY"`) for empty-capable suffixes;
+            when `None` alongside `dynamic_indices`, dynamic short-value
+            clusters fail closed automatically.
+        saw_parent_separator: True if a parent parser (`emu-dev-cli -- gerrit`)
+            already consumed a literal `--` option terminator. When True,
+            `comments publish` fails closed instead of accepting `--notify=OWNER`
+            past the separator.
+
+    Returns:
+        `None` for verified read-only invocations, `(True, reason)` for allowed
+        guarded mutations, or `(False, reason)` when blocked fail-closed.
+    """
     if not sub_args or is_pure_help_args(sub_args):
         return None
-    rem, flag_err = strip_gerrit_leading_flags(sub_args)
-    if flag_err is not None:
-        return (False, f"{CURL_GUARD_PREFIX}: {flag_err}")
-    if not rem or is_pure_help_args(rem):
+    trust_lexer = dynamic_indices is not None
+    dyn_set = (frozenset(dynamic_indices)
+               if dynamic_indices is not None else frozenset())
+    unq_set = frozenset(unquoted_dynamic_indices)
+    resolved, err = resolve_cli_subcommand(
+        sub_args,
+        GERRIT_BOOL_GLOBAL_FLAGS,
+        GERRIT_VALUE_GLOBAL_FLAGS,
+        dyn_set,
+        unq_set,
+        offset=0,
+        trust_lexer=trust_lexer,
+        tool_label="gerrit",
+    )
+    if err is not None:
+        return err
+    if resolved is None:
         return None
-    dyn_set = frozenset(dynamic_indices)
-    sub_idx = len(sub_args) - len(rem)
-    sub_raw = rem[0]
-    if _is_dynamic_cli_token(sub_raw, sub_idx in dyn_set):
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: Dynamic gerrit subcommand {sub_raw!r} "
-            "is prohibited.",
-        )
+    sub_raw, sub_idx, rem = resolved.sub_raw, resolved.sub_idx, resolved.rem
     sub = sub_raw.lower()
-
     if sub == "vote":
         return (False, _UNSAFE_NOTIFY_MSG)
-
-    if sub in _GROUPED_GERRIT_SUBCMDS:
-        tail_dyn = frozenset(
-            i - sub_idx - 1 for i in dyn_set if i > sub_idx)
+    if sub in GROUPED_GERRIT_SUBCMDS:
+        group_tokens = (
+            arg_tokens[sub_idx + 1:] if arg_tokens is not None else None)
         return _evaluate_gerrit_grouped_subcmd(
             command,
             seg,
@@ -360,120 +389,22 @@ def evaluate_gerrit_subcommand(
             rem[1:],
             actor_policy,
             allow_missing_notify_rewrite=allow_missing_notify_rewrite,
-            dynamic_indices=tail_dyn,
+            dyn_set=shift_indices(dyn_set, sub_idx + 1),
+            unq_set=shift_indices(unq_set, sub_idx + 1),
+            trust_lexer=trust_lexer,
+            is_emu_cli=is_emu_cli,
+            shell_tokens=group_tokens,
+            saw_parent_separator=(
+                saw_parent_separator or resolved.saw_separator),
         )
-
-    if sub in _GERRIT_READONLY_SUBCMDS:
+    if sub in GERRIT_READONLY_SUBCMDS:
         return None
-
-    return _block_or_allow_gerrit_mutation(
+    return block_or_allow_mutation(
         f"gerrit {sub}",
         actor_policy,
         enforce_check_sub=sub,
-        allow_interactive_review=(sub in _GERRIT_INTERACTIVE_REVIEW_SUBCMDS),
+        allow_interactive_review=(sub in GERRIT_INTERACTIVE_REVIEW_SUBCMDS),
     )
 
 
-def _strip_critique_leading_flags(args: Sequence[str]) -> tuple[str, ...]:
-    """Strips known leading `critique` global flags before the subcommand."""
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok == "--" or not tok.startswith("-"):
-            break
-        if tok in HELP_FLAGS:
-            return tuple(args[idx:])
-        if "=" in tok and tok.split("=", 1)[0] in _CRITIQUE_VALUE_GLOBAL_FLAGS:
-            idx += 1
-        elif tok in _CRITIQUE_BOOL_GLOBAL_FLAGS:
-            idx += 1
-        elif tok in _CRITIQUE_VALUE_GLOBAL_FLAGS and idx + 1 < len(args):
-            idx += 2
-        else:
-            break
-    return tuple(args[idx:])
-
-
-def evaluate_critique_command(
-    tail: Sequence[str],
-    actor_policy: ActorPolicy,
-    *,
-    dynamic_indices: Collection[int] = (),
-) -> tuple[bool, str] | None:
-    """Allowlists read-only `critique` commands; guards mutations/legacy ops."""
-    if not tail or is_pure_help_args(tail):
-        return None
-    rem = _strip_critique_leading_flags(tail)
-    if not rem or is_pure_help_args(rem):
-        return None
-    dyn_set = frozenset(dynamic_indices)
-    sub_idx = len(tail) - len(rem)
-    sub_raw = rem[0]
-    if _is_dynamic_cli_token(sub_raw, sub_idx in dyn_set):
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: Dynamic critique subcommand {sub_raw!r} "
-            "is prohibited.",
-        )
-    sub = sub_raw.lower()
-    if sub in ("help", "completion"):
-        return None
-    if sub == "readonly":
-        child_pos = [
-            (i, t) for i, t in enumerate(rem[1:], start=sub_idx + 1)
-            if not t.startswith("-")
-        ]
-        if not child_pos:
-            return None
-        c_idx, c_raw = child_pos[0]
-        if _is_dynamic_cli_token(c_raw, c_idx in dyn_set):
-            return (
-                False,
-                f"{CURL_GUARD_PREFIX}: Dynamic critique readonly subcommand "
-                f"{c_raw!r} is prohibited.",
-            )
-        c_sub = c_raw.lower()
-        if c_sub in _CRITIQUE_READONLY_SUBCMDS:
-            return None
-        return _block_or_allow_gerrit_mutation(
-            f"critique readonly {c_sub}", actor_policy)
-    if sub in _CRITIQUE_READONLY_SUBCMDS:
-        return None
-    return _block_or_allow_gerrit_mutation(f"critique {sub}", actor_policy)
-
-
-def evaluate_gerrilla_command(
-    tail: Sequence[str],
-    actor_policy: ActorPolicy,
-) -> tuple[bool, str] | None:
-    """Blocks `gerrilla` under non-mutating actor policies."""
-    if is_pure_help_args(tail):
-        return None
-    if not actor_policy.can_mutate_remote:
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: 'gerrilla' is blocked for actor "
-            f"{actor_policy.actor_kind.value!r} "
-            "(remote Gerrit mutations via gerrilla are disabled).",
-        )
-    return (True, "Allowed autonomous 'gerrilla' invocation.")
-
-
-def evaluate_chat_cli_command(
-    exe: str,
-    tail: Sequence[str],
-    actor_policy: ActorPolicy,
-) -> tuple[bool, str] | None:
-    """Blocks outbound Google Chat CLI calls under non-mutating actors."""
-    if is_pure_help_args(tail):
-        return None
-    if (tail and not tail[0].startswith("-") and
-            tail[0].lower() in _CHAT_READONLY_SUBCMDS):
-        return None
-    if not actor_policy.can_mutate_remote:
-        return (
-            False,
-            f"{CURL_GUARD_PREFIX}: Outbound Chat CLI '{exe}' is blocked for "
-            f"actor {actor_policy.actor_kind.value!r}.",
-        )
-    return (True, f"Allowed autonomous Chat CLI '{exe}'.")
+__all__ = ["evaluate_gerrit_subcommand"]
