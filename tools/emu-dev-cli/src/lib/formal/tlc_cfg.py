@@ -380,7 +380,6 @@ def extract_constant_overrides(cfg: TlcCfgSpec) -> dict[str, tuple[str, ...]]:
         if not binding.startswith("<- "):
             continue
         toks = tokenize_tla(binding[3:], already_stripped=True)
-        # Skip `[model value]` literals whose brackets contain non-operator tags.
         if toks and toks[0].value == "[":
             continue
         idents = tuple(dict.fromkeys(

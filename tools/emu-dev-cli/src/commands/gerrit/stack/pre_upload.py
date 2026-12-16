@@ -198,7 +198,6 @@ class TargetCollector:
 
     def _read_working_file(self, path: str) -> str:
         try:
-            # Skip symlinks (even contained ones) so checks never audit dereferenced targets.
             return read_contained_regular_text(
                 self._root,
                 path,

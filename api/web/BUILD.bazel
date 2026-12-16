@@ -71,6 +71,7 @@ _SRC_FILES = [
     "src/core/system.ts",
     "src/core/telephony.ts",
     "src/core/transport.ts",
+    "src/core/vehicle.ts",
     "src/core/vm.ts",
     "src/deprecated/v1/emulator_controller.ts",
     "src/deprecated/v1/google/protobuf/empty.ts",

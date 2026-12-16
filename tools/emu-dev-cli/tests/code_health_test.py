@@ -24,6 +24,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 
 from clients.artifact_service import FakeHttpTransport
 from commands import code_health
@@ -291,7 +292,6 @@ end_of_record
         )
         self.assertEqual([b["build_id"] for b in builds], ["17000000", "17029943"])
 
-        # {"builds": null} must not raise TypeError
         http.queue_get_response({"builds": None})
         self.assertEqual(
             _list_green_emu_builds(min_build_id=17000000, ab_client=client), []
@@ -302,7 +302,6 @@ end_of_record
             {"build_id": str(16638344 + i * 100), "completed_at": ""}
             for i in range(5)
         ]
-        # limit=1 must return exactly 1 build (the most recent)
         sel_one = _select_representative_builds(builds, limit=1)
         self.assertEqual(len(sel_one), 1)
         self.assertEqual(sel_one[0]["build_id"], builds[-1]["build_id"])
@@ -355,7 +354,6 @@ end_of_record
         non_obj.write_text("[]", encoding="utf-8")
         self.assertEqual(read_json_dict_safe(non_obj), {})
 
-        # resolve_emu_lcov_path download + cache hit with non-object meta_file
         cache_dir = tmp_path / "lcov-cache"
         def fake_fetch(*, build_number, ab_target, artifact, out_dir, token=None):
             del build_number, ab_target, token
@@ -376,13 +374,11 @@ end_of_record
             self.assertTrue(p.is_file())
             self.assertEqual(meta["build_id"], "17029943")
 
-            # Corrupt meta file to JSON array -> should recover cleanly
             meta_file = cache_dir / "lcov" / "17029943_emulator_linux_x64_meta.json"
             meta_file.write_text("[]", encoding="utf-8")
             _, meta2 = resolve_emu_lcov_path(cache_dir=cache_dir)
             self.assertEqual(meta2["completed_at"], "2026-11-24T20:00:00Z")
 
-        # fetch_ab_artifact returning None without writing file reports concrete cause
         with mock.patch(
             "commands.code_health.fetcher.resolve_build_number",
             return_value="17029944",
@@ -395,7 +391,6 @@ end_of_record
             self.assertNotIn(": None", str(cm.exception))
             self.assertIn("gcert", str(cm.exception))
 
-        # ADH resolution & unsupported repo message
         adh_dir = tmp_path / "adh"
         adh_lcov = (
             adh_dir
@@ -436,7 +431,6 @@ end_of_record
                 cache_dir=Path(self.tmp_dir.name) / "dash-cache",
                 macos_build_id="17029000",
             )
-        # Second call (macOS) must receive local_lcov=None and build_id="17029000"
         self.assertIsNone(mock_resolve.call_args_list[1].kwargs["local_lcov"])
         self.assertEqual(
             mock_resolve.call_args_list[1].kwargs["build_id"], "17029000"
@@ -505,7 +499,6 @@ end_of_record
             "gs://android-devtools-emulator-archive/code-health/index.html",
         )
 
-        # Verify upload_html_to_gcs directly
         with mock.patch(
             "commands.code_health.payload.upload_gcs_object",
             return_value="gs://b/k",
@@ -513,15 +506,16 @@ end_of_record
             self.assertEqual(upload_html_to_gcs(u_out, bucket="b", object_name="k"), "gs://b/k")
             self.assertEqual(mock_up.call_args.kwargs["bucket"], "b")
 
-        # Verify history error path exits 1 with structured error JSON on stderr
         args_hist = parser.parse_args(["code-health", "history", "--json"])
         err_buf = io.StringIO()
         with mock.patch(
             "commands.code_health.publish_handlers.collect_emu_coverage_history",
             side_effect=AuthError("AB 401", remediation="Run gcert"),
         ), redirect_stderr(err_buf):
-            self.assertEqual(dispatcher.dispatch(args_hist), 1)
-        self.assertEqual(json.loads(err_buf.getvalue())["status"], "error")
+            self.assertEqual(dispatcher.dispatch(args_hist), 3)
+        err_json = json.loads(err_buf.getvalue())
+        self.assertEqual(err_json["status"], "error")
+        self.assertEqual(err_json["remediation"], "Run gcert")
 
     def test_cli_dispatch_uncovered_excluded_tests_and_history(self) -> None:
         parser = argparse.ArgumentParser(prog="emu-dev-cli")
@@ -530,7 +524,6 @@ end_of_record
         code_health.register_parser(subparsers)
         dispatcher = CliDispatcher()
 
-        # 1. code-health uncovered (success JSON + non-JSON, ambiguous, not-found)
         args_uncov = parser.parse_args([
             "code-health",
             "uncovered",
@@ -592,7 +585,6 @@ end_of_record
             self.assertEqual(dispatcher.dispatch(args_missing), 1)
         self.assertEqual(json.loads(err_missing.getvalue())["status"], "error")
 
-        # 2. code-health excluded-tests (Linux, macOS, studio-main, unsupported Windows)
         args_excl = parser.parse_args([
             "code-health",
             "excluded-tests",
@@ -641,7 +633,6 @@ end_of_record
             self.assertEqual(dispatcher.dispatch(args_excl_win), 1)
         self.assertEqual(json.loads(err_win.getvalue())["status"], "error")
 
-        # 3. code-health history success path (filtered JSON + overall Markdown)
         fake_history = [
             {
                 "build_id": "17029000",
@@ -722,9 +713,245 @@ end_of_record
             self.assertEqual(dispatcher.dispatch(args_hist_md), 0)
         self.assertIn("#17029943", out_hist_md.getvalue())
 
-        # 4. Verify escHtml preserves zero numeric counters (e.g. 0/5 runs)
         html = render_code_health_html({"repos": {}})
         self.assertIn("String(s ?? '')", html)
+
+    def test_history_upload_preserves_gcs_entries_missing_locally(self) -> None:
+        cache = Path(self.tmp_dir.name) / "cache"
+        cache.mkdir()
+
+        def entry(bid):
+            return {"build_id": bid, "completed_at": "", "hand": {}, "all": {}, "dirs": {}}
+
+        local = {"builds": {"16700000": entry("16700000")}}
+        (cache / "emu_coverage_history.json").write_text(
+            json.dumps(local), encoding="utf-8"
+        )
+        gcs = {"builds": {b: entry(b) for b in ("16700000", "16800000")}}
+        with mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            return_value=[],
+        ), mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            return_value=json.dumps(gcs).encode(),
+        ), mock.patch(
+            "commands.code_health.ab_history.upload_gcs_object"
+        ) as up:
+            collect_emu_coverage_history(limit=50, cache_dir=cache, upload_gcs=True)
+        uploaded = json.loads(up.call_args.kwargs["data"])
+        self.assertEqual(sorted(uploaded["builds"]), ["16700000", "16800000"])
+
+        (cache / "emu_coverage_history.json").write_text(
+            json.dumps(local), encoding="utf-8"
+        )
+        with mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            return_value=[],
+        ), mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            side_effect=RuntimeError("GCS download failed (HTTP 503)"),
+        ), mock.patch(
+            "commands.code_health.ab_history.upload_gcs_object"
+        ) as up:
+            collect_emu_coverage_history(limit=50, cache_dir=cache, upload_gcs=True)
+        up.assert_not_called()
+
+        not_found = RuntimeError("GCS download failed (HTTP 404)")
+        not_found.__cause__ = urllib.error.HTTPError(
+            "https://storage.googleapis.com/x", 404, "Not Found", {}, io.BytesIO()
+        )
+        with mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            return_value=[],
+        ), mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            side_effect=not_found,
+        ), mock.patch(
+            "commands.code_health.ab_history.upload_gcs_object"
+        ) as up:
+            collect_emu_coverage_history(limit=50, cache_dir=cache, upload_gcs=True)
+        self.assertEqual(
+            sorted(json.loads(up.call_args.kwargs["data"])["builds"]), ["16700000"]
+        )
+
+    def test_history_upload_bootstraps_when_gcs_object_is_missing(self) -> None:
+        cache = Path(self.tmp_dir.name) / "cache404"
+        cache.mkdir()
+        entry = {"build_id": "16700000", "completed_at": "", "hand": {}, "all": {}, "dirs": {}}
+        (cache / "emu_coverage_history.json").write_text(
+            json.dumps({"builds": {"16700000": entry}}), encoding="utf-8"
+        )
+        not_found = urllib.error.HTTPError(
+            "https://storage.googleapis.com/x", 404, "Not Found", {}, io.BytesIO()
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=not_found), mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds", return_value=[]
+        ), mock.patch("commands.code_health.ab_history.upload_gcs_object") as up:
+            collect_emu_coverage_history(
+                limit=50, cache_dir=cache, upload_gcs=True, token="t"
+            )
+        up.assert_called_once()
+
+    def test_cli_handlers_preserve_auth_error_exit_code_and_remediation(
+        self,
+    ) -> None:
+        parser = argparse.ArgumentParser(prog="emu-dev-cli")
+        parser.add_argument("--json", action="store_true")
+        code_health.register_parser(parser.add_subparsers(dest="subcommand"))
+        auth = AuthError("AB 401", remediation="Run gcert")
+        for argv, target in (
+            (["code-health", "history", "--json"],
+             "commands.code_health.publish_handlers.collect_emu_coverage_history"),
+            (["code-health", "coverage", "--json"],
+             "commands.code_health.handlers.resolve_suite_lcov"),
+            (["code-health", "uncovered", "file.cc", "--json"],
+             "commands.code_health.handlers.resolve_suite_lcov"),
+            (["code-health", "publish", "--json"],
+             "commands.code_health.publish_handlers.build_dashboard_payload"),
+        ):
+            err_buf = io.StringIO()
+            with mock.patch(target, side_effect=auth), redirect_stderr(err_buf):
+                self.assertEqual(
+                    CliDispatcher().dispatch(parser.parse_args(argv)), 3, argv
+                )
+            self.assertEqual(json.loads(err_buf.getvalue())["remediation"], "Run gcert")
+
+    def test_build_payload_propagates_macos_history_upload_failure(self) -> None:
+        def fake_resolve(target=None, **_):
+            bid = "17029943" if target == "emulator_linux_x64" else "17029950"
+            return self.lcov_path, {
+                "build_id": bid,
+                "branch": "git_emu-main-next",
+                "target": target,
+                "completed_at": "",
+            }
+
+        def fake_upload(*, gcs_object_name, **_):
+            if "macos" in gcs_object_name:
+                raise RuntimeError("GCS upload failed (HTTP 503)")
+            return f"gs://b/{gcs_object_name}"
+
+        tmp = Path(self.tmp_dir.name)
+        with mock.patch(
+            "commands.code_health.payload.resolve_emu_lcov_path",
+            side_effect=fake_resolve,
+        ), mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            return_value=[],
+        ), mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            return_value=b"",
+        ), mock.patch(
+            "commands.code_health.ab_history.upload_gcs_object",
+            side_effect=fake_upload,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+                build_dashboard_payload(
+                    adh_dir=tmp / "adh",
+                    cache_dir=tmp / "cache",
+                    upload_history_gcs=True,
+                )
+
+        def auth_on_macos(target=None, **kwargs):
+            if target != "emulator_linux_x64":
+                raise AuthError("AB 401", remediation="Run gcert")
+            return fake_resolve(target=target, **kwargs)
+
+        with mock.patch(
+            "commands.code_health.payload.resolve_emu_lcov_path",
+            side_effect=auth_on_macos,
+        ), mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            return_value=[],
+        ), mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            return_value=b"",
+        ):
+            with self.assertRaises(AuthError):
+                build_dashboard_payload(adh_dir=tmp / "adh", cache_dir=tmp / "cache2")
+
+    def test_build_payload_raises_on_linux_artifact_error(self) -> None:
+        tmp = Path(self.tmp_dir.name)
+        with mock.patch(
+            "commands.code_health.payload.resolve_emu_lcov_path",
+            side_effect=RuntimeError("Linux LCOV artifact missing"),
+        ), mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            return_value=[],
+        ), mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            return_value=b"",
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Linux LCOV artifact missing"):
+                build_dashboard_payload(adh_dir=tmp / "adh", cache_dir=tmp / "cache")
+
+    def test_history_listing_errors_and_completion_time_auth(self) -> None:
+        warm = Path(self.tmp_dir.name) / "warm"
+        warm.mkdir()
+        cached = {"builds": {"16700000": {"build_id": "16700000", "completed_at": "",
+                                          "hand": {}, "all": {}, "dirs": {}}}}
+        (warm / "emu_coverage_history.json").write_text(json.dumps(cached), encoding="utf-8")
+        with mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            side_effect=AuthError("AB 401", remediation="Run gcert"),
+        ):
+            with self.assertRaises(AuthError):
+                collect_emu_coverage_history(limit=5, cache_dir=warm)
+        with mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            side_effect=RuntimeError("AB 503"),
+        ):
+            result = collect_emu_coverage_history(limit=5, cache_dir=warm)
+        self.assertEqual([r["build_id"] for r in result], ["16700000"])
+
+        cold = Path(self.tmp_dir.name) / "cold"
+        with mock.patch(
+            "commands.code_health.ab_history.download_gcs_object",
+            return_value=b"",
+        ), mock.patch(
+            "commands.code_health.ab_history._list_green_emu_builds",
+            side_effect=RuntimeError("AB 503"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "AB 503"):
+                collect_emu_coverage_history(limit=5, cache_dir=cold)
+
+        client = mock.Mock()
+        client.get_build_completion_time.side_effect = AuthError("AB 401")
+        with self.assertRaises(AuthError):
+            _ab_completion_time("17029943", "emulator_linux_x64", ab_client=client)
+        client.get_build_completion_time.side_effect = ExecutionError("AB 500")
+        self.assertEqual(
+            _ab_completion_time("17029943", "emulator_linux_x64", ab_client=client), ""
+        )
+
+    def test_parse_lcov_merges_duplicate_brda_with_max(self) -> None:
+        brda_lcov = """TN:a
+SF:external/goldfish+/emulator/libs/bar.cc
+DA:1,1
+BRDA:1,0,0,0
+BRDA:1,0,1,2
+LF:1
+LH:1
+BRF:2
+BRH:1
+end_of_record
+TN:b
+SF:external/goldfish+/emulator/libs/bar.cc
+DA:1,1
+BRDA:1,0,0,3
+BRDA:1,0,1,-
+LF:1
+LH:1
+BRF:2
+BRH:1
+end_of_record
+"""
+        path = Path(self.tmp_dir.name) / "brda.dat"
+        path.write_text(brda_lcov, encoding="utf-8")
+        files = parse_lcov(path)
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0]["brf"], 2)
+        self.assertEqual(files[0]["brh"], 2)
 
 
 if __name__ == "__main__":

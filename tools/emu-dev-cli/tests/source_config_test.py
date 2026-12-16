@@ -133,24 +133,20 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                     os.environ,
                 {core_context.ENV_CONFIG_PATH: str(env_file)},
             ):
-                # Explicit config_file takes highest precedence.
                 self.assertEqual(
                     core_context.resolve_user_config_path(explicit,
                                                           home_dir=fake_home),
                     explicit,
                 )
-                # Explicit home_dir beats EMU_DEV_CLI_CONFIG_PATH.
                 self.assertEqual(
                     core_context.resolve_user_config_path(home_dir=fake_home),
                     fake_home / ".android" / "emu-dev-cli.json",
                 )
-                # Both None honors EMU_DEV_CLI_CONFIG_PATH.
                 self.assertEqual(
                     core_context.resolve_user_config_path(),
                     env_file,
                 )
 
-            # Whitespace-only override falls back to Path.home().
             with patch.dict(
                     os.environ,
                 {core_context.ENV_CONFIG_PATH: "   "},
@@ -159,7 +155,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                 self.assertEqual(core_context.resolve_user_config_path(),
                                  expected)
 
-            # Unset override falls back to Path.home().
             with patch.dict(os.environ, _clear_config_env(), clear=True):
                 expected = Path.home() / ".android" / "emu-dev-cli.json"
                 self.assertEqual(core_context.resolve_user_config_path(),
@@ -171,7 +166,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
             cfg = Path(tmp_dir) / "emu-dev-cli.json"
             bak = Path(f"{cfg}.bak")
 
-            # Missing primary & backup -> empty normalized dict.
             self.assertEqual(
                 core_context.load_user_config_dict(cfg, strict=False),
                 {
@@ -187,7 +181,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                 },
             )
 
-            # Missing primary + corrupt backup -> empty normalized dict.
             bak.write_text("{broken", encoding="utf-8")
             self.assertEqual(
                 core_context.load_user_config_dict(cfg, strict=True),
@@ -197,7 +190,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                 },
             )
 
-            # Missing primary + valid UTF-8 backup -> recovers backup.
             bak_payload = {
                 "source_directories": {
                     "emu-main-next": f"{tmp_dir}/源码_🚀_é"
@@ -211,7 +203,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                 bak_payload,
             )
 
-            # Corrupt primary (malformed JSON) + valid backup -> recovers.
             cfg.write_text("{not json", encoding="utf-8")
             self.assertEqual(
                 core_context.load_user_config_dict(cfg, strict=False),
@@ -222,7 +213,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                 bak_payload,
             )
 
-            # Invalid UTF-8 bytes + corrupt backup.
             cfg.write_bytes(b"\xff\xfe\x00invalid")
             bak.write_text("[]", encoding="utf-8")
             self.assertEqual(
@@ -239,7 +229,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                 core_context.CONFIG_ERROR_CODE_CORRUPT,
             )
 
-            # Primary JSON root is a list instead of object, no backup.
             bak.unlink()
             cfg.write_text("[1, 2, 3]", encoding="utf-8")
             self.assertEqual(
@@ -254,7 +243,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
             self.assertEqual(list_err.exception.error_code,
                              "CORRUPT_CONFIG_FILE")
 
-            # Directory at primary path triggers OSError -> handled safely.
             cfg.unlink()
             cfg.mkdir()
             self.assertEqual(
@@ -304,7 +292,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
 
             with patch.dict(os.environ,
                             {core_context.ENV_CONFIG_PATH: str(env_cfg)}):
-                # home_dir beats EMU_DEV_CLI_CONFIG_PATH in both layers.
                 app_home = core_context.AppConfig.from_environment(
                     home_dir=fake_home)
                 self.assertEqual(app_home.config_file, home_cfg)
@@ -327,7 +314,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                                                             home_dir=fake_home),
                 )
 
-                # Unspecified config_file/home_dir honors env var in both.
                 app_env = core_context.AppConfig.from_environment()
                 self.assertEqual(app_env.config_file, env_cfg)
                 self.assertEqual(
@@ -339,7 +325,6 @@ class CoreContextConfigHelpersTest(unittest.TestCase):
                     f"{tmp_dir}/env",
                 )
 
-            # Backup recovery works inside AppConfig.from_environment too.
             bak = Path(f"{home_cfg}.bak")
             bak.write_text(home_cfg.read_text(encoding="utf-8"),
                            encoding="utf-8")
@@ -413,7 +398,6 @@ class SourceConfigTest(unittest.TestCase):
             self.assertEqual(writes[2][0], cfg_path)
             self.assertEqual(json.loads(writes[2][1]), second_data)
 
-            # Corrupt primary must NOT overwrite valid .bak on direct save.
             prior_bak = Path(f"{cfg_path}.bak").read_text(encoding="utf-8")
             cfg_path.write_text("{corrupt", encoding="utf-8")
             writes.clear()
@@ -474,7 +458,6 @@ class SourceConfigTest(unittest.TestCase):
                 writes.append(dest)
                 atomic_write_text(dest, content)
 
-            # Default URL lookup for known & unknown branches.
             self.assertEqual(
                 source_config.get_codesearch_url_prefix("emu-main-dev",
                                                         config_path=cfg),
@@ -486,20 +469,17 @@ class SourceConfigTest(unittest.TestCase):
                 source_config.DEFAULT_CODESEARCH_URLS["emu-main-next"],
             )
 
-            # ensure_codesearch_urls_config initializes missing file once.
             ensured = source_config.ensure_codesearch_urls_config(
                 config_path=cfg, text_writer=counting_writer)
             self.assertEqual(ensured,
                              dict(source_config.DEFAULT_CODESEARCH_URLS))
             self.assertEqual(writes, [cfg])
 
-            # Second call is a no-op because map already matches defaults.
             writes.clear()
             source_config.ensure_codesearch_urls_config(
                 config_path=cfg, text_writer=counting_writer)
             self.assertEqual(writes, [])
 
-            # Custom prefix without trailing ':' or '/' auto-appends ':'.
             set_res = source_config.set_codesearch_url_prefix(
                 "custom-colon",
                 "https://cs.example/branch",
@@ -514,7 +494,6 @@ class SourceConfigTest(unittest.TestCase):
                 "https://cs.example/branch:foo/测试_🚀.py",
             )
 
-            # Custom prefix ending with '/' does not append ':'.
             source_config.set_codesearch_url_prefix(
                 "custom-slash",
                 "https://cs.example/root/",
@@ -527,13 +506,11 @@ class SourceConfigTest(unittest.TestCase):
                 "https://cs.example/root/a/b.py",
             )
 
-            # Default prefix ending with ':' does not double ':'.
             self.assertTrue(
                 source_config.build_codesearch_url(
                     "README.md", "emu-main-next",
                     config_path=cfg).endswith(":README.md"))
 
-            # Corrupt config with no backup is never overwritten.
             bak = Path(f"{cfg}.bak")
             if bak.exists():
                 bak.unlink()
@@ -567,7 +544,7 @@ class SourceConfigTest(unittest.TestCase):
                 {
                     "source_directories": {
                         "b1": str(ws_a),
-                        "b2": str(ws_a),  # duplicate path deduplicated
+                        "b2": str(ws_a),
                         "b3": str(missing_ws),
                         "b4": "",
                         "b5": 123,
@@ -588,7 +565,6 @@ class SourceConfigTest(unittest.TestCase):
                                                                start_dir=tp_ws)
             self.assertIn(str(tp_ws), tp_dirs)
 
-            # Walk stopping at filesystem root hits `parent == curr` break.
             fs_root_dirs = source_config.get_all_source_directories(
                 config_path=cfg, start_dir=os.path.abspath(os.sep))
             self.assertEqual(fs_root_dirs, [str(ws_a)])
@@ -622,7 +598,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
             (ws / "marker.txt").write_text("hi", encoding="utf-8")
             cfg_path = str(root / "emu-dev-cli.json")
 
-            # 1. Patched `source_directory.CONFIG_FILE_PATH` compatibility.
             with patch.object(source_directory, "CONFIG_FILE_PATH", cfg_path):
                 saved = source_directory.set_source_directory(
                     "emu-main-next", str(ws))
@@ -661,7 +636,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
                     "codesearch_urls": {}
                 })
 
-            # 2. Unpatched path honors EMU_DEV_CLI_CONFIG_PATH env override.
             env_cfg = str(root / "env_cfg.json")
             with patch.dict(os.environ,
                             {core_context.ENV_CONFIG_PATH: env_cfg}):
@@ -731,7 +705,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
                         res_setup["codesearch_urls"],
                         dict(core_context.DEFAULT_CODESEARCH_URLS),
                     )
-                    # Returns early when source_directories is populated.
                     res_setup_again = source_directory.run_first_time_setup(
                         interactive=False)
                     self.assertEqual(
@@ -815,7 +788,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
                     self.assertEqual(res_list_text.exit_code, 0)
                     self.assertIn(str(ws), out_buf.getvalue())
 
-            # Interactive TTY setup populates a path and handles EOFError.
             tty_cfg = str(root / "tty_cfg.json")
             responses = iter([str(ws), EOFError(), "", ""])
 
@@ -857,7 +829,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
             }
             source_config.save_config(initial, config_path=cfg)
 
-            # Backup OSError is tolerated while primary write still runs.
             def fail_backup_only(dest: Path, content: str) -> None:
                 if dest == bak:
                     raise OSError("backup write failed")
@@ -878,7 +849,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
                 f"{tmp_dir}/v2",
             )
 
-            # Primary write OSError must propagate loudly.
             def fail_primary(dest: Path, content: str) -> None:
                 if dest == cfg:
                     raise OSError("primary disk full")
@@ -889,7 +859,6 @@ class SourceDirectoryCompatAndCliTest(unittest.TestCase):
                                           config_path=cfg,
                                           text_writer=fail_primary)
 
-            # Missing primary with valid .bak restores primary on ensure call.
             bak.write_text(json.dumps(initial, ensure_ascii=False),
                            encoding="utf-8")
             cfg.unlink()
@@ -1070,7 +1039,6 @@ class LayerBoundaryStaticAuditTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
 
-            # Verify remediation field and backup-failure warning attribution.
             bad_cfg = Path(tmp) / "strict_bad.json"
             bad_cfg.write_text("{broken", encoding="utf-8")
             with self.assertRaises(ExecutionError) as err_ctx:

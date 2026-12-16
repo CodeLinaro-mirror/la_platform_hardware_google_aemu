@@ -289,7 +289,6 @@
   }
 
   function computePgFileOwnerStatusUncached(c, f, clPrefixOpt, baseOpt) {
-    // Determine candidate OWNERS file & rule
     const filePath = String(f.file || "");
     const lastSlash = filePath.lastIndexOf("/");
     const dir = lastSlash > 0 ? filePath.slice(0, lastSlash) : "";
@@ -300,7 +299,6 @@
     const base = baseOpt || getPgClOwnerStatusBase(c, clPrefix);
     const { humanCr2, reviewers, approverEmails } = base;
 
-    // Resolve eligible owners list
     let eligibleOwners = base.eligibleOwners;
     let eligibleApprovers = base.approvers;
     if (Array.isArray(f.owners) && f.owners.length > 0) {
@@ -325,7 +323,6 @@
       eligibleApprovers = eligibleOwners.filter(o => o.approved);
     }
 
-    // 1. Explicit per-file metadata if provided by backend or test
     if (f.owner_status) {
       const st = String(f.owner_status).toLowerCase();
       if (st === "approved") {
@@ -837,7 +834,6 @@
     if (!bodyEl) return;
 
     if (isDir) {
-      // Directory evaluation
       const rawDir = String(targetPath || "").trim();
       const normDir = rawDir.replace(/\/+$/, "");
       const dirFiles = rawFiles.filter(f => {
@@ -863,7 +859,6 @@
       const ownerFile = normDir ? `//${normDir}/OWNERS` : "//OWNERS";
       const ownerRule = "* (directory default)";
 
-      // Aggregate owners across directory files
       const ownersMap = new Map();
       fileOwnerStatuses.forEach(fo => {
         (fo.statusInfo.owners || []).forEach(o => {
@@ -967,7 +962,6 @@
       return;
     }
 
-    // Single File evaluation
     const safeFilePath = String(targetPath || "");
     const f = rawFiles.find(file => file.file === safeFilePath) || { file: safeFilePath };
     const ownerInfo = getPgFileOwnerStatus(c, f);
@@ -1673,7 +1667,6 @@
           isOwnerMissing: ownerStatus === "missing"
         });
 
-        // Update match highlighting in file row link
         const link = r.querySelector(".pg-file-row-link");
         if (link) {
           const typeIcon = link.querySelector(".pg-file-type-icon");
@@ -3300,7 +3293,6 @@
       }
     }
 
-    // Apply active column sorting
     const sortedFileList = (flCtx && Array.isArray(flCtx.sortedFiles))
       ? flCtx.sortedFiles
       : getPgSortedFileList(c, rawFileList);
@@ -4635,4 +4627,3 @@
     window.applyPgReplyQuickPreset = applyPgReplyQuickPreset;
     window.syncPgReplyQuickChipsActiveState = syncPgReplyQuickChipsActiveState;
   }
-

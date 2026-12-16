@@ -126,7 +126,6 @@ class SvgPrologSlicingTest(unittest.TestCase):
         with self.assertRaises(FormalGateError):
             sanitize.sanitize_svg("<svg><unclosed></svg>")
 
-        # Foreign XML namespace on root or descendant must be rejected.
         foreign_root = (
             '<svg xmlns="http://www.w3.org/1999/xhtml"><rect/></svg>')
         self.assertTrue(sanitize.audit_svg_safety(foreign_root))
@@ -160,7 +159,6 @@ class SvgSecurityAuditAndSanitizeTest(unittest.TestCase):
                 self.assertNotIn(tag, child_tags)
                 self.assertIn("rect", child_tags)
 
-        # Unlisted / unknown element tag fails closed under allowlist.
         unknown = '<svg xmlns="http://www.w3.org/2000/svg"><customtag/></svg>'
         self.assertTrue(sanitize.audit_svg_safety(unknown))
         with self.assertRaises(FormalGateError):
@@ -217,25 +215,19 @@ class SvgSecurityAuditAndSanitizeTest(unittest.TestCase):
     def test_string_aware_css_scanner_blocks_smuggling_and_alt_funcs(
             self) -> None:
         css_payloads = [
-            # Comment delimiters inside quoted strings MUST NOT hide `@import`.
             'a{content:"/*"} @import "evil.css"; b{content:"*/"}',
             "a{content:'/*'} b{background:url(https://example.org/a)} c{content:'*/'}",
-            # Unterminated CSS comment and string literal.
             "text { fill: red; /* unclosed",
             'text { font-family: "unclosed; }',
-            # Backslash escapes both outside and inside quoted strings.
             r"a{color:\72ed}",
             'a{content:"foo\\"bar"}',
-            # Unclosed CSS url( at EOF and nested parens.
             "rect { fill: url(https://example.org/x",
             "rect { fill: url(https://example.org/a(1)) }",
-            # Alternative CSS resource-fetching functions.
             'rect { fill: image-set("a.png" 1x); }',
             'rect { fill: -webkit-image-set("a.png" 1x); }',
             'rect { fill: image("a.png"); }',
             'rect { fill: cross-fade(a.png, b.png); }',
             'rect { fill: src("a.png"); }',
-            # Classic directives/schemes with comments interleaved.
             "/* ok */ @import /* x */ 'a.css';",
             "rect { behavior: url(#x); }",
             "rect { -moz-binding: url(#x); }",
@@ -251,7 +243,6 @@ class SvgSecurityAuditAndSanitizeTest(unittest.TestCase):
                     sanitize.sanitize_svg(payload, strict=False))
                 self.assertEqual([_local(el.tag) for el in tree], ["rect"])
 
-        # Safe benign CSS comment and local fragment reference pass strict.
         safe_svg = (
             '<svg xmlns="http://www.w3.org/2000/svg">'
             '<style>/* safe comment with unmatched \' quote */ '
@@ -323,11 +314,9 @@ class SvgSecurityAuditAndSanitizeTest(unittest.TestCase):
         self.assertNotIn("<script", out.lower())
 
     def test_audit_attr_namespaces_and_unconditional_css_hazards(self) -> None:
-        # Allowed xml:space="preserve" stays clean.
         ok = ('<svg xmlns="http://www.w3.org/2000/svg">'
               '<text xml:space="preserve">hi</text></svg>')
         self.assertEqual(sanitize.audit_svg_safety(ok), ())
-        # Foreign-namespaced attribute, CSS escape/image-set, unlisted URL attr.
         for bad in (
             '<svg xmlns="http://www.w3.org/2000/svg" '
             'xmlns:ev="http://www.w3.org/2001/xml-events">'

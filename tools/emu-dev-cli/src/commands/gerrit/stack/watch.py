@@ -64,9 +64,7 @@ from core.errors import EmuCliError, ExecutionError, ExitCode, UsageError
 from core.poller import poll_until
 from lib.gerrit_api import DEFAULT_GERRIT_HOST
 
-# Each poll sends a few Gerrit requests per CL, and presubmits take tens of minutes.
 MIN_WATCH_POLL_INTERVAL_SEC = 10
-# One flaky Gerrit request should not end a long watch; a persistent outage should.
 MAX_CONSECUTIVE_POLL_FAILURES = 3
 PING_LEDGER_FILENAME = "gerrit_stack_watch_pings.json"
 MAX_RENDERED_EVENTS = 20
@@ -107,7 +105,6 @@ _OUTCOME_NEXT_STEPS: Mapping[str, str] = {
     ),
 }
 
-# Events that describe a lasting state and come back on every poll; they are logged once.
 _REPEATING_EVENTS = frozenset({
     EVENT_REBASE_NEEDED,
     EVENT_REBASE_DEFERRED,
@@ -198,7 +195,6 @@ class _WatchLoop:
         self.polls = 0
         self.events: list[WatchEvent] = []
         self.last_tick: WatchTick | None = None
-        # (message, next step) once polls have failed MAX_CONSECUTIVE_POLL_FAILURES times.
         self.abort_reason: tuple[str, str] | None = None
 
     def poll(self) -> WatchTick:

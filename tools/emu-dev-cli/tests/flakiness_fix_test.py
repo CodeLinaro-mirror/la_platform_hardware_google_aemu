@@ -151,7 +151,6 @@ class FlakinessFixTest(unittest.TestCase):
         )
         self.assertTrue(data["upload"])
         self.assertTrue(data["uploaded"])
-        # Verify upload delegated through GitService.run_repo_upload with required flags.
         self.assertEqual(len(self.ctx.fake_git_service.repo_upload_calls), 1)
         call = self.ctx.fake_git_service.repo_upload_calls[0]
         self.assertEqual(call.repo_dir, Path("/fake/repo").resolve())
@@ -211,8 +210,6 @@ class FlakinessFixTest(unittest.TestCase):
                 status="ASSIGNED",
             )
         )
-        # 1. Bazel stress test passes; 2. git status shows Unicode dirty file;
-        # 3. repo upload fails inside GitService.run_repo_upload.
         self.ctx.fake_process_runner.queue_response(
             returncode=0, stdout="PASSED 50/50 iterations"
         )
@@ -247,8 +244,8 @@ class FlakinessFixTest(unittest.TestCase):
     def test_handle_flakiness_fix_upload_propagates_policy_error(self):
         policy = ActorPolicy.for_testing(actor_kind=ActorKind.GROUP_AGENT)
         git_runner = FakeProcessRunner()
-        git_runner.queue_response(returncode=0, stdout="/tmp/subrepo\n")  # top_level
-        git_runner.queue_response(returncode=0, stdout="")  # push.negotiate
+        git_runner.queue_response(returncode=0, stdout="/tmp/subrepo\n")
+        git_runner.queue_response(returncode=0, stdout="")
 
         def _deny_hook(inv, pol, *, cwd=None) -> None:
             del inv, pol, cwd

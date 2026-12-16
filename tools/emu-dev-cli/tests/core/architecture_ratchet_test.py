@@ -35,7 +35,6 @@ import warnings
 from core import architecture_policies as ap
 from testlib.repo_tree import is_bazel_generated_path
 
-# Non-dereferencing root keeps runfiles resolution inside the Bazel sandbox.
 REPO_ROOT: Path = Path(__file__).absolute().parents[2]
 
 _MOCK_PROBE_TOKENS: tuple[str, ...] = (
@@ -412,7 +411,6 @@ class ArchitectureRatchetTest(unittest.TestCase):
             ":emu_core",
             _str_literals(_starlark_kw(libs["emu_dev_cli_lib"], "deps")))
 
-        # Verify PY_TEST_EXCLUDES contains only tests/testlib/** + standalone.
         py_excl_lits = _str_literals(assigns["PY_TEST_EXCLUDES"])
         self.assertEqual(py_excl_lits, {"tests/testlib/**"})
         self.assertIn(
@@ -424,7 +422,6 @@ class ArchitectureRatchetTest(unittest.TestCase):
             },
         )
 
-        # Verify standalone py_test rule exists for every STANDALONE_TEST_TARGET.
         standalone_rules = {
             ":" + ast.literal_eval(_starlark_kw(c, "name"))
             for c in _starlark_calls(bt, "py_test")
@@ -433,7 +430,6 @@ class ArchitectureRatchetTest(unittest.TestCase):
         }
         self.assertTrue(set(targets).issubset(standalone_rules))
 
-        # Verify comprehension binds py_test(...) directly over _ALL_PY_TEST_SRCS.
         has_all_py_comp = any(
             isinstance(node, ast.ListComp) and isinstance(
                 node.elt, ast.Call) and isinstance(node.elt.func, ast.Name) and

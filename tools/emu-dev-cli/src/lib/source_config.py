@@ -29,8 +29,6 @@ from lib.path_utils import atomic_write_text
 
 LOGGER = logging.getLogger(__name__)
 
-# TODO(b/485291270): Remove ImportError fallback once installed pre-CL
-# `emu-dev-cli update` binaries have rolled past this CL.
 try:
     from core.context import (
         BAZEL_REPO_DIRS,
@@ -135,6 +133,7 @@ TextWriter = Callable[[Path, str], None]
 
 DEFAULT_BRANCHES: tuple[str, ...] = ("emu-main-dev", "emu-main-next",
                                      "git_main", "trunk-release")
+SOURCE_CONFIG_USER_HOME_FS_API: int = 1
 DEFAULT_CONFIG_PATH: str = os.path.expanduser("~/.android/emu-dev-cli.json")
 CONFIG_FILE_PATH: str = DEFAULT_CONFIG_PATH
 _MAX_ANCESTOR_SEARCH_DEPTH: int = 7
@@ -182,7 +181,7 @@ def save_config(config_data: Mapping[str, Any],
     )
     resolved = resolve_config_file_path(config_path, home_dir=home_dir)
     backup_path = Path(f"{resolved}.bak")
-    if resolved.is_file():
+    if resolved.is_file() and not resolved.is_symlink():
         try:
             prior_text = resolved.read_text(encoding="utf-8-sig")
             normalize_user_config_dict(json.loads(prior_text))
@@ -351,7 +350,8 @@ def find_file_in_source_directories(
 __all__ = [
     "BAZEL_REPO_DIRS", "CONFIG_FILE_PATH", "DEFAULT_BRANCHES",
     "DEFAULT_BRANCH_MAIN_NEXT", "DEFAULT_CODESEARCH_URLS",
-    "DEFAULT_CONFIG_PATH", "ENV_CONFIG_PATH", "build_codesearch_url",
+    "DEFAULT_CONFIG_PATH", "ENV_CONFIG_PATH", "SOURCE_CONFIG_USER_HOME_FS_API",
+    "build_codesearch_url",
     "ensure_codesearch_urls_config", "find_file_in_source_directories",
     "get_all_source_directories", "get_codesearch_url_prefix",
     "get_source_directory", "load_config", "resolve_config_file_path",

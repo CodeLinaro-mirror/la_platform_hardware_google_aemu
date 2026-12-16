@@ -252,7 +252,6 @@ def evaluate_precondition_anti_pinning(
         if p.is_finite_domain or p.is_bool or p.is_user_enum or p.type_expr in
         known_enums or p.type_expr.rsplit(".", 1)[-1] in known_enums)
     finite_set = frozenset(finite_p)
-    # Audit all non-finite types (including wide scalars & non-enum structs).
     pin_targets = frozenset(
         nm for p, nm in zip(params, pnames) if p.name not in finite_set)
     unsigned_by_nm = {

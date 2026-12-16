@@ -175,8 +175,6 @@ def _build_aligned_pairs(
         end_pair = (pre_import_spans[-1][1], post_import_spans[-1][1])
         if end_pair != candidates[0]:
             candidates.append(end_pair)
-        # Insert import anchors only when they never invert any body token line
-        # mapping (so late ES imports below body code never drop body pairs).
         for cand in candidates:
             if _is_pair_monotonic_with_body(cand, body_pairs):
                 raw.append(cand)

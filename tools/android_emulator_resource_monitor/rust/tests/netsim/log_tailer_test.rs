@@ -79,8 +79,10 @@ fn test_log_tailer_inode_change() {
     let mut tailer = NetsimLogTailer::new(log_path.clone());
     assert!(tailer.poll(1.0));
 
-    std::fs::remove_file(&log_path).unwrap();
-    std::fs::write(&log_path, "line 1\nline 2\n").unwrap();
+    // Write the replacement before replacing `log_path` so ext4 cannot recycle the freed inode.
+    let replacement = dir.path().join("netsim_stderr.log.new");
+    std::fs::write(&replacement, "line 1\nline 2\n").unwrap();
+    std::fs::rename(&replacement, &log_path).unwrap();
 
     assert!(tailer.poll(2.0));
     assert_eq!(tailer.truncation_count, 1);

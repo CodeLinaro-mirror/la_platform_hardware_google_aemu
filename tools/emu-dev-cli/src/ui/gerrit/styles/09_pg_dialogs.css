@@ -1,4 +1,3 @@
-/* PolyGerrit <gr-reply-dialog> Modal */
 .pg-reply-backdrop {
   display: none;
   position: fixed;
@@ -111,7 +110,6 @@
 [data-pg-theme="light"] .pg-reply-quick-chip:focus-visible {
   outline-color: #1a73e8;
 }
-/* PolyGerrit Reply Dialog Reviewers & CC Section */
 .pg-reply-participants-section {
   padding: 10px 18px 8px;
   background: rgba(255, 255, 255, 0.015);
@@ -302,7 +300,6 @@
   gap: 8px;
 }
 
-/* PolyGerrit Reply Dialog Drafts Section */
 .pg-reply-drafts-section {
   padding: 10px 18px;
   background: var(--g-panel-alt);
@@ -517,7 +514,6 @@
   background: #fce8e6 !important;
 }
 
-/* PolyGerrit Reply Dialog Review Message Header & Draft Autosave */
 .pg-reply-message-head {
   display: flex;
   align-items: center;
@@ -565,7 +561,6 @@
   border-left-color: var(--pg-primary, #1a73e8);
 }
 
-/* PolyGerrit Reply Dialog Markdown Formatting Toolbar & Live Preview */
 .pg-reply-message-head-left {
   display: inline-flex;
   align-items: center;
@@ -735,7 +730,6 @@
 .pg-reply-md-h3 { font-size: 13px; }
 .pg-reply-md-h4 { font-size: 12.5px; }
 
-/* PolyGerrit Reply Dialog Attention Set Section */
 .pg-reply-attention-section {
   padding: 10px 18px;
   background: var(--g-panel);
@@ -876,7 +870,6 @@
   text-decoration: underline;
 }
 
-/* PolyGerrit Action Dialogs (Download, Rebase, Abandon, Restore) */
 .pg-modal-backdrop {
   display: none;
   position: fixed;
@@ -1839,7 +1832,6 @@
   color: var(--g-error, #f28b82);
 }
 
-/* PolyGerrit Keyboard Shortcuts Modal (<gr-keyboard-shortcuts-dialog>) */
 .pg-shortcuts-backdrop {
   display: none;
   position: fixed;
@@ -2264,7 +2256,6 @@
   vertical-align: middle;
 }
 
-/* PolyGerrit In-Browser File Editor Modal (<gr-editor-view>) */
 .pg-file-editor-dialog {
   width: min(1120px, 96vw);
   height: min(88vh, 880px);

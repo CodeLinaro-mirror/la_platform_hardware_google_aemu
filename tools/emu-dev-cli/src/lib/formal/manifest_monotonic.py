@@ -51,8 +51,6 @@ _SEVERITY_RANK: Final[Mapping[str, int]] = MappingProxyType({
     "error": 2,
 })
 
-# Verification-strength order (distinct from `PROOF_MODE_PRECEDENCE`,
-# where `advisory_unverified` has highest failure precedence).
 _MODE_STRENGTH_RANK: Final[Mapping[str, int]] = MappingProxyType({
     "advisory_unverified":
     0,

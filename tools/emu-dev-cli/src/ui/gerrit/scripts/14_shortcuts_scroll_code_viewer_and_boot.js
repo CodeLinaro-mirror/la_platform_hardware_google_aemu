@@ -1689,7 +1689,6 @@
     });
   }
 
-  /* ================= Commit Code Viewer Mode Controller ================= */
   const CODE_VIEWER_COMMIT_MSG_PATH = "/COMMIT_MSG";
 
   function getActiveCodeViewerClNumber(explicitClNum = null) {

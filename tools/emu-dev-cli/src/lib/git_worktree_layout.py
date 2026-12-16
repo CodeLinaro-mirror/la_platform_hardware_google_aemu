@@ -22,11 +22,18 @@ from pathlib import Path
 from typing import Final, Literal
 
 from lib.git_config_parser import GitConfigSnapshot, load_git_config
-from lib.git_primitives import GitRefSnapshotError, is_commit_oid
+from lib.git_primitives import GitRefSnapshotError
+from lib.git_ref_files import (
+    MAX_LOOSE_REF_BYTES,
+    MAX_PACKED_REFS_BYTES,
+    parse_packed_refs_text,
+    parse_packed_refs_with_peeled,
+    read_packed_refs_file,
+    scan_loose_refs,
+)
+from lib.repo_manifest_xml import discover_repo_project_from_commondir
 
 DEFAULT_GIT_TIMEOUT_SEC: Final[float] = 30.0
-MAX_LOOSE_REF_BYTES: Final[int] = 4096
-MAX_PACKED_REFS_BYTES: Final[int] = 16 * 1024 * 1024
 REFTABLE_INVALID_HEAD_MARKER: Final[str] = "ref: refs/heads/.invalid"
 _MAX_SYMREF_DEPTH: Final[int] = 16
 
@@ -85,7 +92,7 @@ def _read_text_wrapped(path: Path, *, error_code: str, label: str) -> str:
                                   cause=exc) from exc
 
 
-def _read_gitdir_file(dot_git_file: Path) -> Path:
+def read_gitdir_file(dot_git_file: Path) -> Path:
     """Parses a `.git` file `gitdir: <path>`, resolving relative to parent."""
     raw = _read_text_wrapped(dot_git_file,
                              error_code="INVALID_GIT_LAYOUT",
@@ -110,9 +117,151 @@ def _read_gitdir_file(dot_git_file: Path) -> Path:
     return resolved
 
 
+def resolve_gitdir_backref(gitdir: Path) -> Path | None:
+    """Resolves a linked worktree root after bidirectional backref check."""
+    gd_res = gitdir.resolve(strict=False)
+    backref = gd_res / "gitdir"
+    if not backref.is_file():
+        return None
+    try:
+        raw_target = backref.read_text(encoding="utf-8",
+                                       errors="strict").strip()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if (not raw_target or "\x00" in raw_target or "\n" in raw_target or
+            "\r" in raw_target):
+        return None
+    try:
+        raw_path = Path(raw_target)
+        wt_dot_git = (raw_path if raw_path.is_absolute() else
+                      (gd_res / raw_path)).resolve(strict=False)
+        if (wt_dot_git.name != ".git" or not wt_dot_git.is_file() or
+                not wt_dot_git.parent.is_dir()):
+            return None
+        if read_gitdir_file(wt_dot_git) == gd_res:
+            return wt_dot_git.parent.resolve(strict=False)
+    except (GitRefSnapshotError, OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def probe_commondir_repo_project(commondir: Path,) -> tuple[Path, str] | None:
+    """Recovers `(workspace_root, rel_path)` via `commondir` or symlink."""
+    direct = discover_repo_project_from_commondir(commondir)
+    if direct is not None:
+        return direct
+    for entry_name in ("config", "refs"):
+        entry = commondir / entry_name
+        if entry.is_symlink():
+            target = entry.resolve(strict=False)
+            found = discover_repo_project_from_commondir(target.parent)
+            if found is not None:
+                return found
+    return None
+
+
+def _dot_git_matches_gitdir(
+    dot_git: Path,
+    gd_res: Path,
+    common_res: Path,
+) -> bool:
+    """Verifies bidirectional `.git` or shared `objects/` linkage to gitdir."""
+    try:
+        if dot_git.is_file():
+            return read_gitdir_file(dot_git) == gd_res
+        if not dot_git.is_dir():
+            return False
+        if dot_git.resolve(strict=False) == gd_res:
+            return True
+        cand_obj = dot_git / "objects"
+        gd_obj = gd_res / "objects"
+        if cand_obj.is_dir() and gd_obj.is_dir():
+            cand_res = cand_obj.resolve(strict=False)
+            if cand_res in (
+                    gd_obj.resolve(strict=False),
+                (common_res / "objects").resolve(strict=False),
+            ):
+                return True
+    except (GitRefSnapshotError, OSError, RuntimeError, ValueError):
+        return False
+    return False
+
+
+def _is_bare_config(layout: GitWorktreeLayout) -> bool:
+    try:
+        cfg = load_git_config(
+            layout.commondir / "config",
+            worktree_config_path=layout.gitdir / "config.worktree",
+        )
+    except (GitRefSnapshotError, OSError):
+        return False
+    return cfg.core_bare
+
+
+def recover_worktree_root(
+    layout: GitWorktreeLayout,
+    override_gitdir: Path | None = None,
+) -> Path:
+    """Recovers the verified working-tree root (or bare gitdir) for `layout`."""
+    if layout.worktree_root is not None:
+        return layout.worktree_root.resolve(strict=False)
+    if override_gitdir is None:
+        return layout.gitdir.resolve(strict=False)
+    gd_res = override_gitdir.resolve(strict=False)
+    if gd_res.name == ".git" and not _is_bare_config(layout):
+        return gd_res.parent.resolve(strict=False)
+    if not layout.is_linked_worktree:
+        discovered = probe_commondir_repo_project(layout.commondir)
+        if discovered is not None:
+            cand = (discovered[0] / discovered[1]).resolve(strict=False)
+            common_res = layout.commondir.resolve(strict=False)
+            if cand.is_dir() and _dot_git_matches_gitdir(
+                    cand / ".git", gd_res, common_res):
+                return cand
+    else:
+        backref_root = resolve_gitdir_backref(gd_res)
+        if backref_root is not None:
+            return backref_root
+    return layout.gitdir.resolve(strict=False)
+
+
 def _is_bare_git_dir(path: Path) -> bool:
-    return ((path / "HEAD").is_file() and (path / "objects").is_dir() and
-            ((path / "refs").is_dir() or (path / "reftable").is_dir()))
+    return (not (path / ".git").exists() and (path / "HEAD").is_file() and
+            (path / "objects").is_dir() and ((path / "refs").is_dir() or
+                                             (path / "reftable").is_dir()))
+
+
+def _is_linked_worktree_git_dir(path: Path) -> bool:
+    return (not (path / ".git").exists() and (path / "HEAD").is_file() and
+            (path / "commondir").is_file())
+
+
+def _has_valid_linked_commondir(commondir: Path, is_linked: bool) -> bool:
+    return (is_linked and (commondir / "objects").is_dir() and
+            ((commondir / "refs").is_dir() or
+             (commondir / "reftable").is_dir()))
+
+
+def _is_validated_linked_worktree_git_dir(path: Path) -> bool:
+    if not _is_linked_worktree_git_dir(path):
+        return False
+    try:
+        commondir, is_linked = _resolve_commondir(path)
+    except GitRefSnapshotError:
+        return False
+    return _has_valid_linked_commondir(commondir, is_linked)
+
+
+def _find_enclosing_dot_git(start: Path) -> tuple[Path, Path] | None:
+    search = start
+    while True:
+        dot_git = search / ".git"
+        if dot_git.is_dir() or dot_git.is_file():
+            return dot_git, search
+        parent = search.parent
+        if parent == search:
+            return None
+        search = parent
 
 
 def _locate_gitdir(repo_path: Path | str) -> tuple[Path, Path | None, bool]:
@@ -124,19 +273,28 @@ def _locate_gitdir(repo_path: Path | str) -> tuple[Path, Path | None, bool]:
     cur = Path(raw).expanduser().resolve(strict=False)
     if cur.is_file():
         cur = cur.parent
+    enclosing = _find_enclosing_dot_git(cur)
+    if enclosing is not None:
+        dot_git, worktree = enclosing
+        inside_dot_git = (dot_git.is_dir() and
+                          cur.is_relative_to(dot_git.resolve(strict=False)))
+        if not inside_dot_git:
+            if _is_bare_git_dir(cur):
+                return cur, None, True
+            if _is_validated_linked_worktree_git_dir(cur):
+                return cur, None, False
+            if dot_git.is_dir():
+                return dot_git.resolve(strict=False), worktree, False
+            return read_gitdir_file(dot_git), worktree, False
     if _is_bare_git_dir(cur):
         return cur, None, True
-    search = cur
-    while True:
-        dot_git = search / ".git"
+    if _is_linked_worktree_git_dir(cur):
+        return cur, None, False
+    if enclosing is not None:
+        dot_git, worktree = enclosing
         if dot_git.is_dir():
-            return dot_git.resolve(strict=False), search, False
-        if dot_git.is_file():
-            return _read_gitdir_file(dot_git), search, False
-        parent = search.parent
-        if parent == search:
-            break
-        search = parent
+            return dot_git.resolve(strict=False), worktree, False
+        return read_gitdir_file(dot_git), worktree, False
     raise GitRefSnapshotError(
         f"Path is not inside a Git repository: {repo_path}.",
         error_code="NOT_A_GIT_REPO")
@@ -179,8 +337,17 @@ def discover_layout_with_config(
     """Resolves `(layout, config, head_raw)` reading disk config/HEAD once."""
     gitdir, worktree_root, is_bare = _locate_gitdir(repo_path)
     commondir, is_linked = _resolve_commondir(gitdir)
-    # Pass `config.worktree` unconditionally; `load_git_config` checks
-    # `extensions.worktreeConfig` so main worktrees are handled too.
+    if (worktree_root is None and not is_bare and
+            not _has_valid_linked_commondir(commondir, is_linked)):
+        raise GitRefSnapshotError(
+            f"Invalid linked worktree commondir {commondir} for {gitdir}: "
+            "expected a distinct directory containing 'objects/' and "
+            "'refs/' or 'reftable/'.",
+            error_code="INVALID_GIT_LAYOUT",
+            remediation=(
+                "Verify the worktree's 'commondir' file points to the main "
+                "repository's '.git' directory."),
+        )
     config = load_git_config(commondir / "config",
                              worktree_config_path=gitdir / "config.worktree")
     head_raw = read_head_raw(gitdir) if (gitdir / "HEAD").is_file() else ""
@@ -204,116 +371,6 @@ def discover_worktree_layout(repo_path: Path | str) -> GitWorktreeLayout:
     return layout
 
 
-def parse_packed_refs_with_peeled(
-    text: str,) -> tuple[dict[str, str], dict[str, str]]:
-    """Parses `packed-refs` text into `(refs, peeled_tags)` mappings."""
-    refs: dict[str, str] = {}
-    peeled: dict[str, str] = {}
-    last_ref: str | None = None
-    for raw_line in text.splitlines():
-        line = raw_line.rstrip("\r\n")
-        if not line or line.startswith("#"):
-            last_ref = None
-            continue
-        if line.startswith("^"):
-            cand = line[1:].strip()
-            if last_ref is not None and is_commit_oid(cand):
-                peeled[last_ref] = cand.lower()
-            last_ref = None
-            continue
-        parts = line.split(" ", 1)
-        if len(parts) != 2:
-            last_ref = None
-            continue
-        oid, ref_name = parts[0].strip(), parts[1].strip()
-        if ref_name and is_commit_oid(oid):
-            refs[ref_name] = oid.lower()
-            last_ref = ref_name
-        else:
-            last_ref = None
-    return refs, peeled
-
-
-def parse_packed_refs_text(text: str) -> dict[str, str]:
-    """Parses `packed-refs` text skipping `#` comments and `^` peeled tags."""
-    refs, _ = parse_packed_refs_with_peeled(text)
-    return refs
-
-
-def read_packed_refs_file(
-    packed_path: Path,
-    *,
-    max_bytes: int = MAX_PACKED_REFS_BYTES,
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Safely reads & parses `commondir/packed-refs` with a byte cap."""
-    if not packed_path.is_file():
-        return {}, {}
-    try:
-        with packed_path.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
-    except OSError as exc:
-        raise GitRefSnapshotError(
-            f"Unable to read packed-refs {packed_path}: {exc}",
-            error_code="PACKED_REFS_READ_ERROR",
-            cause=exc) from exc
-    if len(raw) > max_bytes:
-        raise GitRefSnapshotError(
-            f"packed-refs exceeds maximum size ({max_bytes} bytes).",
-            error_code="PACKED_REFS_TOO_LARGE")
-    text = raw.decode("utf-8", errors="replace")
-    return parse_packed_refs_with_peeled(text)
-
-
-def scan_loose_refs(
-    refs_dir: Path,
-    *,
-    direct_refs: dict[str, str],
-    symbolic_refs: dict[str, str],
-    loose_names: set[str],
-    peeled_tags: dict[str, str] | None = None,
-    max_ref_bytes: int = MAX_LOOSE_REF_BYTES,
-) -> None:
-    """Overlays loose ref files onto `direct_refs` / `symbolic_refs`."""
-    if not refs_dir.is_dir():
-        return
-    refs_root_res = refs_dir.resolve(strict=False)
-    for root_str, dirs, files in os.walk(refs_dir):
-        dirs.sort()
-        files.sort()
-        root_path = Path(root_str)
-        for fname in files:
-            if fname.endswith(".lock"):
-                continue
-            fpath = root_path / fname
-            if fpath.is_symlink():
-                if not fpath.resolve(
-                        strict=False).is_relative_to(refs_root_res):
-                    continue
-            try:
-                with fpath.open("rb") as handle:
-                    raw = handle.read(max_ref_bytes + 1)
-                if len(raw) > max_ref_bytes:
-                    continue
-                text = raw.decode("utf-8", errors="strict").strip()
-            except (OSError, UnicodeDecodeError, ValueError):
-                continue
-            ref_name = f"refs/{fpath.relative_to(refs_dir).as_posix()}"
-            if text.startswith("ref:"):
-                target = text[4:].strip()
-                if target:
-                    symbolic_refs[ref_name] = target
-                    direct_refs.pop(ref_name, None)
-                    if peeled_tags is not None:
-                        peeled_tags.pop(ref_name, None)
-                    loose_names.add(ref_name)
-            elif is_commit_oid(text):
-                direct_refs[ref_name] = text.lower()
-                symbolic_refs.pop(ref_name, None)
-                if peeled_tags is not None:
-                    peeled_tags.pop(ref_name, None)
-                loose_names.add(ref_name)
-
-
 __all__ = [
     "DEFAULT_GIT_TIMEOUT_SEC",
     "GitWorktreeLayout",
@@ -325,8 +382,12 @@ __all__ = [
     "discover_worktree_layout",
     "parse_packed_refs_text",
     "parse_packed_refs_with_peeled",
+    "probe_commondir_repo_project",
+    "read_gitdir_file",
     "read_head_raw",
     "read_packed_refs_file",
+    "recover_worktree_root",
+    "resolve_gitdir_backref",
     "resolve_symref_chain",
     "scan_loose_refs",
     "trace_symref_chain",

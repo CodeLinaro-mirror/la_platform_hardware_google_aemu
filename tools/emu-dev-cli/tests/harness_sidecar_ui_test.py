@@ -30,6 +30,7 @@ from types import ModuleType
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from testlib.commit_fixtures import (
@@ -65,6 +66,7 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
             os.environ,
             {
                 "EMU_DEV_CLI_HARNESS_DIR": str(self.temp_dir / "harness"),
+                "EMU_DEV_CLI_FORMAL_DIR": str(self.temp_dir / "formal"),
                 "EMU_DEV_CLI_WORKFLOW_STATE_DIR": str(self.temp_dir / "state"),
             },
         )
@@ -359,7 +361,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
     def test_live_commit_validate_http_handles_non_string_json_fields(self) -> None:
         base = self.serve(TOKEN)
         studio_repo = self._studio_repo()
-        # Non-string optional metadata fields must fall back rather than stringify.
         for label, bad_repo in (("int", 123), ("bool", False), ("list", []), ("dict", {})):
             with self.subTest(fallback="workspace_dir", repo_dir=label):
                 status, payload = self.request(
@@ -390,7 +391,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         self.assertTrue(payload["valid"], payload)
         self.assertEqual(payload["dialect"], "studio_bracket")
 
-        # Non-string dialect or message must fail closed with HTTP 400 (TypeError).
         for field_name in ("dialect", "message"):
             for bad_val in (123, False, [], {}):
                 body: dict[str, object] = {"message": self._studio_msg(), field_name: bad_val}
@@ -409,7 +409,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
                             f"Expected str for 'message'; got {type(bad_val).__name__}.",
                         )
 
-        # Direct Python callers of validate_commit_message_live share the same guard.
         none_res = self.module.validate_commit_message_live(None)
         self.assertFalse(none_res["valid"])
         for bad_msg in (123, False, [], {}):
@@ -440,7 +439,7 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
     def test_embedded_commit_sandbox_script_renders_dialect_and_warnings_safely(
         self,
     ) -> None:
-        html = self.module.INDEX_HTML
+        html = self.module._render_harness_index_html()
         self.assertIn("Live Commit Message Validator", html)
         self.assertNotIn("Live Semantic Commit Validator", html)
         self.assertNotIn("Semantic Commit", html)
@@ -454,7 +453,7 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
             html,
             re.DOTALL | re.MULTILINE,
         )
-        self.assertIsNotNone(match, "checkCommitLive() helper missing from INDEX_HTML")
+        self.assertIsNotNone(match, "checkCommitLive() helper missing from index.html")
         fn_body = match.group("body")
         self.assertIn("display_name", fn_body)
         self.assertIn("warnings", fn_body)
@@ -470,8 +469,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         studio_repo = self._studio_repo()
         aemu_msg = "feat: Add helper\n\nExplain why.\n\nBug: 1\nTest: unit\n"
 
-        # Unrecognized project_name / rel_path without explicit repo_dir/workspace_dir
-        # must NOT leak ambient WORKSPACE_DIR (neither valid studio repo nor bad ~user).
         for env_val in (str(studio_repo), "~nosuchuser_999"):
             with mock.patch.dict(os.environ, {"WORKSPACE_DIR": env_val}, clear=False):
                 for label, extra in (
@@ -494,7 +491,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
                         self.assertEqual(payload["dialect"], "aemu_semantic")
                         self.assertEqual(payload["source"], "default")
 
-                # Unrecognized project_name + explicit repo_dir / workspace_dir falls through.
                 res_dir = self.module.validate_commit_message_live(
                     self._studio_msg(),
                     project_name="vendor/custom/unlisted",
@@ -514,7 +510,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
                 self.assertEqual(status_ws, 200, payload_ws)
                 self.assertEqual(payload_ws["dialect"], "studio_bracket")
 
-        # Blank or non-string identity falls back to WORKSPACE_DIR normally.
         with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(studio_repo)}, clear=False):
             res_blank = self.module.validate_commit_message_live(
                 self._studio_msg(), project_name="   ", rel_path=123
@@ -537,7 +532,6 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         self.assertEqual(res["dialect"], "studio_bracket")
         self.assertEqual(res["source"], "path_suffix")
 
-        # Directory names ending in whitespace are preserved through JSON `repo_dir`.
         spaced_repo = make_remote_git_dir(
             self.temp_dir / "sidecar_spaced ",
             "https://android.googlesource.com/platform/tools/base",
@@ -555,6 +549,202 @@ class HarnessSidecarSecurityTest(unittest.TestCase):
         self.assertTrue(payload["valid"], payload)
         self.assertEqual(payload["dialect"], "studio_bracket")
         self.assertEqual(payload["source"], "remote_config")
+
+    def test_understand_prove_tab_dom_order_and_actions(self) -> None:
+        rendered_html = self.module._render_harness_index_html()
+        self.assertIn("Understand &amp; Prove", rendered_html)
+        self.assertIn('id="tab-understand-prove"', rendered_html)
+        self.assertIn('<iframe id="up-preview-frame" sandbox=""', rendered_html)
+        self.assertIn("copyUpPreviewRaw", rendered_html)
+        self.assertIn("renderUnderstandProvePayload(data.understand_prove)", rendered_html)
+        # Ensure tab pane and JS inject into <body> after </head> (never inside inlined preload script).
+        idx_head_close = rendered_html.index("</head>")
+        idx_body = rendered_html.index("<body>")
+        idx_swarm = rendered_html.index('id="tab-swarm"')
+        idx_up_tab = rendered_html.index('id="tab-understand-prove"')
+        idx_up_js = rendered_html.index("function previewFormalArtifact")
+        idx_body_close = rendered_html.index("</body>")
+        self.assertLess(idx_head_close, idx_body)
+        self.assertLess(idx_body, idx_swarm)
+        self.assertLess(idx_swarm, idx_up_tab)
+        self.assertLess(idx_up_tab, idx_up_js)
+        self.assertLess(idx_up_js, idx_body_close)
+        # Buttons match every declared UNDERSTAND_PROVE_ACTIONS entry.
+        for action in self.module.understand_prove_presenter.UNDERSTAND_PROVE_ACTIONS:
+            self.assertIn(f'data-action-id="{action["id"]}"', rendered_html)
+
+    def test_understand_prove_endpoints_auth_and_confinement(self) -> None:
+        base = self.serve(TOKEN)
+        self.assertEqual(self.request(f"{base}/api/understand-prove")[0], 401)
+        self.assertEqual(self.request(f"{base}/api/artifact?path=/etc/passwd")[0], 401)
+
+        # Graceful empty state before any formal artifacts exist.
+        st_state, state_payload = self.request(f"{base}/api/state", TOKEN)
+        self.assertEqual(st_state, 200)
+        self.assertEqual(state_payload["understand_prove"]["status"], "empty")
+        st_up, up_payload = self.request(f"{base}/api/understand-prove", TOKEN)
+        self.assertEqual(st_up, 200)
+        self.assertEqual(up_payload["status"], "empty")
+
+        # Write formal SVG and proof receipt, verify payload and confined /api/artifact.
+        formal_dir = self.temp_dir / "formal" / "run_1"
+        formal_dir.mkdir(parents=True)
+        svg = formal_dir / "state.svg"
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+        (formal_dir / "formal_proof_receipt.json").write_text(
+            json.dumps({"verified_mode": "state_transition_proof", "engine": "tlc"}),
+            encoding="utf-8",
+        )
+        # Without WORKSPACE_DIR git context, valid receipts fail closed as stale.
+        with mock.patch.dict(os.environ, {"WORKSPACE_DIR": ""}, clear=False):
+            st_up2, up_payload2 = self.request(f"{base}/api/understand-prove?digests=1", TOKEN)
+        self.assertEqual(st_up2, 200)
+        self.assertEqual(up_payload2["status"], "stale")
+        self.assertEqual(up_payload2["summary"]["matching_head_count"], 0)
+        self.assertEqual(up_payload2["summary"]["statechart_count"], 1)
+
+        # With WORKSPACE_DIR set, /api/state and /api/understand-prove check HEAD.
+        ws_repo = self.temp_dir / "ws_repo"
+        ws_repo.mkdir()
+        (formal_dir / "formal_proof_receipt.json").write_text(
+            json.dumps({
+                "verified_mode": "state_transition_proof",
+                "engine": "tlc",
+                "commit_sha": "0123456789abcdef",
+            }),
+            encoding="utf-8",
+        )
+        presenter_mod = self.module.understand_prove_presenter
+        with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(ws_repo)}, clear=False):
+            with mock.patch.object(
+                presenter_mod,
+                "_probe_git_context",
+                return_value={
+                    "available": True,
+                    "head_sha": "deadbeef0123456789abcdef",
+                    "short_sha": "deadbeef0123",
+                    "subject": "other",
+                },
+            ):
+                st_miss, p_miss = self.request(f"{base}/api/understand-prove", TOKEN)
+                self.assertEqual(st_miss, 200)
+                self.assertEqual(p_miss["status"], "stale")
+                self.assertFalse(p_miss["receipts"][0]["matches_head"])
+            with mock.patch.object(
+                presenter_mod,
+                "_probe_git_context",
+                return_value={
+                    "available": True,
+                    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                    "short_sha": "0123456789ab",
+                    "subject": "matching",
+                },
+            ):
+                st_hit, s_hit = self.request(f"{base}/api/state", TOKEN)
+                self.assertEqual(st_hit, 200)
+                self.assertEqual(s_hit["understand_prove"]["status"], "verified")
+                self.assertTrue(s_hit["understand_prove"]["receipts"][0]["matches_head"])
+                st_out, _ = self.request(
+                    f"{base}/api/understand-prove?repo={urllib.parse.quote(str(self.temp_dir.parent), safe='')}",
+                    TOKEN,
+                )
+                self.assertEqual(st_out, 403)
+
+        req_ok = urllib.request.Request(
+            f"{base}/api/artifact?path={urllib.parse.quote(str(svg), safe='')}",
+            headers={"X-Sidecar-Token": TOKEN},
+        )
+        with urllib.request.urlopen(req_ok, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            art_data = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(art_data["preview_kind"], "svg")
+        self.assertEqual(art_data["default_mode"], "rendered")
+        self.assertIn("data:image/svg+xml;base64,", art_data["sandboxed_srcdoc"])
+
+        # Missing, outside, and non-existent path handling.
+        self.assertEqual(self.request(f"{base}/api/artifact", TOKEN)[0], 400)
+        outside = self.temp_dir / "outside.txt"
+        outside.write_text("secret", encoding="utf-8")
+        self.assertEqual(
+            self.request(
+                f"{base}/api/artifact?path={urllib.parse.quote(str(outside), safe='')}",
+                TOKEN,
+            )[0],
+            403,
+        )
+        self.assertEqual(
+            self.request(
+                f"{base}/api/artifact?path={urllib.parse.quote(str(formal_dir / 'missing.svg'), safe='')}",
+                TOKEN,
+            )[0],
+            404,
+        )
+
+    def test_sidecar_artifact_rejects_symlink_escape_with_403(self) -> None:
+        base = self.serve(TOKEN)
+        formal_dir = self.temp_dir / "formal"
+        formal_dir.mkdir(parents=True, exist_ok=True)
+        secret = self.temp_dir / "secret_escape.txt"
+        secret.write_text("do-not-read", encoding="utf-8")
+        escape_link = formal_dir / "escape.svg"
+        try:
+            escape_link.symlink_to(secret)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unsupported: {exc}")
+        status, err = self.request(
+            f"{base}/api/artifact?path={urllib.parse.quote(str(escape_link), safe='')}",
+            TOKEN,
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("outside", err["error"].lower())
+
+    def test_understand_prove_fallback_schema_and_harness_dir_norm(self) -> None:
+        base = self.serve(TOKEN)
+        with mock.patch.object(self.module, "understand_prove_presenter", None):
+            st_state, st_payload = self.request(f"{base}/api/state", TOKEN)
+            self.assertEqual(st_state, 200)
+            st_up, up_payload = self.request(f"{base}/api/understand-prove", TOKEN)
+            self.assertEqual(st_up, 200)
+            for doc in (st_payload["understand_prove"], up_payload):
+                self.assertEqual(doc["status"], "empty")
+                for key in (
+                    "summary",
+                    "roots",
+                    "receipts",
+                    "artifacts",
+                    "statecharts",
+                    "git_context",
+                    "actions",
+                    "csp_policy",
+                ):
+                    self.assertIn(key, doc)
+            st_art, err_art = self.request(f"{base}/api/artifact?path=x", TOKEN)
+            self.assertEqual(st_art, 503)
+            self.assertIn("lib.formal.understand_prove_presenter", err_art["error"])
+            self.assertIn("emu-dev-cli harness install", err_art["error"])
+
+        with mock.patch.dict(os.environ, {"EMU_DEV_CLI_HARNESS_DIR": "  ~/custom-harness  "}):
+            self.assertEqual(
+                self.module._get_harness_dir(),
+                Path("~/custom-harness").expanduser(),
+            )
+
+        stderr_buf = mock.MagicMock()
+        orig_import = self.module._import_src_module
+        def _fail_presenter(name: str):
+            if name == "lib.formal.understand_prove_presenter":
+                raise ImportError("missing test presenter")
+            return orig_import(name)
+
+        with (
+            mock.patch.object(self.module, "_import_src_module", side_effect=_fail_presenter),
+            mock.patch.object(self.module.sys, "stderr", new=stderr_buf),
+        ):
+            self.assertIsNone(self.module._load_understand_prove_presenter())
+        written = "".join(str(call.args[0]) for call in stderr_buf.write.call_args_list)
+        self.assertIn("missing test presenter", written)
+        self.assertIn("emu-dev-cli harness install", written)
 
 
 class HarnessSidecarInstallTest(unittest.TestCase):

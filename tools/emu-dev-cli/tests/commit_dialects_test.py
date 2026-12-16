@@ -61,7 +61,6 @@ from lib.git_ref_snapshot import (
 )
 from testlib.git_repo import TempGitRepo
 
-# Hex-encoded restricted hardware codenames so test sources hold zero literals.
 _HEX_CODENAMES: tuple[str, ...] = (
     "6a696e6a75",
     "686165616e",
@@ -237,7 +236,6 @@ class PureMessageHelperTest(unittest.TestCase):
         msg = f"Body\r\n\r\nChange-Id: {_SAMPLE_CID}\r\nchange-id: {_ALT_CID}\r\n"
         self.assertEqual(extract_all_change_ids(msg), [_SAMPLE_CID, _ALT_CID])
         self.assertEqual(extract_change_id(msg), _SAMPLE_CID)
-        # Split-line and lowercase `i` prefixes must not be accepted.
         self.assertEqual(extract_all_change_ids(f"Change-Id:\n{_SAMPLE_CID}\n"),
                          [])
         lower_cid = "i" + _SAMPLE_CID[1:]
@@ -361,26 +359,21 @@ class PureMessageHelperTest(unittest.TestCase):
 
     def test_parse_commit_message_preserves_code_and_splits_mixed_footer(
         self,) -> None:
-        # Unseparated trailing known trailers split cleanly away from prose.
         mixed = parse_commit_message(
             "feat: Fix\n\nExplains why.\nBug: 1\nTest: unit\n")
         self.assertEqual(mixed.body_lines, ((3, "Explains why."),))
         self.assertEqual(mixed.footer_lines, ((4, "Bug: 1"), (5, "Test: unit")))
 
-        # Trailing indented code example stays inside body (not promoted).
         indented = parse_commit_message("Add helper\n\nExample:\n    " +
                                         "x" * 75 + "\n")
         self.assertEqual(indented.footer_lines, ())
         self.assertEqual(len(indented.body_lines), 2)
 
-        # Fenced block containing trailer-shaped text stays inside body.
         fenced = parse_commit_message(
             "Add helper\n\n```\nx=1\nBug: 1\nTest: u\n```\n")
         self.assertEqual(fenced.footer_lines, ())
         self.assertEqual(len(fenced.body_lines), 5)
 
-        # Preceding footer block separated from Change-Id by a blank line
-        # may include custom Gerrit trailers while prose Note: stays in body.
         split_custom = parse_commit_message(
             "feat: Title\n\nNote: Prose stays in body.\n\n"
             "Bug: 123\nLow-Coverage-Reason: TESTS_IN_FOLLOWUP\n"
@@ -411,7 +404,6 @@ class CommitValidationTest(unittest.TestCase):
                        "TEST: bazel test //tools/...\n"
                        f"Change-Id: {_SAMPLE_CID}\n")
                 self.assertEqual(validate_commit_message(msg), [])
-        # Caseless CJK and accented uppercase pass; optional Flag: is tolerated.
         for msg in (
                 "feat(ui): 测试_🚀_é 支持\n\nExplains why.\n\nBug: N/A\nTest: u\n",
                 "feat: Élan update\n\nBody.\n\nBug: None\nTest: unit\n",
@@ -430,14 +422,21 @@ class CommitValidationTest(unittest.TestCase):
             ("feat(): Add x\n\nBody.\n\nBug: 1\nTest: u\n", "scope"),
             ("wip: Add x\n\nBody.\n\nBug: 1\nTest: u\n", "Semantic Commit"),
             ("fix: Add x.\n\nBody.\n\nBug: 1\nTest: u\n", "period"),
-            ("fix(scope): " + "A" * 39 + "\n\nBody.\n\nBug: 1\nTest: u\n",
-             "50 characters"),
+            ("fix(scope): " + "A" * 61 + "\n\nBody.\n\nBug: 1\nTest: u\n",
+             "72 characters"),
         )
         for msg, needle in cases:
             with self.subTest(needle=needle):
                 errs = validate_commit_message(msg)
                 self.assertTrue(
                     any(needle in e.lower() or needle in e for e in errs), errs)
+
+        # 51..72 chars is valid with a soft SUBJECT_PREFERRED_LENGTH warning.
+        soft = ("fix(scope): " + "A" * 45 + "\n\nBody.\n\nBug: 1\nTest: u\n")
+        soft_res = audit_commit_message(soft, CommitDialect.AEMU_SEMANTIC)
+        self.assertTrue(soft_res.valid, soft_res.error_messages)
+        self.assertEqual([w.code for w in soft_res.warnings],
+                         ["SUBJECT_PREFERRED_LENGTH"])
 
     def test_aemu_semantic_structure_and_whitespace_errors(self) -> None:
         messy = (" feat: Ok \n"
@@ -538,7 +537,6 @@ class CommitValidationTest(unittest.TestCase):
         self.assertTrue(res.valid, res.error_messages)
         self.assertEqual(res.warnings, ())
 
-        # Space-separated consecutive tags pass capitalization and mood checks.
         spaced = "[Goldfish] [XR] Add hook\n\nBody.\n\nBug: 1\nTest: u\n"
         self.assertTrue(
             audit_commit_message(spaced, CommitDialect.STUDIO_BRACKET).valid)
@@ -554,7 +552,6 @@ class CommitValidationTest(unittest.TestCase):
             self.assertEqual([e.code for e in res_md.errors],
                              ["SUBJECT_FORMAT"])
 
-        # Flag: trailer rejected with tool-neutral remediation phrasing.
         flag_res = audit_commit_message(valid + "Flag: EXEMPT bugfix\n",
                                         CommitDialect.STUDIO_BRACKET)
         self.assertEqual(len(flag_res.errors), 1)
@@ -641,17 +638,97 @@ class CommitValidationTest(unittest.TestCase):
                 self.assertEqual(validate_commit_message(base, dialect), [])
                 dirty = (base + "Tag=agy\nCONV=abc\n"
                          "CONVERSATION=https://example\n"
-                         "AGY=1\nORIGINAL_AUTHOR=someone\n")
+                         "AGY=1\n")
                 errs = validate_commit_message(dirty, dialect)
-                self.assertEqual(len(errs), 5, errs)
+                self.assertEqual(len(errs), 4, errs)
                 joined = "\n".join(errs)
-                for tok in ("TAG=", "Tag=", "CONV=", "CONVERSATION=", "AGY=",
-                            "ORIGINAL_AUTHOR="):
+                for tok in ("TAG=", "Tag=", "CONV=", "CONVERSATION=", "AGY="):
                     self.assertIn(tok, joined)
+
+    def test_original_author_placement_and_validation_across_dialects(
+        self,) -> None:
+        valid_by_dialect = {
+            CommitDialect.AEMU_SEMANTIC:
+                ("feat(docs): Add checklist 测试_🚀_é\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Bug: 123\nTest: unit\nChange-Id: {_SAMPLE_CID}\n"),
+            CommitDialect.STUDIO_BRACKET:
+                ("[Docs] Add checklist 测试_🚀_é\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Bug: 123\nTest: unit\nChange-Id: {_SAMPLE_CID}\n"),
+            CommitDialect.ANDROID_PLATFORM:
+                ("[Goldfish] Add checklist\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Bug: 123\nTest: unit\nChange-Id: {_SAMPLE_CID}\n"),
+            CommitDialect.GENERIC:
+                ("Add checklist\n\n"
+                 "Explains what changed and why.\n\n"
+                 "ORIGINAL_AUTHOR=joe_username\n\n"
+                 f"Change-Id: {_SAMPLE_CID}\n"),
+        }
+        for dialect, msg in valid_by_dialect.items():
+            with self.subTest(valid_dialect=dialect):
+                res = audit_commit_message(msg, dialect, require_change_id=True)
+                self.assertTrue(res.valid, res.error_messages)
+                self.assertEqual(res.warnings, ())
+
+        bad_cases = (
+            ("inside_footer_before_bug",
+             "feat: Add x\n\nBody.\n\nORIGINAL_AUTHOR=joe_username\n"
+             f"Bug: 1\nTest: u\nChange-Id: {_SAMPLE_CID}\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("inside_footer_after_cid",
+             "feat: Add x\n\nBody.\n\n"
+             f"Bug: 1\nTest: u\nChange-Id: {_SAMPLE_CID}\n"
+             "ORIGINAL_AUTHOR=joe_username\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("attached_to_bug_without_blank",
+             "feat: Add x\n\nBody.\nORIGINAL_AUTHOR=joe_username\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("after_footer_paragraph_generic",
+             "Add x\n\nBody.\n\n"
+             f"Change-Id: {_SAMPLE_CID}\n\nORIGINAL_AUTHOR=joe_username\n",
+             CommitDialect.GENERIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("shared_paragraph_after_body_prose",
+             "feat: Add x\n\nBody.\nORIGINAL_AUTHOR=joe_username\n\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("shared_paragraph_before_body_prose",
+             "feat: Add x\n\nORIGINAL_AUTHOR=joe_username\nBody.\n\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("after_signed_off_by_generic",
+             "Add x\n\nBody.\n\nSigned-off-by: Alice <a@b.com>\n\n"
+             "ORIGINAL_AUTHOR=joe_username\n",
+             CommitDialect.GENERIC, "MISPLACED_ORIGINAL_AUTHOR"),
+            ("empty_value",
+             "feat: Add x\n\nBody.\n\nORIGINAL_AUTHOR=   \n\n"
+             "Bug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "INVALID_ORIGINAL_AUTHOR"),
+            ("only_body_line_still_missing_body",
+             "feat: Add x\n\nORIGINAL_AUTHOR=joe_username\n\nBug: 1\nTest: u\n",
+             CommitDialect.AEMU_SEMANTIC, "MISSING_BODY"),
+        )
+        for label, msg, dialect, expected_code in bad_cases:
+            with self.subTest(case=label):
+                res = audit_commit_message(msg, dialect)
+                self.assertIn(expected_code, [e.code for e in res.errors],
+                              res.error_messages)
+
+        # Fenced/indented ORIGINAL_AUTHOR= lines stay ignored.
+        fenced_oa = (
+            "feat: Document attribution\n\n"
+            "Example:\n\n```\nORIGINAL_AUTHOR=\n```\n\n"
+            "    ORIGINAL_AUTHOR=\n\nBug: 1\nTest: u\n"
+        )
+        self.assertEqual(validate_commit_message(fenced_oa), [])
 
     def test_code_examples_ignore_trailers_and_custom_footer_blocks(
         self,) -> None:
-        # Fenced and 4-space indented code blocks must not trigger trailer bans.
         studio_with_examples = (
             "[AI Glasses] Add parser 测试_🚀_é\n\n"
             "Example config:\n\n"
@@ -664,7 +741,6 @@ class CommitValidationTest(unittest.TestCase):
                                    require_change_id=True)
         self.assertTrue(res.valid, res.error_messages)
 
-        # Banned codenames must still be caught inside fenced and indented blocks.
         secret = _hex_word(0)
         plat_fenced = (f"[Goldfish] Add host hook\n\n```\n{secret}\n```\n\n"
                        f"    {secret}\n\nBug: 1\nTest: atest\n")
@@ -712,7 +788,6 @@ class CommitValidationTest(unittest.TestCase):
             len(validate_commit_message(dup_ok,
                                         expected_change_id=_SAMPLE_CID)), 1)
 
-        # Fenced `Change-Id:` cannot satisfy `require_change_id` or cause dupe.
         fenced_only = ("feat: Add x\n\n"
                        f"```\nChange-Id: {_SAMPLE_CID}\n```\n\n"
                        "Bug: 1\nTest: u\n")
@@ -723,7 +798,6 @@ class CommitValidationTest(unittest.TestCase):
             validate_commit_message(fenced_plus_real, require_change_id=True),
             [])
 
-        # Multiple malformed Change-Ids report INVALID, not contradictory MISSING.
         two_bad = base + "Change-Id: bad1\nChange-Id: bad2\n"
         codes = [
             e.code for e in audit_commit_message(two_bad,
@@ -989,7 +1063,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
                 self.assertEqual((res.dialect, res.source, res.rel_path),
                                  (CommitDialect.AEMU_SEMANTIC,
                                   "manifest_project", "hardware/google/aemu"))
-                # Explicit remote_name inside .repo must bypass manifest_project.
                 stg = resolve_commit_dialect(proj_dir, remote_name="staging")
                 self.assertEqual(
                     (stg.dialect, stg.source),
@@ -999,7 +1072,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
                                               default=CommitDialect.GENERIC)
                 self.assertEqual((miss.dialect, miss.source),
                                  (CommitDialect.GENERIC, "default"))
-                # Linked worktree located outside `ws` resolves manifest project.
                 wt = repo.add_worktree(Path(tmp) / "linked_wt_studio-main")
                 res_wt = resolve_commit_dialect(wt)
                 self.assertEqual(
@@ -1112,7 +1184,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_commit_dialect("/bad\x00path")
 
-        # Empty/whitespace repo_root must not inspect ambient CWD.
         with tempfile.TemporaryDirectory() as tmp:
             aemu_cwd = Path(tmp) / "hardware" / "google" / "aemu"
             with TempGitRepo(aemu_cwd):
@@ -1157,7 +1228,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
             self.assertEqual(
                 validate_commit_message_file(
                     p_ok, dialect=CommitDialect.STUDIO_BRACKET), [])
-            # Path-suffix inference applies when `repo_root` is passed to file validator.
             self.assertEqual(
                 validate_commit_message_file(
                     p_ok, repo_root="/nonexistent/tools/base"), [])
@@ -1180,7 +1250,6 @@ class ProjectAndPathClassificationTest(unittest.TestCase):
         self.assertEqual((by_path.dialect, by_path.source, by_path.is_fallback),
                          (CommitDialect.GENERIC, "path_suffix", False))
 
-        # Upstream-style lowercase subject > 50 chars without Bug:/Test: passes.
         upstream_msg = (
             "host/vulkan: support external sync fd in decoder ring 测试_🚀_é\n\n"
             f"Change-Id: {_SAMPLE_CID}\n")

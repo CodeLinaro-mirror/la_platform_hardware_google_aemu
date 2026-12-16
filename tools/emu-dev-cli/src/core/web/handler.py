@@ -55,14 +55,8 @@ DEFAULT_HTML_CSP = (
 DEFAULT_STATIC_ASSET_CSP = (
     "default-src 'none'; base-uri 'none'; form-action 'none'; sandbox"
 )
-# Per CSP Level 3, browsers ignore the `sandbox` directive inside `<meta
-# http-equiv="Content-Security-Policy">`, so HTTP preview responses prepend
-# `sandbox;` here while deriving the base policy from `SANDBOX_CSP_POLICY`.
-# Omitting `allow-popups` is intentional: direct preview URL opens stay strictly
-# isolated (rewritten external `target="_blank"` links remain unclickable).
 DEFAULT_PREVIEW_CSP = f"sandbox; {SANDBOX_CSP_POLICY}"
 
-# Sentinel distinguishing "use handler default" from explicit `None` (omit).
 _UNSET: object = object()
 _LEGACY_DEFAULT_TOKEN: str = "default"
 

@@ -301,7 +301,6 @@
     closePgStackFilesDrawer();
     if (!num || !filePath) return;
 
-    // 1. Uncollapse commit if collapsed
     if (state.collapsedStackCommits && state.collapsedStackCommits.has(num)) {
       state.collapsedStackCommits.delete(num);
       const body = document.getElementById(`pgStackCommitBody-${num}`);
@@ -314,7 +313,6 @@
       if (bar) bar.classList.remove("is-collapsed");
     }
 
-    // 2. Uncollapse file diff block if collapsed
     const escapedPath = filePath.replace(/["\\]/g, "\\$&");
     const fileBlock = document.querySelector(`.pg-file-diff-block[data-cl="${num}"][data-file="${escapedPath}"]`) ||
                       document.querySelector(`.pg-file-diff-block[data-file="${escapedPath}"]`);
@@ -326,7 +324,6 @@
       if (codeTbl && codeTbl.style) codeTbl.style.display = "";
     }
 
-    // 3. Scroll to file diff block
     if (fileBlock) {
       if (typeof fileBlock.scrollIntoView === "function") {
         fileBlock.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -408,7 +405,6 @@
     const chips = [];
     const seen = new Set();
 
-    // 1. Owner
     const ownerDisp = c.owner_name || c.owner_short || ownerEmail.split("@")[0] || "Owner";
     const ownerInitial = computePgInitial({ name: ownerDisp, email: ownerEmail });
     const ownerAvatarBg = computePgAvatarColor(ownerEmail || ownerDisp);
@@ -424,7 +420,6 @@
       checked: ownerChecked,
     });
 
-    // 2. Reviewers
     revs.forEach(r => {
       const emLower = String(r.email || "").toLowerCase();
       if (!emLower || seen.has(emLower)) return;
@@ -481,10 +476,8 @@
     if (!name) return true;
     const lower = String(name).trim().toLowerCase();
     const norm = lower.replace(/[-._\s]/g, "");
-    // All Dr.No variants (Dr.No, Dr-No, DrNo, DrNo-Review, DrNo1-5-Review, dr.no, etc.)
     if (RESTRICTED_NON_VOTING_LABELS.has(name) || RESTRICTED_NON_VOTING_LABELS.has(lower) || RESTRICTED_NON_VOTING_LABELS.has(norm)) return true;
     if (/^dr[-._]?no/i.test(lower)) return true;
-    // Automated bot verification and policy labels
     if (/^slsa[-_]policy/i.test(lower)) return true;
     if (/^code[-_]review[-_]auto[-_]approval/i.test(lower)) return true;
     if (/^presubmit[-_]verified[-_]together/i.test(lower)) return true;
@@ -493,7 +486,6 @@
     if (/^bypass[-_]batchsubmit/i.test(lower)) return true;
     if (/^build[-_]cop[-_]override/i.test(lower)) return true;
     if (/^exempt$/i.test(lower)) return true;
-    // Specialized project review gates that are not voted on standard CLs
     if (/^(build[-_]team|ndk[-_]api|aidl[-_]api|third[-_]party|security|privacy|android[-_]architectural|architecture|android[-_]sdk[-_]compliance)[-_]review/i.test(lower)) return true;
     if (/^(release[-_]review|release[-_]blocker|cherry[-_]pick[-_]review|treehugger[-_]verified|automerger[-_]verified|continuous[-_]integration)/i.test(lower)) return true;
     if (/^global[-_]approval/i.test(lower)) return true;
@@ -558,7 +550,6 @@
       }
     }
 
-    // Collect submit requirements that are NOT_APPLICABLE for this change (or across checked CLs in batch mode)
     const naRequirements = new Set();
     const applicableRequirements = new Set();
     const targetCls = opts.isBatch
@@ -637,30 +628,19 @@
       const norm = normalizeLabelName(labelName);
       const normNoReview = norm.replace(/review$/, "");
 
-      // If this label corresponds to a submit requirement that is NOT_APPLICABLE, suppress it
       const isNa = naRequirements.has(lower) || naRequirements.has(norm) || naRequirements.has(normNoReview);
       const isApplicable = applicableRequirements.has(lower) || applicableRequirements.has(norm) || applicableRequirements.has(normNoReview);
       if (isNa && !isApplicable) {
         return false;
       }
 
-      // Check if this label is defined on the change (in change.labels or an active submit requirement)
       const isDefined = isDefinedInLabelsMap(labelName) || isApplicable;
 
-      // If change.labels is provided, strictly require that the label is defined on this change.
-      // In native PolyGerrit (android-review.googlesource.com), inherited permitted_labels contains
-      // permissions across All-Projects, but only labels configured on the specific project/change
-      // (change.labels) are eligible for voting.
       if (hasLabels && !isDefined) {
         return false;
       }
 
-      // If it is a restricted/bot/release-gate label:
       if (isRestrictedNonVotingLabel(labelName)) {
-        // Restricted labels (Dr.No, release gates, security gates, etc.) must NEVER be shown for voting
-        // UNLESS the change explicitly has an active, applicable submit requirement requiring this label AND
-        // the user has non-zero permitted score on it.
-        // On normal branches/CLs (like goldfish emu-master-dev), Dr.No is either not a submit requirement or NOT_APPLICABLE, so it is strictly suppressed.
         if (!isApplicable || isNa) {
           return false;
         }
@@ -669,14 +649,11 @@
         return allowedRestricted.some(v => Number(v) !== 0);
       }
 
-      // If permitted_labels is available from Gerrit, strictly obey it:
       if (hasPermitted) {
         const allowedVals = getPermittedValues(labelName);
         if (!Array.isArray(allowedVals) || !allowedVals.some(v => Number(v) !== 0)) {
           return false;
         }
-        // If change.labels is empty (e.g. minimal mock objects), only permit standard review labels by default,
-        // or labels that are an applicable submit requirement.
         if (!hasLabels) {
           const coreReviewLabels = new Set(["code-review", "verified", "presubmit-ready", "autosubmit"]);
           if (!coreReviewLabels.has(lower) && !isApplicable) {
@@ -686,9 +663,6 @@
         return true;
       }
 
-      // Fallback mode when permitted_labels is not available:
-      // If labelsMap is present, only allow labels present in labelsMap or core Gerrit labels.
-      // If labelsMap is empty (bare mock changes), allow core review labels.
       if (labelName === "Code-Review" || labelName === "Verified") {
         if (hasLabels && !isDefinedInLabelsMap(labelName)) {
           return false;
@@ -1320,6 +1294,9 @@
         : "";
 
       const aiAnalysisPanelHtml = renderCommitAiAnalysisPanelHtml(c);
+      const quickChipThreadsHtml = typeof renderQuickPromptChipThreadsHtml === "function"
+        ? renderQuickPromptChipThreadsHtml(c.number)
+        : "";
       const cUnreviewedCount = fileList.length - reviewedCount;
       const unresTotal = Math.max(Number(c.unresolved_comment_count || 0), activeUnresolvedThreads.length);
       const isHidingResolved = (state.showResolvedComments === false);
@@ -1529,6 +1506,7 @@
         csSub.presubmitDrawerHtml === presubmitDrawerHtml &&
         csSub.swarmPanelHtml === swarmPanelHtml &&
         csSub.aiAnalysisPanelHtml === aiAnalysisPanelHtml &&
+        csSub.quickChipThreadsHtml === quickChipThreadsHtml &&
         csSub.threadsHtml === threadsHtml &&
         csSub.checksTabBtnHtml === checksTabBtnHtml &&
         csSub.unresolvedTabHtml === unresolvedTabHtml &&
@@ -1600,6 +1578,7 @@
           <div class="pg-aux-panels">
             <div id="swarmPanel-${c.number}">${swarmPanelHtml}</div>
             ${aiAnalysisPanelHtml}
+            <div id="aiQuickChipThreads-${c.number}" class="ai-quick-chip-threads">${quickChipThreadsHtml}</div>
             ${threadsHtml}
           </div>
           <div id="pgTabsBar-${c.number}" class="pg-tabs-bar">
@@ -1692,6 +1671,7 @@
       csSub.presubmitDrawerHtml = presubmitDrawerHtml;
       csSub.swarmPanelHtml = swarmPanelHtml;
       csSub.aiAnalysisPanelHtml = aiAnalysisPanelHtml;
+      csSub.quickChipThreadsHtml = quickChipThreadsHtml;
       csSub.threadsHtml = threadsHtml;
       csSub.checksTabBtnHtml = checksTabBtnHtml;
       csSub.unresolvedTabHtml = unresolvedTabHtml;
@@ -1850,6 +1830,29 @@
     const cardHtml = renderInlineCommentCardHtml(num, item);
 
     if (item.alt_id) {
+      const altIdStr = String(item.alt_id);
+      if (altIdStr.startsWith("chip-")) {
+        const chipThreadsEl = document.getElementById(`aiQuickChipThreads-${num}`);
+        if (chipThreadsEl && typeof chipThreadsEl.insertAdjacentHTML === "function") {
+          chipThreadsEl.insertAdjacentHTML("beforeend", cardHtml);
+          return;
+        }
+        const chipAnchorEl =
+          document.getElementById(`aiAnalysisPanel-${num}`) ||
+          document.getElementById(`swarmPanel-${num}`);
+        if (chipAnchorEl && typeof chipAnchorEl.insertAdjacentHTML === "function") {
+          let insertAfterChipEl = chipAnchorEl;
+          while (
+            insertAfterChipEl.nextElementSibling &&
+            insertAfterChipEl.nextElementSibling.classList &&
+            insertAfterChipEl.nextElementSibling.classList.contains("diff-inline-comment")
+          ) {
+            insertAfterChipEl = insertAfterChipEl.nextElementSibling;
+          }
+          insertAfterChipEl.insertAdjacentHTML("afterend", cardHtml);
+        }
+        return;
+      }
       const altCardEl = document.getElementById(`aiAltCard-${num}-${item.alt_id}`);
       if (altCardEl) {
         let insertAfterAltEl = altCardEl;
@@ -2064,18 +2067,35 @@
     if (!item) return;
 
     const draftText = consumeDraft ? (item.message || "") : "";
-    if (consumeDraft && item.kind === "draft") {
-      state.inlineCommentsByCl[num] = (state.inlineCommentsByCl[num] || []).filter(
-        x => String(x.id) !== String(itemId)
-      );
-      const draftEl = document.getElementById(`inlineItem-${itemId}`);
-      if (draftEl && typeof draftEl.remove === "function") draftEl.remove();
-    }
+    const removeConsumedDraft = () => {
+      if (consumeDraft && item.kind === "draft") {
+        state.inlineCommentsByCl[num] = (state.inlineCommentsByCl[num] || []).filter(
+          x => String(x.id) !== String(itemId)
+        );
+        const draftEl = document.getElementById(`inlineItem-${itemId}`);
+        if (draftEl && typeof draftEl.remove === "function") draftEl.remove();
+      }
+    };
 
     if (item.alt_id) {
-      openAiAlternativeInComposer(num, item.alt_id, mode, draftText || null);
+      const altIdStr = String(item.alt_id);
+      if (altIdStr.startsWith("chip-")) {
+        const chipKey = altIdStr.slice("chip-".length);
+        const opened =
+          typeof openAiQuickPromptChip === "function" &&
+          openAiQuickPromptChip(num, chipKey, {
+            mode,
+            overrideDraft: draftText || null,
+          });
+        if (opened) removeConsumedDraft();
+        return;
+      }
+      const openedAlt = openAiAlternativeInComposer(num, item.alt_id, mode, draftText || null);
+      if (openedAlt !== false) removeConsumedDraft();
       return;
     }
+
+    removeConsumedDraft();
 
     const tables = Array.from(document.querySelectorAll(".code-table"));
     const tableEl = tables.find(
@@ -2214,6 +2234,7 @@
   function buildCodeSelectionComposerInnerHtml(sel) {
     if (!sel) return "";
     const isAltCard = Boolean(sel.altId);
+    const isQuickChip = isAltCard && String(sel.altId).startsWith("chip-");
     const isCommitMsg = !isAltCard && sel.filePath === "/COMMIT_MSG";
     const activeMode = (sel.mode === "ask") ? "ask" : "comment";
     const rangeLabel = isAltCard
@@ -2225,9 +2246,11 @@
     const sideBadge = sel.side === "PARENT" ? " · Base/Parent" : "";
     const sharedDraft = escapeHtml(sel.draft ?? (activeMode === "ask" ? sel.askDraft : sel.commentDraft) ?? "");
     const unresolvedChecked = sel.unresolved !== false ? "checked" : "";
-    const targetLabel = isAltCard
-      ? `Alternative (${sel.altTitle || sel.altId})`
-      : (isCommitMsg ? "Commit Message (/COMMIT_MSG)" : sel.filePath);
+    const targetLabel = isQuickChip
+      ? `Quick Prompt (${sel.altTitle || sel.altId})`
+      : isAltCard
+        ? `Alternative (${sel.altTitle || sel.altId})`
+        : (isCommitMsg ? "Commit Message (/COMMIT_MSG)" : sel.filePath);
 
     const askQuickChipsHtml = isAltCard
       ? `<div class="composer-quick-chips">
@@ -2264,9 +2287,10 @@
 
     const quickChipsHtml = activeMode === "ask" ? askQuickChipsHtml : commentQuickChipsHtml;
 
+    const headerBadgePrefix = isQuickChip ? "Quick Prompt ·" : "Alternative Solution ·";
     const headerLocHtml = isAltCard
       ? `<div class="composer-loc-badge">
-          <span>Alternative Solution · <strong>ag/${sel.clNum}</strong></span>
+          <span>${headerBadgePrefix} <strong>ag/${sel.clNum}</strong></span>
           <span>·</span>
           <code>${escapeHtml(sel.altTitle || sel.altId)}</code>
         </div>`
@@ -2558,7 +2582,6 @@
       return true;
     }
 
-    // Step to adjacent visible diff block
     const allBlocks = Array.from(document.querySelectorAll(".pg-file-diff-block:not(.is-collapsed)"));
     const curBlock = curLineEl.closest(".pg-file-diff-block");
     const blockIdx = allBlocks.indexOf(curBlock);
@@ -2713,7 +2736,6 @@
     let targetLineEl = curLineEl;
     let targetLn = wantsBase ? targetLineEl.getAttribute("data-old-ln") : targetLineEl.getAttribute("data-new-ln");
 
-    // If active row lacks target side in SBS (e.g. pure addition or deletion), search adjacent rows in same table
     if (!targetLn) {
       const tableEl = curLineEl.closest(".code-table");
       if (tableEl) {
@@ -2939,7 +2961,6 @@
     const num = Number(clNum || state.selectedClNumber || (state.changes && state.changes[0] && state.changes[0].number) || 0);
     if (!num) return false;
 
-    // 1. If explicit targetFilePath is provided (e.g. from file header Comment button)
     if (targetFilePath) {
       if (targetFilePath === "/COMMIT_MSG") {
         if (typeof selectFullCommitMessage === "function") {
@@ -2982,7 +3003,6 @@
       }
     }
 
-    // 2. If code selection composer is already mounted and active or range selected
     if (state.codeSelection) {
       if (typeof setCodeSelectionMode === "function") {
         setCodeSelectionMode("comment");
@@ -3014,7 +3034,6 @@
       }
     }
 
-    // 3. If an in-place draft editor or inline reply composer is currently open in DOM
     const activeTextarea = document.querySelector(".pg-inline-draft-textarea, .inline-reply-editor textarea");
     if (activeTextarea) {
       activeTextarea.focus();
@@ -3024,7 +3043,6 @@
       return true;
     }
 
-    // 4. If an existing published or draft comment thread is hovered or focused
     const activeThread = document.querySelector(".diff-inline-comment:not(.draft-item):hover, .diff-inline-comment:not(.draft-item):focus-within");
     if (activeThread) {
       const threadId = activeThread.getAttribute("data-inline-id");
@@ -3037,7 +3055,6 @@
       }
     }
 
-    // 5. If user has text highlighted via browser selection in diff
     const sel = (typeof window !== "undefined" && window.getSelection) ? window.getSelection() : null;
     if (sel && !sel.isCollapsed && sel.toString().trim()) {
       const findCodeLine = (node) => {
@@ -3069,7 +3086,6 @@
       }
     }
 
-    // 6. If a code line in the diff is hovered, focused, or activeLine
     const activeLineEl = document.querySelector(".code-line[data-idx]:hover, .code-line[data-idx]:focus-within") ||
       (document.activeElement && document.activeElement.closest ? document.activeElement.closest(".code-line[data-idx]") : null) ||
       document.querySelector(".code-line.pg-line-focused[data-idx]") ||
@@ -3091,7 +3107,6 @@
       }
     }
 
-    // 7. Check active or visible file diff block
     const activeBlock = (typeof getActivePgFileDiffBlock === "function") ? getActivePgFileDiffBlock() : null;
     const targetBlock = activeBlock ||
       document.querySelector(`.pg-file-diff-block[data-cl="${num}"]:not(.is-collapsed)`) ||
@@ -3118,7 +3133,6 @@
       }
     }
 
-    // 8. Check if /COMMIT_MSG is visible
     const commitMsgPanel = document.getElementById(`commitMsgPanel-${num}`) || document.querySelector(".commit-msg-panel");
     if (commitMsgPanel) {
       const firstLine = commitMsgPanel.querySelector(".commit-msg-line[data-idx]");
@@ -3135,7 +3149,6 @@
       }
     }
 
-    // 9. If no file diff is uncollapsed yet, expand first file block and select line
     const firstFileBlock = document.querySelector(`.pg-file-diff-block[data-cl="${num}"]`) || document.querySelector(".pg-file-diff-block");
     if (firstFileBlock) {
       const filePath = firstFileBlock.getAttribute("data-file");
@@ -4403,4 +4416,3 @@
     }
     return "";
   }
-

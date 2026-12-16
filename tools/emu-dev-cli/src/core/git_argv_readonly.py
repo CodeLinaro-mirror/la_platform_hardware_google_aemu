@@ -78,7 +78,6 @@ _DIFF_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--diff-filter",
 })
 
-# Revision-walking options that accept a separate next token only in `log`/`show`.
 _REVISION_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--after",
     "--author",

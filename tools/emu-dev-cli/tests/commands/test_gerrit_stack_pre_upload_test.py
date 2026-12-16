@@ -71,6 +71,7 @@ from lib.commit_file_provider import (
     TreeDiffEntry,
 )
 from lib.formal.manifest import VERIFICATION_MANIFEST_PATH
+from testlib.formal_fakes import isolate_state_proof_check
 from testlib.git_repo import TempGitRepo
 from core.context import ExecutionContext
 from core.dispatcher import CliDispatcher, OutputRenderer
@@ -335,7 +336,15 @@ class StackPreUploadCommandTest(unittest.TestCase):
         report, _ = _run(repo, commit="HEAD")
         messages = [f.message for f in _by_check(report, "commit-message")]
         self.assertTrue(any("'CONVERSATION='" in m for m in messages))
-        self.assertTrue(any("forbidden trailer 'ORIGINAL_AUTHOR='" in m for m in messages))
+        self.assertTrue(any("'ORIGINAL_AUTHOR='" in m for m in messages))
+
+    def test_original_author_above_trailer_block_passes_strict_pre_upload(self) -> None:
+        repo = FakeRepo()
+        message = GOOD_MESSAGE.replace("Bug:", "ORIGINAL_AUTHOR=joe_username\n\nBug:")
+        repo.commit("3" * 40, message, {"tools/c.py": "z = 3\n"})
+        report, exit_code = _run(repo, commit="HEAD", strict=True)
+        self.assertEqual(exit_code, int(ExitCode.SUCCESS))
+        self.assertEqual(_by_check(report, "commit-message"), [])
 
     def test_cc_binary_manifest_flags_only_touched_raw_executables(self) -> None:
         repo = FakeRepo()
@@ -636,8 +645,6 @@ class StackPreUploadCommandTest(unittest.TestCase):
                 )
                 collector = TargetCollector(fake.git, checkout)
 
-                # Mutate remote after construction to prove commit/working-tree targets
-                # reuse the single dialect resolution captured in TargetCollector.__init__.
                 cfg.write_text(
                     base_cfg
                     + '\n[remote "goog"]\n'
@@ -824,9 +831,12 @@ class PreUploadCliTest(unittest.TestCase):
         self.assertEqual(checks, {"commit-message", "library-reuse"})
 
 
-
 class TargetCollectorAndPreUploadIntegrationTest(unittest.TestCase):
     """Tests `TargetCollector` edge cases and `FakeRepo` formal pre-upload checks."""
+
+    def setUp(self) -> None:
+        # Real-repo runs of the default checks include `StateProofReceiptCheck`.
+        isolate_state_proof_check(self)
 
     def test_changed_file_and_target_backwards_compatible_defaults(self) -> None:
         self.assertIn(CHECK_FORMAL_SPEC_HYGIENE, CHECK_NAMES)
@@ -913,14 +923,16 @@ class TargetCollectorAndPreUploadIntegrationTest(unittest.TestCase):
         with TempGitRepo() as repo:
             repo.write_file("src/empty.py", "")
             repo.write_file("src/empty.cc", "")
-            repo.write_file("BUILD.bazel", "")
+            # A root `BUILD.bazel` sits inside the verifier self-modification
+            # boundary, which requires a formal proof receipt.
+            repo.write_file("pkg/BUILD.bazel", "")
             repo.write_file("notes.txt", "")
-            repo.git.add(["src", "BUILD.bazel", "notes.txt"], cwd=repo.path, check=True)
+            repo.git.add(["src", "pkg", "notes.txt"], cwd=repo.path, check=True)
             repo.git.commit(GOOD_MESSAGE, cwd=repo.path, check=True)
             add_res = StackPreUploadCommand().execute(PreUploadArgs(repo=str(repo.path), commit="HEAD"), ctx)
             self.assertEqual(int(add_res), 0, add_res.data.targets[0].findings)
             self.assertEqual(add_res.data.targets[0].findings, ())
-            self.assertEqual(len(default_pre_upload_checks()), 5)
+            self.assertEqual(len(default_pre_upload_checks()), 6)
 
     def test_truncated_and_deleted_non_formal_files_pass_all_default_checks(self) -> None:
         ctx = ExecutionContext.for_testing(

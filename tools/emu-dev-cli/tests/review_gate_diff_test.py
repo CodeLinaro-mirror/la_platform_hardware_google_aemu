@@ -71,8 +71,6 @@ class DiffMetadataAndPathMapTest(unittest.TestCase):
             }),
             {},
         )
-        # Explicit mapping MUST normalize paths, dedupe, drop bool/invalid items,
-        # and convert `set[int]` values into sorted JSON-serializable `list[int]`.
         self.assertEqual(
             rgd.resolve_manifest_removed_lines({
                 "removed_lines_by_file": {
@@ -219,7 +217,6 @@ class DiffMetadataAndPathMapTest(unittest.TestCase):
     def test_compute_removed_lines_delta_aggregates_rewrite_and_old_path_change(
         self,
     ) -> None:
-        # `git diff -B` rewrite: delete + add sections share canonical_path `rw.cc`.
         rewrite_diff = (
             "diff --git a/rw.cc b/rw.cc\n"
             "deleted file mode 100644\n"
@@ -234,13 +231,10 @@ class DiffMetadataAndPathMapTest(unittest.TestCase):
             rgd.compute_removed_lines_delta("", rewrite_diff),
             {"rw.cc": [1, 2]},
         )
-        # Same rewrite across consecutive patchsets cancels to `{}`.
         self.assertEqual(
             rgd.compute_removed_lines_delta(rewrite_diff, rewrite_diff),
             {},
         )
-        # Changed `old_path`: PS1 edited `target.cc` line 1, PS2 replaced
-        # `target.cc` via rename `other.cc -> target.cc` removing line 1.
         ps1 = (
             "diff --git a/target.cc b/target.cc\n"
             "--- a/target.cc\n+++ b/target.cc\n"
@@ -420,7 +414,6 @@ class FilterUnifiedDiffToLinesTest(unittest.TestCase):
     def test_flushes_incomplete_minus_binary_and_mode_only_headers(
         self,
     ) -> None:
-        # Incomplete `--- ` preamble must not bleed into next `--- `/`+++ `.
         incomplete = (
             "--- a/dangling.cc\n"
             "--- a/real.cc\n+++ b/real.cc\n"
@@ -502,8 +495,6 @@ class FilterUnifiedDiffToLinesTest(unittest.TestCase):
             " ok();\n"
             "+added();\n"
         )
-        # Octal UTF-8 for `src/测试_🚀.cc` (`\346\265\213` = 测, `\350\257\225` = 试,
-        # `\360\237\232\200` = 🚀).
         quoted_old = r'"a/src/\346\265\213\350\257\225_\360\237\232\200.cc"'
         quoted_new = r'"b/src/\346\265\213\350\257\225_\360\237\232\200.cc"'
         decoded_quoted = "src/测试_🚀.cc"
@@ -643,7 +634,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
             ),
             (["m.cc"], 35),
         )
-        # Same scenario with standard unified=3 context around the deletion.
         ctx_diff = ("--- a/m.cc\n+++ b/m.cc\n"
                     "@@ -1,2 +1,3 @@\n a;\n+b;\n c;\n"
                     "@@ -47,7 +48,4 @@\n ctx1;\n ctx2;\n ctx3;\n"
@@ -669,7 +659,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
 
     def test_incremental_mixed_hunk_deletion_and_multi_hunk_pure_deletion(
         self,) -> None:
-        # Standard git-diff ordering (`-` before `+`): 35 removed replaced by 1 added.
         mixed_std = (
             "--- a/m.cc\n+++ b/m.cc\n@@ -1,36 +1,2 @@\n keep;\n" +
             "".join(f"-d{i};\n" for i in range(35)) + "+new_a;\n"
@@ -679,7 +668,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
                 mixed_std, {"m.cc": [2]}, _CODE_EXTS, is_incremental=True),
             (["m.cc"], 35),
         )
-        # Trailing deletion (`+` before `-`): anchor sits at line 3.
         mixed_del = (
             "--- a/m.cc\n+++ b/m.cc\n@@ -1,36 +1,2 @@\n keep;\n+new_a;\n" +
             "".join(f"-d{i};\n" for i in range(35))
@@ -689,7 +677,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
                 mixed_del, {"m.cc": [3]}, _CODE_EXTS, is_incremental=True),
             (["m.cc"], 35),
         )
-        # Adjacent `-U0` hunks: hunk 2 anchored at line 2 must NOT pick up hunk 1.
         adj_zero = (
             "--- a/m.cc\n+++ b/m.cc\n"
             "@@ -1,4 +1,1 @@\n-a1;\n-a2;\n-a3;\n keep1;\n"
@@ -715,7 +702,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
             "@@ -1,4 +1,1 @@\n-a1;\n-a2;\n-a3;\n keep1;\n"
             "@@ -50,4 +47,1 @@\n-b1;\n-b2;\n-b3;\n keep2;\n"
         )
-        # Only hunk 2 anchored at line 47 is counted (3, not 6).
         self.assertEqual(
             rgd.count_code_lines_changed(
                 multi_del, {"p.cc": [47]}, _CODE_EXTS, is_incremental=True),
@@ -744,7 +730,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
             ),
             (["a.kt", "gone.cc"], 5),
         )
-        # Fallback normalizes colliding paths, dedupes lines, and drops invalid values.
         self.assertEqual(
             rgd.count_code_lines_changed(
                 "",
@@ -762,7 +747,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
     def test_incremental_partial_allowed_post_does_not_under_count_deletions(
         self,
     ) -> None:
-        # 35 deleted lines before 35 added lines; only anchor line 2 in allowed_post.
         dels = "".join(f"-d{i};\n" for i in range(35))
         adds35 = "".join(f"+a{i};\n" for i in range(35))
         rep35 = (
@@ -775,7 +759,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
             ),
             (["m.cc"], 35),
         )
-        # 35 deleted lines before 6 added lines; only anchor line 2 in allowed_post.
         adds6 = "".join(f"+a{i};\n" for i in range(6))
         rep6 = (
             "--- a/m.cc\n+++ b/m.cc\n@@ -1,36 +1,7 @@\n keep;\n"
@@ -787,7 +770,6 @@ class CountCodeLinesChangedTest(unittest.TestCase):
             ),
             (["m.cc"], 35),
         )
-        # Non-contiguous allowed_post across a 5-for-5 replacement stays exact (5).
         rep5 = (
             "--- a/m.cc\n+++ b/m.cc\n@@ -1,6 +1,6 @@\n keep;\n"
             + "".join(f"-d{i};\n" for i in range(5))

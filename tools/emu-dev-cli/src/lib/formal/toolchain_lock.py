@@ -194,9 +194,6 @@ def _init_lock_file_byte(fd: int, lock_path: Path, *, is_win: bool) -> None:
     try:
         os.write(fd, b"\x00")
     except OSError as exc:
-        # On Windows, a racing process may write and mandatory-lock byte 0
-        # between our `fstat` and `write`, producing ERROR_LOCK_VIOLATION (33)
-        # / PermissionError / EACCES. Fall through to the retry loop.
         is_busy = (isinstance(exc, PermissionError) or
                    exc.errno in (errno.EACCES, errno.EAGAIN) or
                    getattr(exc, "winerror", None) == 33)

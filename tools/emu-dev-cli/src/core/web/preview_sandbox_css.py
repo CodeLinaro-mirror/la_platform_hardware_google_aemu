@@ -32,9 +32,6 @@ from core.web.preview_sandbox_spec import (
 
 _BAD_ATTR_NAME_CHARS: frozenset[str] = frozenset(
     {"\t", "\n", "\x0c", "\r", " ", '"', "'", "/", "=", "<", ">", "\x00"})
-# CSS Syntax Level 3 §4.3.7: hex escape consumes one optional whitespace char
-# (`\r\n`/`\r`/`\x0c` already preprocessed to `\n`). Non-hex escapes stop before
-# newline so an unescaped `\\\n` cannot merge identifiers across lines.
 _CSS_HEX_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\([^\n])")
 _CSS_URL_PREFIX_RE = re.compile(r"url\s*\(", re.IGNORECASE)
 _CSS_FUNC_RE = re.compile(r"([a-zA-Z_-][a-zA-Z0-9_-]*)\s*\(")
@@ -90,7 +87,6 @@ def _consume_css_call(css: str, paren_idx: int) -> int:
                 i += 2
                 continue
             if ch == quote or ch == "\n":
-                # CSS Syntax Level 3: unescaped newline ends a bad-string token.
                 quote = None
             i += 1
             continue
@@ -127,8 +123,6 @@ def _read_css_ident(css: str, start: int) -> tuple[str, int]:
         ch = css[i]
         if ch == "\\":
             if i + 1 >= n or css[i + 1] == "\n":
-                # CSS Syntax Level 3 §4.3.7: `\` before newline/EOF is NOT a
-                # valid escape inside an identifier token.
                 break
             j = i + 1
             digits: list[str] = []
@@ -174,12 +168,9 @@ def _consume_css_quoted(css: str, start: int) -> int:
     while i < n:
         ch = css[i]
         if ch == "\\" and i + 1 < n:
-            # Valid escape (including `\\\n` line continuation).
             i += 2
             continue
         if ch == "\n":
-            # Bad-string token ends right before the unescaped newline so
-            # subsequent rules such as `@import` remain scannable.
             return i
         if ch == quote:
             return i + 1

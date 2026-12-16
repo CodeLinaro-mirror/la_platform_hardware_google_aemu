@@ -433,7 +433,6 @@ class ManifestParsingPureTest(unittest.TestCase):
                     any(p.code == "missing_source_skill_dir"
                         for p in plan.problems))
 
-        # Bad source skills root must not emit noisy missing_source_skill_dir.
         bad_root_plan = pb_core.build_pstack_reconciliation_plan(
             source_skills_dir_str="/src/skills",
             dest_skills_dir_str="/dest/skills",

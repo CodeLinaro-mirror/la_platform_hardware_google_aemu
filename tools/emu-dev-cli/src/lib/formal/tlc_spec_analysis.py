@@ -249,8 +249,6 @@ def assert_shared_tla_environment_defs(
     root_set = set(cfg_roots)
     if not allow_init_diff:
         root_set.add(b_init)
-    # Include ASSUME-referenced helpers and `CONSTANT Op <- Override` RHS defs
-    # whose matching operators exist in scope.
     for ref in _assume_ident_refs(b_assumes):
         if ref in b_ops:
             root_set.add(ref)
@@ -266,8 +264,6 @@ def assert_shared_tla_environment_defs(
     skip_names = set(allowed_differing_ops) | {b_next, f_next}
     checked: list[str] = []
     for (mod_name, op_name), b_def in sorted(scoped_b.items()):
-        # Renamed `b_init != f_init` was already checked directly above, while
-        # its transitive helper callees remain in `scoped_b` for parity check.
         if (b_init != f_init and not allow_init_diff and
                 mod_name == buggy_root_module and op_name == b_init):
             continue
@@ -408,8 +404,6 @@ def analyze_differential_impact(
     buggy_sigs = Counter(_disjunct_signature(d) for d in buggy_disjuncts)
     fixed_sigs = Counter(_disjunct_signature(d) for d in fixed_disjuncts)
 
-    # Track net-new unmatched fixed disjunct calls per name so deleting `Act(2)`
-    # when `Act(1)` survives still emits a DeletedDisjunctObligation!
     rem_buggy_sigs = Counter(fixed_sigs)
     unmatched_fixed_by_name: Counter[str] = Counter()
     for fd in fixed_disjuncts:

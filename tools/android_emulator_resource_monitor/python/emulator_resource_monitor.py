@@ -3871,6 +3871,32 @@ def resolve_session_stats_chips(stats_json_path,
     return num_devices, resolved, cached_state
 
 
+def _is_adb_serial_suffix(s):
+    if s.startswith('emulator-'):
+        port = s[len('emulator-'):]
+        return bool(port) and port.isascii() and port.isdigit()
+    if any(ch.isspace() for ch in s):
+        return False
+    if ':' in s:
+        host, port = s.rsplit(':', 1)
+        return (bool(host) and not (host.isascii() and host.isdigit()) and
+                bool(port) and port.isascii() and port.isdigit())
+    return False
+
+
+def _split_capture_device_label(raw):
+    """Splits a trailing ' (<adb_serial>)' suffix from netsim capture list."""
+    if raw.endswith(')'):
+        without_close = raw[:-1]
+        idx = without_close.rfind(' (')
+        if idx > 0:
+            prefix = without_close[:idx]
+            inner = without_close[idx + 2:]
+            if _is_adb_serial_suffix(inner):
+                return prefix, inner
+    return raw, None
+
+
 def parse_netsim_capture_list(output):
     """Parses `netsim -v -p <port> capture list` output into (rows, error_msg)."""
     if output is None:
@@ -3897,9 +3923,11 @@ def parse_netsim_capture_list(output):
             chip_id = (_parse_decimal(cols[0], _U32_MAX)
                        if len(cols) >= 7 else None)
             if chip_id is not None:
+                dev_name, adb_serial = _split_capture_device_label(cols[1])
                 rows.append({
                     'id': chip_id,
-                    'device_name': cols[1],
+                    'device_name': dev_name,
+                    'adb_serial': adb_serial,
                     'chip_kind': _normalize_chip_kind(cols[2]),
                     'raw_chip_kind': cols[2],
                     'state': cols[3].lower(),
@@ -3917,11 +3945,14 @@ def parse_netsim_capture_list(output):
                 ts_tok = parts[-3]
                 state_tok = parts[-4].lower()
                 raw_kind = parts[-5]
-                dev_name = ' '.join(parts[1:-5])
-                if state_tok in ('on', 'off') and dev_name:
+                raw_label = ' '.join(parts[1:-5])
+                if state_tok in ('on', 'off') and raw_label:
+                    dev_name, adb_serial = _split_capture_device_label(
+                        raw_label)
                     rows.append({
                         'id': chip_id,
                         'device_name': dev_name,
+                        'adb_serial': adb_serial,
                         'chip_kind': _normalize_chip_kind(raw_kind),
                         'raw_chip_kind': raw_kind,
                         'state': state_tok,
@@ -3943,8 +3974,10 @@ def simulate_netsim_capture_filter(rows, patterns):
     for r in rows:
         hay_id = str(r.get('id', '')).upper()
         hay_dev = str(r.get('device_name', '')).upper()
+        hay_serial = str(r.get('adb_serial') or '').upper()
         hay_kind = str(r.get('raw_chip_kind') or r.get('chip_kind', '')).upper()
-        if all(p in hay_id or p in hay_dev or p in hay_kind for p in up_pats):
+        if all(p in hay_id or p in hay_dev or p in hay_serial or p in hay_kind
+               for p in up_pats):
             matched.append(r)
     return matched
 
@@ -3958,6 +3991,8 @@ def select_safe_capture_patterns(rows, target_device_name, target_row=None):
             str(target_row['id']), target_device_name,
             str(target_row.get('raw_chip_kind') or target_row['chip_kind'])
         ]
+        if target_row.get('adb_serial'):
+            pats.append(str(target_row['adb_serial']))
         matched = simulate_netsim_capture_filter(rows, pats)
         if matched and all(m['device_name'] == target_device_name and
                            m['id'] == target_row['id'] for m in matched):
@@ -3982,6 +4017,8 @@ def select_cleanup_capture_patterns(rows,
         str(target_row['id']), target_device_name,
         str(target_row.get('raw_chip_kind') or target_row['chip_kind'])
     ]
+    if target_row.get('adb_serial'):
+        pats.append(str(target_row['adb_serial']))
     matched = simulate_netsim_capture_filter(rows, pats)
     if matched and all(
         (m['device_name'] == target_device_name and m['id'] == target_row['id']

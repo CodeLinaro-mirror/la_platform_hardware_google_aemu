@@ -693,13 +693,11 @@ class RedGreenArgvAndNocacheTest(unittest.TestCase):
         self.assertFalse(added2)
         self.assertEqual(eff2, eff)
 
-        # Boolean `--write_command_log` startup option MUST NOT skip `test`.
         wcl, added_wcl = rg.inject_nocache_test_results(
             ["bazel", "--write_command_log", "test", "//pkg:t"])
         self.assertTrue(added_wcl)
         self.assertEqual(wcl[-1], "--nocache_test_results")
 
-        # Value-taking startup options & `env` wrapper.
         eff_s, added_s = rg.inject_nocache_test_results([
             "env", "SKYBUILD=1", "blaze", "--output_base", "/tmp/b", "--batch",
             "--blazerc=/tmp/rc", "coverage", "//pkg:t"
@@ -707,7 +705,6 @@ class RedGreenArgvAndNocacheTest(unittest.TestCase):
         self.assertTrue(added_s)
         self.assertEqual(eff_s[-1], "--nocache_test_results")
 
-        # Trailing `--config=ci` overrides earlier `--nocache_test_results`.
         cfg_eff, cfg_added = rg.inject_nocache_test_results([
             "bazel", "test", "--nocache_test_results", "--config=ci", "//pkg:t"
         ])
@@ -715,14 +712,12 @@ class RedGreenArgvAndNocacheTest(unittest.TestCase):
         self.assertGreater(len(cfg_eff) - 1, cfg_eff.index("--config=ci"))
         self.assertFalse(rg.inject_nocache_test_results(cfg_eff)[1])
 
-        # Trailing `--cache_test_results=yes` resets earlier `--nocache`.
         _, reset_added = rg.inject_nocache_test_results([
             "bazel", "test", "--nocache_test_results",
             "--cache_test_results=yes", "//pkg:t"
         ])
         self.assertTrue(reset_added)
 
-        # Two-arg `--nocache_test_results` after `--` does NOT satisfy cache.
         eff_after, added_after = rg.inject_nocache_test_results(
             ["bazel", "test", "//pkg:t", "--", "--nocache_test_results"])
         self.assertTrue(added_after)
@@ -730,7 +725,6 @@ class RedGreenArgvAndNocacheTest(unittest.TestCase):
         self.assertLess(eff_after.index("--nocache_test_results"),
                         eff_after.index("--"))
 
-        # Value-taking Bazel flags like `--test_arg <val>` are skipped properly.
         ta_nc, ta_nc_added = rg.inject_nocache_test_results([
             "bazel", "test", "--test_arg", "--nocache_test_results", "//pkg:t"
         ])
@@ -861,7 +855,6 @@ class RedGreenFlakeFlagRejectionTest(unittest.TestCase):
             ["go", "test", "-count", "0", "./..."],
             ["go", "test", "--count=0", "./..."],
             ["go", "test", "--count", "0", "./..."],
-            # env ... -- wrappers must NOT trigger the runner `--` separator!
             ["env", "--", "bazel", "test", "--flaky_test_attempts=3", "//a:b"],
             ["env", "--", "go", "test", "-count=0", "./..."],
             ["env", "-S", "bazel test --flaky_test_attempts=3 //a:b"],
@@ -871,7 +864,6 @@ class RedGreenFlakeFlagRejectionTest(unittest.TestCase):
             ["env", "-u", "FOO", "env", "-S", "pytest --reruns=2 t.py"],
             ["env", "-S", "bash -c", "pytest --reruns=2 t.py"],
             ["env", "-S", "go test", "-count=0", "./..."],
-            # Multi-line / nested / unbalanced-quote shell wrappers.
             ["bash", "-c", "bazel test --flaky_test_attempts=2 //a:b"],
             ["bash", "-c", "go test 2>&1 -count=0 ./..."],
             ["bash", "-c", "echo a &>/dev/null && pytest --reruns=2 t.py"],
@@ -914,8 +906,6 @@ class RedGreenFlakeFlagRejectionTest(unittest.TestCase):
         self.assertEqual(len(vios), 1)
         self.assertIn("depth", vios[0].reason)
 
-        # Shell/env -S wrapped `bazel test` missing `--nocache_test_results` is
-        # rejected when `inject_nocache=True` and allowed when explicit.
         with self.assertRaises(FormalGateError):
             rg.validate_and_prepare_command(
                 ["bash", "-c", "bazel test //pkg:t"])
@@ -948,7 +938,6 @@ class RedGreenFlakeFlagRejectionTest(unittest.TestCase):
             ["bash", "-c", "bazel test //pkg:t"], inject_nocache=False)
         self.assertTrue(ok_opt_out.is_clean)
 
-        # `test_args_index` skips leading `env --` separator and `--test_arg --`.
         prep_env = rg.validate_and_prepare_command(
             ["env", "--", "bazel", "test", "//pkg:t"])
         self.assertIsNone(prep_env.test_args_index)
@@ -1054,7 +1043,6 @@ class RedGreenClassifierTest(unittest.TestCase):
                 self.assertIs(t2.kind, rg.FailureKind.TIMEOUT)
                 self.assertTrue(t2.timed_out)
 
-        # Passing log containing "test timed out" MUST stay PASSED on rc=0.
         self.assertIs(
             rg.classify_test_failure(
                 0, "verified message: test timed out\n1 passed\n", "").kind,
@@ -1062,7 +1050,6 @@ class RedGreenClassifierTest(unittest.TestCase):
         self.assertIs(
             rg.classify_test_failure(0, "", "").kind, rg.FailureKind.PASSED)
 
-        # Multi-package non-verbose `go test` and multi-crate `cargo test`.
         self.assertIs(
             rg.classify_test_failure(
                 0,
@@ -1073,7 +1060,6 @@ class RedGreenClassifierTest(unittest.TestCase):
                 0, "test result: ok. 5 passed; 0 failed\nrunning 0 tests\n",
                 "").kind, rg.FailureKind.PASSED)
 
-        # Zero-test rc=0 outputs MUST be rejected as NO_TESTS_FOUND.
         for zero_out in ("Ran 0 tests in 0.000s\n\nOK\n", "collected 0 items\n",
                          "no tests ran in 0.01s\n", "No tests were found\n",
                          "No test files found\n",
@@ -1084,7 +1070,6 @@ class RedGreenClassifierTest(unittest.TestCase):
                 res = rg.classify_test_failure(0, zero_out, "")
                 self.assertIs(res.kind, rg.FailureKind.NO_TESTS_FOUND)
 
-        # Flaky/cached rc=0 outputs fail closed as INFRA_CRASH.
         for bad_rc0 in ("//pkg:t FLAKY, failed in 1 out of 2 in 0.4s\n",
                         "//pkg:t (cached) PASSED in 0.2s\n",
                         "ok\texample.com/a\t(cached)\n"):
@@ -1123,8 +1108,6 @@ class RedGreenClassifierTest(unittest.TestCase):
                 self.assertGreater(len(c.evidence_lines), 0)
 
     def test_opaque_bazel_summary_and_signals_fail_closed(self) -> None:
-        # Opaque Bazel FAIL summary line without assertion traceback MUST NOT
-        # pass as RED_CONFIRMED (`--test_output=errors` required).
         for label in ("FAIL: //pkg:测试_🚀_é (see /tmp/t.log)\n",
                       "FAIL: @aemu//pkg:broken_test (see /tmp/t.log)\n"):
             with self.subTest(label=label):
@@ -1135,7 +1118,6 @@ class RedGreenClassifierTest(unittest.TestCase):
                 self.assertIs(c.kind, rg.FailureKind.UNKNOWN_FAILURE)
                 self.assertFalse(c.is_valid_red)
 
-        # Fatal OS signals ALWAYS beat prior stdout assertion markers.
         for rc, out in ((-11, "[  FAILED  ] Suite.TestA\n"),
                         (137, "AssertionError: prior\n"),
                         (-9, "AssertionError: prior\n"), (139,
@@ -1147,7 +1129,6 @@ class RedGreenClassifierTest(unittest.TestCase):
                 self.assertIs(c.kind, rg.FailureKind.INFRA_CRASH)
                 self.assertFalse(c.is_valid_red)
 
-        # Non-assertion English `ValueError: expected ... to be ...` must fail closed.
         ve = rg.classify_test_failure(
             1, "ValueError: expected path to be absolute\n", "")
         self.assertIs(ve.kind, rg.FailureKind.UNKNOWN_FAILURE)
@@ -1510,8 +1491,6 @@ class RedGreenExecutionTest(unittest.TestCase):
         self.assertEqual(runner.calls[0].cwd, "/tmp/before")
         self.assertEqual(runner.calls[1].cwd, "/tmp/after")
 
-        # RED failure skips GREEN and stamps red_commit_sha (NOT unexecuted
-        # green_commit_sha!).
         r2 = FakeProcessRunner()
         r2.queue_response(returncode=0, stdout="1 passed\n")
         skipped = rg.verify_red_green_pair(["pytest", "t.py"],
@@ -1587,7 +1566,6 @@ class RedGreenExecutionTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             verifier.env["X"] = "Y"  # type: ignore[index]
 
-        # Verify defaults apply when per-call overrides are omitted.
         runner.queue_response(returncode=1, stdout="AssertionError: d\n")
         self.assertTrue(verifier.verify_red(["pytest", "t.py"]).passed)
         self.assertEqual(runner.calls[-1].cwd, "/tmp/repo")

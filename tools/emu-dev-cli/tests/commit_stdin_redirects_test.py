@@ -125,12 +125,10 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
                                    "/tmp"))
         self.assertEqual(classify_posix_fd_path("/dev/stdout", "/tmp"), "fd")
         self.assertEqual(classify_posix_fd_path("/dev/stderr", "/tmp"), "fd")
-        # Relative path with empty `base_cwd` must NOT synthesize `/dev/stdin`.
         self.assertIsNone(classify_posix_fd_path("dev/stdin", ""))
         self.assertEqual(classify_posix_fd_path("dev/stdin", "/"), "stdin")
         self.assertIsNone(classify_posix_fd_path("C:\\msg.txt", "/tmp"))
         self.assertIsNone(classify_posix_fd_path("/tmp/msg.txt", "/tmp"))
-        # Deeply nested `/proc/*/root` chains fail closed.
         deep = "/proc/self/root" * 17 + "/tmp/msg.txt"
         self.assertEqual(classify_posix_fd_path(deep, "/tmp"), "fd")
 
@@ -159,7 +157,6 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
                 self.assertEqual(label, "herestring")
                 self.assertEqual(body, "wip")
 
-        # Outer `3<<< 'wip'` stays pre-pipe, inner `0<&3` stays post-pipe.
         _, seg, sc = _git_seg(
             "{ echo x | { true; git commit -F -; } 0<&3; } 3<<< 'wip'")
         assert sc.lex_result is not None and sc.scope_map is not None
@@ -174,7 +171,6 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
         )
         self.assertEqual((body, label, err), ("wip", "herestring", None))
 
-        # Pipe directly before `git` keeps enclosing block redirect in pre_pipe.
         _, seg2, sc2 = _git_seg("{ echo ok | git commit -F -; } <<< 'wip'")
         assert sc2.lex_result is not None and sc2.scope_map is not None
         pre2, post2 = split_enclosing_compound_redirects(
@@ -191,7 +187,6 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
         )
 
     def test_extract_stdin_payload_errors_and_tilde(self) -> None:
-        # Distinct messages for unterminated vs dynamic heredoc and missing word.
         unterm_hd = lex_shell_command(
             "git commit -F - <<'EOF'\nwip").commands[0]
         _, _, err_u = extract_stdin_payload(unterm_hd.redirects)
@@ -213,7 +208,6 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
         assert err_m is not None
         self.assertIn("missing heredoc", err_m)
 
-        # Auto-allocated `{fd}` and `>&$FD` do NOT claim literal `'<&'`.
         var_fd = lex_shell_command("git commit -F - {fd}<<<'wip'").commands[0]
         _, _, err_v = extract_stdin_payload(var_fd.redirects)
         self.assertIsNotNone(err_v)
@@ -227,7 +221,6 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
         assert err_g is not None
         self.assertIn(">&", err_g)
 
-        # Unquoted tilde herestrings fail closed; quoted `~` stays allowed.
         for bad_hs in ("git commit -F - <<< ~", "git commit -F - <<< ~/msg",
                        "git commit -F - <<< ~+"):
             with self.subTest(bad_hs=bad_hs):
@@ -277,7 +270,6 @@ class CommitStdinRedirectsUnitTest(unittest.TestCase):
                     msg=cmd,
                 )
 
-        # Prior `exec 0<<<` overridden by enclosing block's own `<<< 'valid'`.
         for ok_cmd in (
                 "exec 0<<< 'wip'; { git commit -F -; } <<< 'valid'",
                 "exec 3<&-; git commit -F - <&3",

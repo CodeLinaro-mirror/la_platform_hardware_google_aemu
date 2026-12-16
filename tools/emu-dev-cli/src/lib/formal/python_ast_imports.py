@@ -30,13 +30,11 @@ from lib.formal.python_ast_signature import is_docstring_stmt
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Unicode identifier pattern (PEP 3131) for forward-ref annotations.
 _IDENT_RE: Final[re.Pattern[str]] = re.compile(r"[^\W\d]\w*")
 _STD_IMPORT_TYPES: Final[tuple[type[ast.stmt], ...]] = (
     ast.Import,
     ast.ImportFrom,
 )
-# String names only (not bare loads) so pure-zero-I/O AST checks pass cleanly.
 _DYNAMIC_SCOPE_NAMES: Final[frozenset[str]] = frozenset(
     {"eval", "exec", "globals", "locals", "vars"})
 _TYPE_ALIAS_CLS = getattr(ast, "TypeAlias", None)

@@ -43,6 +43,18 @@ def _strip_mdb_prefix(group_name: str) -> str:
     return cleaned
 
 
+_TERMINAL_DEPLOYMENT_STATUSES: frozenset[str] = frozenset({
+    "DEPLOYMENT_STATUS_DELETED", "DEPLOYMENT_STATUS_STOPPED",
+    "DEPLOYMENT_STATUS_FAILED", "DELETED", "STOPPED", "FAILED",
+})
+
+
+def is_terminal_deployment(dep: Mapping[str, Any]) -> bool:
+    """Returns True when a Marina deployment JSON object has a terminal status."""
+    raw = str(dep.get("status") or dep.get("state") or "").strip().upper()
+    return raw in _TERMINAL_DEPLOYMENT_STATUSES
+
+
 def _is_otto_deployment(dep: Mapping[str, Any]) -> bool:
     prov = dep.get("provisioningConfig")
     if isinstance(prov, Mapping) and str(prov.get("product") or "") == "PRODUCT_OTTO":
@@ -66,14 +78,20 @@ def _select_otto_deployment(
     *,
     principal: str | None,
     deployment_id_hint: str | None,
+    exclude_terminal: bool = False,
 ) -> Mapping[str, Any] | None:
+    candidates = (
+        [dep for dep in deployments if not is_terminal_deployment(dep)]
+        if exclude_terminal
+        else list(deployments)
+    )
     by_hint = _find_by_field(
-        deployments, ("deploymentId", "id"), deployment_id_hint or ""
+        candidates, ("deploymentId", "id"), deployment_id_hint or ""
     )
     if by_hint is not None:
         return by_hint
     norm_principal = normalize_principal_name(principal)
-    otto_deps = [dep for dep in deployments if _is_otto_deployment(dep)]
+    otto_deps = [dep for dep in candidates if _is_otto_deployment(dep)]
     if norm_principal:
         return next(
             (
@@ -86,7 +104,7 @@ def _select_otto_deployment(
         )
     if otto_deps:
         return otto_deps[0]
-    return deployments[0] if len(deployments) == 1 else None
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _select_active_instance(
@@ -183,10 +201,14 @@ def _marina_error(
 
 
 def _extract_deployment_list(raw_list: Any) -> tuple[list[Mapping[str, Any]] | None, str]:
+    if raw_list is None:
+        return [], ""
     if isinstance(raw_list, list):
         return [d for d in raw_list if isinstance(d, Mapping)], ""
     if isinstance(raw_list, Mapping):
-        raw_deps = raw_list.get("deployments", [])
+        raw_deps = raw_list.get("deployments")
+        if raw_deps is None:
+            return [], ""
         if not isinstance(raw_deps, list):
             return None, (
                 "Unexpected deployments field type from marina list: "
@@ -205,6 +227,7 @@ def _load_own_deployment(
     *,
     principal: str | None,
     deployment_id_hint: str | None,
+    exclude_terminal: bool = False,
 ) -> tuple[Mapping[str, Any] | None, str, dict[str, Any] | None]:
     """Lists and fetches the caller's own redacted Marina Otto deployment."""
     list_res = run_cli(
@@ -225,7 +248,10 @@ def _load_own_deployment(
         return None, "", _marina_error(list_err)
 
     selected = _select_otto_deployment(
-        deployments, principal=principal, deployment_id_hint=deployment_id_hint
+        deployments,
+        principal=principal,
+        deployment_id_hint=deployment_id_hint,
+        exclude_terminal=exclude_terminal,
     )
     if selected is None:
         return None, "", _marina_error(
@@ -255,7 +281,26 @@ def _load_own_deployment(
         return None, "", _marina_error(
             "Unexpected non-object payload from marina get.", deployment_id=dep_id
         )
+    if exclude_terminal and is_terminal_deployment(dep):
+        return None, "", _marina_error(
+            "No active Otto Marina deployment matched this identity.", status="warn"
+        )
     return dep, dep_id, None
+
+
+def load_agent_deployment(
+    runner: ProcessRunner,
+    tools: OttoToolPaths,
+    *,
+    principal: str | None,
+    deployment_id_hint: str | None = None,
+    exclude_terminal: bool = True,
+) -> tuple[Mapping[str, Any] | None, str, dict[str, Any] | None]:
+    """Lists and fetches an active redacted Marina Otto deployment matching `principal`."""
+    return _load_own_deployment(
+        runner, tools, principal=principal,
+        deployment_id_hint=deployment_id_hint, exclude_terminal=exclude_terminal,
+    )
 
 
 def _evaluate_user_config(

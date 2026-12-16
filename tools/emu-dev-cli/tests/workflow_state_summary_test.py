@@ -210,7 +210,6 @@ class WorkflowStateSummaryPathAndModelTest(unittest.TestCase):
         self.assertEqual(wss.WorkflowSummaryRecord.from_dict(rec.to_dict()),
                          rec)
 
-        # Missing optional numeric fields default cleanly to 0.
         minimal = _require(
             self,
             wss.WorkflowSummaryRecord.from_dict({
@@ -327,7 +326,6 @@ class WorkflowStateSummaryPathAndModelTest(unittest.TestCase):
         self.assertTrue(child_rec.is_sub_workflow)
         self.assertFalse(child_rec.is_display_active)
 
-        # Multi-frame _call_stack without _parent_state_id marks sub-workflow.
         stack_only_child = wss.build_summary_record({
             "state": "RUNNING",
             "step": 1,
@@ -510,7 +508,6 @@ class StateStoreSidecarIntegrationTest(unittest.TestCase):
             ),
             workflow_name="demo-wf",
         )
-        # External edit invalidates .summary.json (mtime_ns, size_bytes).
         state_file.write_text(
             "state: RUNNING\nstep: 1\nretries: 0\n"
             "metadata:\n  conversation_id: conv-externally-edited\n",
@@ -556,9 +553,6 @@ class StateStoreSidecarIntegrationTest(unittest.TestCase):
 
         def _concurrent_overwrite_before_summary(target: Path,
                                                  payload: Any) -> Path:
-            # Simulates Process B overwriting STATE-<id>.yaml with RUNNING
-            # after Process A's atomic_write_file_0600 replaced the file but
-            # before Process A commits its WAITING_HUMAN .summary.json.
             if not injected["done"]:
                 injected["done"] = True
                 state_file.write_text(
@@ -658,7 +652,6 @@ class StateStoreSidecarIntegrationTest(unittest.TestCase):
         self.assertEqual(hydrated.metadata.get("conversation_id"),
                          "conv-sidecar")
 
-        # Negative/bool created_at_ns in YAML also backfills from .summary.json.
         state_file.write_text("state: RUNNING\nstep: 1\ncreated_at_ns: -5\n",
                               encoding="utf-8")
         hydrated_neg = load_state_file_atomic(state_file)

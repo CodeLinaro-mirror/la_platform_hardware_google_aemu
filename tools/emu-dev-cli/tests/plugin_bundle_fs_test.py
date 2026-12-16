@@ -16,19 +16,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import os
 from pathlib import Path
 import stat
 import tempfile
 import unittest
 
-from commands.harness.plugin_installer import install_harness_plugin
+from commands.harness.plugin_installer import (
+    get_harness_plugin_status,
+    install_harness_plugin,
+)
 import install.plugin_bundle as pb
 import install.plugin_bundle_copy as pb_copy
 import install.plugin_bundle_core as pb_core
 import install.plugin_bundle_fs as pb_fs
 from testlib.plugin_bundle_fixtures import (
     FakeStatResult,
+    build_minimal_cli_src,
     build_standard_reconciliation_fixture,
     can_create_symlinks,
     diff_snapshots,
@@ -451,6 +456,62 @@ class ProbeGeometryAndFsSeamTest(unittest.TestCase):
                                snapshot_tree(dest_real / "agents")),
                 [],
             )
+
+    def test_owner_only_chmod_seam_installs_bundle_and_marks_scripts_0700(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = build_standard_reconciliation_fixture(
+                base / "src_José_中文_🚀",
+                include_unlisted=False,
+            )
+            cli_src = build_minimal_cli_src(base / "cli_src")
+            dest = base / "x20_José_中文_🚀" / "plugins" / "aemu-harness"
+            chmod_attempts: list[tuple[str, int]] = []
+
+            def _owner_only_chmod(path: Path, mode: int) -> None:
+                chmod_attempts.append((Path(path).name, mode))
+                if mode not in (0o600, 0o700):
+                    raise OSError(errno.EINVAL, "Invalid argument", str(path))
+                os.chmod(path, mode)
+
+            owner_only_fs = replace(pb.DEFAULT_FS, chmod=_owner_only_chmod)
+            rep = install_harness_plugin(
+                target_dir=dest,
+                source_plugin_dir=src,
+                cli_command="emu-dev-cli",
+                cli_src_dir=cli_src,
+                pstack_skills="bundle",
+                fs=owner_only_fs,
+            )
+            self.assertTrue(rep["installed"], msg=str(rep))
+            self.assertEqual(rep["pstack_skills"]["problems"], [])
+            self.assertTrue(
+                (dest / "sidecars" / "aemu_harness_ui" /
+                 "web_security.py").is_file())
+            self.assertEqual(
+                chmod_attempts,
+                [
+                    ("server.py", 0o755),
+                    ("server.py", 0o700),
+                    ("server.py", 0o755),
+                    ("server.py", 0o700),
+                ],
+            )
+            if os.name == "posix":
+                for sidecar_id in ("aemu_harness_ui", "aemu_gerrit_ui"):
+                    script = dest / "sidecars" / sidecar_id / "server.py"
+                    self.assertEqual(
+                        stat.S_IMODE(os.lstat(script).st_mode),
+                        0o700,
+                    )
+            st = get_harness_plugin_status(
+                target_dir=dest,
+                source_plugin_dir=src,
+                cli_src_dir=cli_src,
+                fs=owner_only_fs,
+            )
+            self.assertEqual(st["refresh_due"], pb.REFRESH_NOT_DUE)
 
 
 if __name__ == "__main__":

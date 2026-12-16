@@ -31,11 +31,6 @@ __PURE_ZERO_IO__: Final[bool] = True
 _ARITH_OP_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:(?<![=!<>])=(?!=)|<<=|>>=|[-+*/%&|^]=|\+\+|--)")
 _INNER_BRACKET_RE: Final[re.Pattern[str]] = re.compile(r"\[[^\[\]]*\]")
-# Exact non-indirect `${!...}` listing forms in GNU Bash: variable-name prefix
-# (`${!prefix*}` / `${!prefix@}`) and array-key listing (`${!arr[*]}` /
-# `${!arr[@]}`). Every other `${!...}` form (including `${!*}`, `${!@}`,
-# `${!X:-foo*}`, `${!X:-A[@]}`, `${!X[@]:0:1}`, `${!X@Q}`) triggers indirect
-# expansion in Bash 5.3.9 and evaluates embedded subscript arithmetic.
 _SAFE_BANG_PARAM_RE: Final[re.Pattern[str]] = re.compile(
     r"\A![A-Za-z_][A-Za-z0-9_]*(?:[@*]|\[[@*]\])\Z")
 _MAX_SUBSCRIPT_DEPTH: Final[int] = 16
@@ -64,8 +59,6 @@ def arith_mutates_var(expr: str, var_name: str | None = None) -> bool:
     cleaned = expr.replace("\\\n", "")
     if not cleaned:
         return False
-    # Indirect targets like `(( $X = 1 ))` or `(( ${X}++ ))` can mutate
-    # arbitrary variables when paired with any arithmetic assignment operator.
     if "$" in cleaned and _ARITH_OP_RE.search(cleaned):
         return True
     if var_name is None:

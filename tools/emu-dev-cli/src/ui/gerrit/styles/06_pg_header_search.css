@@ -1,6 +1,3 @@
-/* ==========================================================================
- * PolyGerrit Native Look & Feel (Dark + Light Themes)
- * ========================================================================== */
 .pg-main-header {
   margin: 0;
   border-radius: 0;
@@ -104,7 +101,6 @@
   box-shadow: 0 0 0 2px rgba(161, 194, 250, 0.32);
 }
 
-/* PolyGerrit Search Autocomplete (<gr-search-bar>) & Operator Suggestions */
 .pg-search-suggestions-popover {
   position: absolute;
   top: calc(100% + 5px);
@@ -312,7 +308,6 @@
   color: var(--g-fg);
   border-color: var(--g-border);
 }
-/* Saved Searches & Custom Dashboards Dialog */
 .pg-saved-searches-dialog {
   max-width: 720px;
   width: 100%;
@@ -583,7 +578,6 @@
   background: rgba(0, 0, 0, 0.06);
 }
 
-/* PolyGerrit Search Operators Help Modal (<gr-search-help-dialog>) */
 .pg-btn-search-help-hdr {
   position: absolute;
   right: 28px;
@@ -985,7 +979,6 @@
   color: var(--g-muted, #9aa0a6);
 }
 
-/* PolyGerrit Star Buttons (<gr-change-star>) */
 .pg-star-btn {
   border: none;
   background: transparent;
@@ -1110,7 +1103,6 @@
   border-color: rgba(255, 255, 255, 0.45);
 }
 
-/* Responsive PolyGerrit Main Header */
 @media (max-width: 1200px) {
   .pg-header-btn-text {
     display: none;
@@ -1172,7 +1164,6 @@
   }
 }
 
-/* Flush PolyGerrit Split Workspace */
 .workspace {
   --queue-pane-width: 520px;
   padding: 0;

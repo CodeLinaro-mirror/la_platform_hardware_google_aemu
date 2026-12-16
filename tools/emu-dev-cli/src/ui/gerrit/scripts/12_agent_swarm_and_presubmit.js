@@ -455,7 +455,6 @@
     if (diffScrollEl._hasCodeSelectionListeners) return;
     diffScrollEl._hasCodeSelectionListeners = true;
 
-    // Gutter drag selection start
     diffScrollEl.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
       const lnEl = (event.target && event.target.closest) ? event.target.closest(".ln") : null;
@@ -1364,6 +1363,40 @@
     return window.AemuGerritReact.renderClSwarmBadgeHtml(sw, getSwarmElapsedSec(sw));
   }
 
+  function getFormalGateCacheKey(sw) {
+    if (!sw) return "";
+    const receipt = sw.formal_proof_receipt && typeof sw.formal_proof_receipt === "object"
+      ? sw.formal_proof_receipt
+      : null;
+    const mode = String(sw.verified_mode || (receipt && receipt.verified_mode) || "");
+    const status = String((receipt && receipt.status) || "");
+    const failed = (sw.formal_gate_failed === true || (receipt && receipt.failed === true)) ? 1 : 0;
+    const degraded = (sw.formal_gate_degraded === true || (receipt && receipt.degraded === true)) ? 1 : 0;
+    const block = (
+      sw.would_block_under_enforce === true ||
+      (receipt && receipt.would_block_under_enforce === true)
+    ) ? 1 : 0;
+    const reason = String(sw.formal_gate_reason || (receipt && receipt.degraded_reason) || "");
+    const hasReceipt = receipt ? 1 : 0;
+    return `${sw.state || ""}|${hasReceipt}|${mode}|${status}|${failed}|${degraded}|${block}|${reason}`;
+  }
+
+  function renderClFormalGateBadgeHtml(clNum) {
+    const sw = state.swarmByCl[clNum];
+    if (!sw || !window.AemuGerritReact || typeof window.AemuGerritReact.renderFormalGateBadgeHtml !== "function") {
+      return "";
+    }
+    return window.AemuGerritReact.renderFormalGateBadgeHtml(sw);
+  }
+
+  function renderClFormalGateBannerHtml(clNum) {
+    const sw = state.swarmByCl[clNum];
+    if (!sw || !window.AemuGerritReact || typeof window.AemuGerritReact.renderFormalGateStatusBannerHtml !== "function") {
+      return "";
+    }
+    return window.AemuGerritReact.renderFormalGateStatusBannerHtml(sw);
+  }
+
   function renderSpecialistChipsHtml(agents, isRunning) {
     return window.AemuGerritReact.renderSpecialistChipsHtml(
       agents,
@@ -1428,6 +1461,20 @@
         swarmSlots.forEach(slotEl => {
           const num = Number((slotEl.getAttribute && slotEl.getAttribute("data-swarm-cl")) || 0);
           if (num) slotEl.innerHTML = renderClSwarmBadgeHtml(num);
+        });
+      }
+      const gateSlots = document.querySelectorAll("[data-formal-gate-cl]");
+      if (gateSlots && gateSlots.length > 0) {
+        gateSlots.forEach(slotEl => {
+          const num = Number((slotEl.getAttribute && slotEl.getAttribute("data-formal-gate-cl")) || 0);
+          if (num) slotEl.innerHTML = renderClFormalGateBadgeHtml(num);
+        });
+      }
+      const gateBannerSlots = document.querySelectorAll("[data-formal-gate-banner-cl]");
+      if (gateBannerSlots && gateBannerSlots.length > 0) {
+        gateBannerSlots.forEach(slotEl => {
+          const num = Number((slotEl.getAttribute && slotEl.getAttribute("data-formal-gate-banner-cl")) || 0);
+          if (num) slotEl.innerHTML = renderClFormalGateBannerHtml(num);
         });
       }
     }
@@ -1578,7 +1625,17 @@
     const runningCls = getActiveRunningSwarmClNumbers();
     if (runningCls.length === 0) return;
     try {
-      const resp = await sidecarFetch(`/api/gerrit/swarm-status?cls=${runningCls.join(",")}`);
+      const revPairs = runningCls
+        .map(num => {
+          const ch = Array.isArray(state.changes)
+            ? state.changes.find(item => item && Number(item.number) === Number(num))
+            : null;
+          const rev = ch && ch.current_revision ? String(ch.current_revision).trim() : "";
+          return rev ? `${num}:${encodeURIComponent(rev)}` : "";
+        })
+        .filter(Boolean);
+      const revQuery = revPairs.length > 0 ? `&revs=${revPairs.join(",")}` : "";
+      const resp = await sidecarFetch(`/api/gerrit/swarm-status?cls=${runningCls.join(",")}${revQuery}`);
       if (!resp.ok) return;
       const data = await resp.json();
       const map = (data && data.statuses) || {};
@@ -1587,7 +1644,6 @@
       });
       syncSwarmIndicatorsOnly();
     } catch (_err) {
-      // Ignore transient network hiccups during local status polling
     }
   }
 
@@ -3944,7 +4000,6 @@
         : "";
       rowsHtml = `${appRowsHtml}${naToggleRowHtml}${naRowsHtml}`;
     } else {
-      // Fallback to Code-Review + Presubmit-Verified
       const crSat = isClCrSatisfied(c);
       const pv = getClPresubmitDisplay(c);
       const pvScore = Number(c.presubmit_score || 0);
@@ -4255,4 +4310,3 @@
     window.renderPgSrAuditContent = renderPgSrAuditContent;
     window.renderPgSrAuditCardHtml = renderPgSrAuditCardHtml;
   }
-

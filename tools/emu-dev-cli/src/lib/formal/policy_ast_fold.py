@@ -30,9 +30,6 @@ from lib.formal.policy_ast_types import MAX_AST_EVAL_DEPTH, PolicyRecordCall
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Superset of constructors recognized during frozen Stage 0 folding. Shared
-# constants and core node folding live in `core.architecture_eval` so both
-# evaluators stay in lockstep on `LayerImportPolicy`, depth caps, and markers.
 BASE_CALL_NAMES: Final[frozenset[str]] = (
     POLICY_CALL_DISPATCH | MUTABLE_CALL_NAMES)
 

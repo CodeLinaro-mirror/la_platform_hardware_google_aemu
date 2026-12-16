@@ -26,10 +26,13 @@ from commands.otto.cli_tools import is_valid_email_domain
 from commands.otto.roster_models import (
     AccessCheckSpec,
     AgentEntry,
+    DEFAULT_MENTION_ONLY_FORCED_ARMS,
     FleetConfig,
     GcsConfig,
     OttoRoster,
+    SetupConfig,
     SourceAccessConfig,
+    VALID_PROVISIONING_MODES,
 )
 from core.errors import UsageError
 
@@ -43,12 +46,15 @@ SUPPORTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1})
 __all__ = [
     "AccessCheckSpec",
     "AgentEntry",
+    "DEFAULT_MENTION_ONLY_FORCED_ARMS",
     "DEFAULT_ROSTER_SNAPSHOT",
     "ENV_OTTO_ROSTER",
     "FleetConfig",
     "GcsConfig",
     "OttoRoster",
+    "SetupConfig",
     "SourceAccessConfig",
+    "VALID_PROVISIONING_MODES",
     "load_roster",
     "normalize_gcs_prefix",
     "resolve_roster_path",
@@ -156,6 +162,7 @@ def _parse_gcs(raw: Any) -> GcsConfig | None:
             remediation="Provide {'bucket': '...'} under fleet.gcs.",
         )
     bucket = _require_str(raw, "bucket", "fleet.gcs")
+    role = str(raw.get("folder_iam_role") or "roles/storage.objectUser").strip()
     return GcsConfig(
         bucket=bucket,
         agents_prefix=normalize_gcs_prefix(raw.get("agents_prefix")) or "agents/",
@@ -165,6 +172,8 @@ def _parse_gcs(raw: Any) -> GcsConfig | None:
         doctor_prefix=(
             normalize_gcs_prefix(raw.get("doctor_prefix")) or "agents/shared/doctor/"
         ),
+        folder_iam_role=role or "roles/storage.objectUser",
+        folder_admins_note=str(raw.get("folder_admins_note") or "").strip(),
     )
 
 
@@ -196,6 +205,68 @@ def _parse_source_access(raw: Any) -> SourceAccessConfig:
         controller_required_group=str(
             raw.get("controller_required_group") or ""
         ).strip(),
+        onboard_script=str(raw.get("onboard_script") or "").strip(),
+        request_form_url=str(raw.get("request_form_url") or "").strip(),
+    )
+
+
+def _parse_setup(raw: Any) -> SetupConfig:
+    if raw is None:
+        return SetupConfig()
+    if not isinstance(raw, Mapping):
+        raise UsageError(
+            "Roster 'fleet.setup' must be a JSON object when present "
+            f"(got {type(raw).__name__}: {raw!r}).",
+            remediation="Provide a JSON object under fleet.setup or omit it.",
+        )
+    raw_cells = raw.get("min_lfa_cells", 578)
+    if isinstance(raw_cells, bool) or not isinstance(raw_cells, int) or raw_cells < 0:
+        raise UsageError(
+            "Roster 'fleet.setup.min_lfa_cells' must be a non-negative integer "
+            f"(got {type(raw_cells).__name__}: {raw_cells!r}).",
+            remediation="Set min_lfa_cells to a non-negative integer such as 578.",
+        )
+    forced_arms = (
+        _parse_str_list(raw, "mention_only_forced_arms", "fleet.setup")
+        if "mention_only_forced_arms" in raw
+        else DEFAULT_MENTION_ONLY_FORCED_ARMS
+    )
+    return SetupConfig(
+        gerrit_sidecar_path=str(raw.get("gerrit_sidecar_path") or "").strip(),
+        blueprint_patch_target=str(raw.get("blueprint_patch_target") or "").strip(),
+        mention_only_forced_arms=forced_arms,
+        marina_allowlist_group=str(raw.get("marina_allowlist_group") or "").strip(),
+        marina_allowlist_url=str(raw.get("marina_allowlist_url") or "").strip(),
+        marina_quota_group=str(raw.get("marina_quota_group") or "").strip(),
+        marina_quota_url=str(raw.get("marina_quota_url") or "").strip(),
+        lfa_acl_group=str(raw.get("lfa_acl_group") or "").strip(),
+        min_lfa_cells=int(raw_cells),
+        identities_doc_note=str(raw.get("identities_doc_note") or "").strip(),
+    )
+
+
+def _parse_access_spec(item: Any, idx: int) -> AccessCheckSpec:
+    if not isinstance(item, Mapping):
+        raise UsageError(
+            f"Roster 'fleet.access[{idx}]' must be an object "
+            f"(got {type(item).__name__}: {item!r}).",
+            remediation="Each fleet.access item must specify id, label, and group.",
+        )
+    ctx = f"fleet.access[{idx}]"
+    provisioning = str(item.get("provisioning") or "ganpati").strip().lower()
+    if provisioning not in VALID_PROVISIONING_MODES:
+        valid = ", ".join(sorted(VALID_PROVISIONING_MODES))
+        raise UsageError(
+            f"Roster '{ctx}.provisioning' has unsupported value {provisioning!r}.",
+            remediation=f"Use one of: {valid}.",
+        )
+    return AccessCheckSpec(
+        id=_require_str(item, "id", ctx),
+        label=_require_str(item, "label", ctx),
+        group=_require_str(item, "group", ctx),
+        provisioning=provisioning,
+        request_url=str(item.get("request_url") or "").strip(),
+        approval_note=str(item.get("approval_note") or "").strip(),
     )
 
 
@@ -216,26 +287,14 @@ def _parse_fleet(raw: Any) -> FleetConfig:
     specs: list[AccessCheckSpec] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(raw_access):
-        if not isinstance(item, Mapping):
+        spec = _parse_access_spec(item, idx)
+        if spec.id in seen_ids:
             raise UsageError(
-                f"Roster 'fleet.access[{idx}]' must be an object "
-                f"(got {type(item).__name__}: {item!r}).",
-                remediation="Each fleet.access item must specify id, label, and group.",
-            )
-        spec_id = _require_str(item, "id", f"fleet.access[{idx}]")
-        if spec_id in seen_ids:
-            raise UsageError(
-                f"Duplicate access id '{spec_id}' in roster 'fleet.access'.",
+                f"Duplicate access id '{spec.id}' in roster 'fleet.access'.",
                 remediation="Ensure every fleet.access entry has a unique id.",
             )
-        seen_ids.add(spec_id)
-        specs.append(
-            AccessCheckSpec(
-                id=spec_id,
-                label=_require_str(item, "label", f"fleet.access[{idx}]"),
-                group=_require_str(item, "group", f"fleet.access[{idx}]"),
-            )
-        )
+        seen_ids.add(spec.id)
+        specs.append(spec)
     raw_cap = raw.get("max_source_workers_per_hub", 5)
     if isinstance(raw_cap, bool) or not isinstance(raw_cap, int) or raw_cap < 0:
         raise UsageError(
@@ -261,6 +320,7 @@ def _parse_fleet(raw: Any) -> FleetConfig:
         gcs=_parse_gcs(raw.get("gcs")),
         source_access=_parse_source_access(raw.get("source_access")),
         access=tuple(specs),
+        setup=_parse_setup(raw.get("setup")),
     )
 
 

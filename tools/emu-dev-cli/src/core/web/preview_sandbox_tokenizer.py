@@ -81,9 +81,6 @@ class Html5TagTokenizer:
             self._body_parts.append(chunk)
 
     def _emit_comment_stub(self) -> None:
-        # Emit an empty `<!---->` instead of dropping stripped tokens to keep
-        # adjacent raw text from concatenating into a new tag or comment token.
-        # Inside foreign `<style>`, discard stubs so CSS buffers stay whole.
         if self._foreign_style_bufs or self._suppress_text_depth > 0:
             return
         self._emit("<!---->", head_safe=not self._stack)
@@ -140,9 +137,6 @@ class Html5TagTokenizer:
         if not text or self._suppress_text_depth > 0:
             return
         if self._foreign_style_bufs:
-            # Foreign `<style>` is parsed in HTML5 Data state where character
-            # references decode into CSS text; buffer raw decoded text until
-            # the frame pops so tokens split across entities/CDATA/tags unify.
             decoded = decode_basic_char_refs(text, self._spec.named_char_refs)
             self._foreign_style_bufs[-1].append(decoded)
             return
@@ -338,7 +332,6 @@ class Html5TagTokenizer:
                 self._stack[-1].integration_kind == INT_NONE and
                 tag_l in spec.foreign_breakout_end_tags):
             self._pop_foreign_breakout()
-            # Fall through so any open HTML `<p>` frame is popped once.
 
         for idx in range(len(self._stack) - 1, -1, -1):
             frame = self._stack[idx]
@@ -370,8 +363,6 @@ class Html5TagTokenizer:
                 cd_body = src[lt + 9:len(src) if end_cd == -1 else end_cd]
                 if self._suppress_text_depth == 0:
                     if self._foreign_style_bufs:
-                        # Literal characters inside CDATA are buffered raw
-                        # (no entity decode) and sanitized when `<style>` pops.
                         self._foreign_style_bufs[-1].append(cd_body)
                     else:
                         self._emit(escape_html_text(cd_body))

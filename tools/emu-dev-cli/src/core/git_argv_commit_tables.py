@@ -28,7 +28,6 @@ from typing import Final
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Pre-subcommand `git(1)` global options (`git.c:157-370`).
 GIT_EARLY_EXIT_QUERY_FLAGS: Final[frozenset[str]] = frozenset({
     "--exec-path",
     "--help",
@@ -58,8 +57,6 @@ GIT_BOOL_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
     "-p",
 })
 
-# Long pre-subcommand global flags that accept both `--flag=val` and
-# `--flag val` forms (`git.c:157-370`).
 GIT_LONG_EQ_VALUE_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
     "--attr-source",
     "--config-env",
@@ -69,19 +66,14 @@ GIT_LONG_EQ_VALUE_GLOBAL_FLAGS: Final[frozenset[str]] = frozenset({
     "--work-tree",
 })
 
-# All pre-subcommand global flags that consume a separate following argv token
-# (`GIT_LONG_EQ_VALUE_GLOBAL_FLAGS` plus space-only `-c`, `-C`, `--shallow-file`).
 GIT_GLOBAL_VALUE_FLAGS: Final[frozenset[str]] = (
     GIT_LONG_EQ_VALUE_GLOBAL_FLAGS | frozenset({"-c", "-C", "--shallow-file"}))
 
-# Help-only exact long options (`parse-options` rejects `--h`/`--he`/`--hel`).
 COMMIT_HELP_LONG_FLAGS: Final[frozenset[str]] = frozenset({
     "--help",
     "--help-all",
 })
 
-# Four disjoint `git commit` option-stem partitions (`builtin/commit.c`,
-# verified against git 2.56.1). Derived sets below share zero duplicated stems.
 _NON_NEGATABLE_VALUE_BASES: Final[tuple[str, ...]] = (
     "inter-hunk-context",
     "unified",
@@ -138,22 +130,18 @@ _COMMIT_NEGATABLE_BASES: Final[tuple[str, ...]] = (_NEGATABLE_VALUE_BASES +
                                                    _NEGATABLE_OPT_VALUE_BASES +
                                                    _NEGATABLE_BOOL_BASES)
 
-# Required-argument `git commit` long options (`builtin/commit.c`).
 COMMIT_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset(
     f"--{name}" for name in (_NON_NEGATABLE_VALUE_BASES +
                              _NEGATABLE_VALUE_BASES))
 
-# Optional-argument long options accepting `=<value>` without taking next argv.
 COMMIT_OPTIONAL_VALUE_LONG_FLAGS: Final[frozenset[str]] = frozenset(
     f"--{name}" for name in _NEGATABLE_OPT_VALUE_BASES)
 
-# Canonical 78 `git commit` long options (2 non-negatable + 38 * 2 negatable).
 COMMIT_ALL_LONG_FLAGS: Final[frozenset[str]] = (
     frozenset(f"--{name}" for name in _NON_NEGATABLE_VALUE_BASES) |
     frozenset(f"--{name}" for name in _COMMIT_NEGATABLE_BASES) |
     frozenset(f"--no-{name}" for name in _COMMIT_NEGATABLE_BASES))
 
-# Short option chars (`git commit -h`): bool, required-arg, and optional-arg.
 COMMIT_SHORT_BOOL_CHARS: Final[frozenset[str]] = frozenset("aehinopqsvz")
 COMMIT_SHORT_VALUE_CHARS: Final[frozenset[str]] = frozenset("CFUcmt")
 COMMIT_SHORT_OPTIONAL_CHARS: Final[frozenset[str]] = frozenset({"S", "u"})

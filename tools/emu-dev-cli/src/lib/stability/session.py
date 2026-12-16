@@ -251,7 +251,6 @@ def run_stability_session_against_device(
             )
             cycle_idx += 1
 
-            # Stop early on unrecoverable process death or lost ADB device
             if not host_after.alive or not adb_ok:
                 break
 
@@ -428,7 +427,6 @@ def run_managed_stability_session(
             or find_emulator_pid(serial)
             or proc.pid
         )
-        # Settle already happened above; avoid double-waiting inside run_stability_session_against_device
         inner_cfg = StabilityRunConfig(
             tier=config.tier,
             duration_sec=config.duration_sec,

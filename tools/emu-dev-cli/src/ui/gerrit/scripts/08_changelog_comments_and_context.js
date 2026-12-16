@@ -1121,7 +1121,6 @@
     const mEmail = String(m.author_email || "").trim().toLowerCase();
     const mText = String(m.message || "");
 
-    // 1. Direct match by change_message_id if present
     if (mId) {
       const directMatches = all.filter(t => {
         if (t.change_message_id && String(t.change_message_id) === mId) return true;
@@ -1145,7 +1144,6 @@
       }
     }
 
-    // 2. Match by patch set and author ONLY when message explicitly mentions comments
     const hasCommentsMention = /\(\d+\s+comments?\)/i.test(mText) || /\b(?:File|Line)\s+/i.test(mText);
     if (mPs > 0 && hasCommentsMention) {
       const authorMatches = all.filter(t => {
@@ -1168,7 +1166,6 @@
       if (authorMatches.length > 0) return authorMatches;
     }
 
-    // 3. Fallback: parse comments from message text if formatted with File / Line
     if (/\b(?:File|Line)\s+/i.test(mText) && (/\(\d+\s+comments?\)/i.test(mText) || /File\s+[^\s:]+:\s*Line/i.test(mText))) {
       const parsed = parsePgCommentsFromMessageText(mText, mPs);
       if (parsed.length > 0) return parsed;
@@ -1495,7 +1492,6 @@
     if (raw.startsWith("#")) raw = raw.slice(1);
     if (!raw) return null;
 
-    // PolyGerrit native format: /c/<cl>/[ps/]<filePath>@b?<line>(-b?<endLine>)?
     const polyGerritMatch = raw.match(/^\/?c\/\d+(?:\/\d+)?\/(.+?)@(b)?(?:L)?(\d+)(?:-(?:b)?(?:L)?(\d+))?$/i);
     if (polyGerritMatch) {
       let fpath = polyGerritMatch[1];
@@ -1512,7 +1508,6 @@
       };
     }
 
-    // File with colon: <filePath>:(b)?L?(\d+)(-(b)?L?(\d+))?
     const fileColonMatch = raw.match(/^(.+?):(b)?(?:L)?(\d+)(?:-(?:b)?(?:L)?(\d+))?$/i);
     if (fileColonMatch) {
       let fpath = fileColonMatch[1];
@@ -1529,7 +1524,6 @@
       };
     }
 
-    // Simple line or range: (b)?L?(\d+)(-(b)?L?(\d+))?
     const simpleLineMatch = raw.match(/^(b)?(?:L)?(\d+)(?:-(?:b)?(?:L)?(\d+))?$/i);
     if (simpleLineMatch) {
       const startLine = Number(simpleLineMatch[2]);
@@ -1706,7 +1700,6 @@
       selectPgChangeTab(num, "files");
     }
 
-    // If an active file filter hides this file, clear filters so it is visible
     if (typeof isPgFileFilterActive === "function" && isPgFileFilterActive(num)) {
       if (typeof clearAllPgFileFilters === "function") {
         clearAllPgFileFilters(num, false);
@@ -1724,7 +1717,6 @@
 
     const baseName = safeFile ? (safeFile.split("/").pop() || safeFile) : "diff";
 
-    // Handle COMMIT_MSG special magic entry
     if (safeFile === "/COMMIT_MSG" || safeFile === "COMMIT_MSG") {
       const commitMsgPanel = document.getElementById(`commitMsgPanel-${num}`) || document.getElementById(`commitMessagePanel-${num}`) || document.querySelector(`.commit-msg-table[data-cl="${num}"]`);
       if (commitMsgPanel) {
@@ -1850,7 +1842,6 @@
           );
         }
       }
-      // If line is inside a collapsed context gap, expand that gap
       if (!targetEl && line && typeof expandPgDiffContext === "function") {
         const lineNum = Number(line);
         const contextBars = Array.from(fileBlock.querySelectorAll(".pg-context-bar"));
@@ -1883,13 +1874,11 @@
       }
 
       if (targetEl) {
-        // If target comment is hidden by author filter, unhide author filter
         if (targetEl.classList.contains("pg-author-hidden") && typeof getPgCommentsAuthorFilter === "function" && getPgCommentsAuthorFilter(num) !== "all") {
           if (typeof setPgCommentsAuthorFilter === "function") {
             setPgCommentsAuthorFilter(num, "all", false);
           }
         }
-        // If target comment is resolved but resolved comments are hidden, unhide them
         if (targetEl.classList.contains("resolved") && typeof isPgShowResolvedCommentsEnabled === "function" && !isPgShowResolvedCommentsEnabled()) {
           if (typeof setPgShowResolvedCommentsEnabled === "function") {
             setPgShowResolvedCommentsEnabled(true);
@@ -1898,7 +1887,6 @@
             applyPgShowResolvedCommentsToDom(num, true);
           }
         }
-        // If target comment is robot comment but robot comments are hidden, unhide them
         if (targetEl.classList.contains("is-robot") && typeof isPgShowRobotCommentsEnabled === "function" && !isPgShowRobotCommentsEnabled()) {
           if (typeof setPgShowRobotCommentsEnabled === "function") {
             setPgShowRobotCommentsEnabled(true);
@@ -2796,7 +2784,6 @@
           barEl.remove();
         }
       } else {
-        // "all"
         if (typeof barEl.insertAdjacentHTML === "function") {
           barEl.insertAdjacentHTML("beforebegin", rowsHtml);
         }
@@ -2963,7 +2950,6 @@
     }
   }
 
-  /* PolyGerrit Diff Blame Layer (<gr-diff-blame>) Helpers & Lifecycle */
   function isPgFileBlameActive(clNum, filePath) {
     if (!state.activeBlameFiles || state.activeBlameFiles.size === 0) return false;
     const num = Number(clNum || state.selectedClNumber || 0);
@@ -3218,4 +3204,3 @@
       }
     }
   }
-

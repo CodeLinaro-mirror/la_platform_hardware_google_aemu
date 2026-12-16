@@ -19,8 +19,6 @@ from collections.abc import Mapping
 import re
 from typing import Final
 
-# Import purely from `lib.commit_provider_types` (`__PURE_ZERO_IO__ = True`)
-# so importing `lib.formal.anchors` never drags in Git subprocess adapters.
 from lib.commit_provider_types import (
     CommitFileProvider,
     CommitFileProviderError,

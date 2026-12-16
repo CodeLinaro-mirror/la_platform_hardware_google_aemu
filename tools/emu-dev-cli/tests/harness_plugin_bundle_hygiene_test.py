@@ -23,8 +23,6 @@ import sys
 import tempfile
 import unittest
 
-# Start from non-dereferencing .runfiles root, then dereference the leaf file so
-# Bazel runfiles symlinks and synthetic __init__.py stubs are bypassed cleanly.
 REPO_ROOT: Path = Path(__file__).absolute().parents[1]
 REAL_SRC_DIR: Path = (REPO_ROOT / "src" / "__main__.py").resolve().parent
 _SRC_DIR: str = str(REAL_SRC_DIR)
@@ -84,13 +82,11 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
         self.assertFalse(bundle.fatal)
         self.assertEqual(bundle.problems, ())
 
-        # Closed inventory: 31 MIT + 1 first-party = 32 skills, 24 principles.
         self.assertEqual(len(bundle.upstream.entries), 31)
         self.assertEqual(len(bundle.first_party.entries), 1)
         self.assertEqual(len(bundle.colliding_skill_dirs), 32)
         self.assertEqual(bundle.first_party_shared_skill_dirs, {"state_scan"})
 
-        # Pairwise disjointness across upstream, first-party shared, native.
         self.assertEqual(
             bundle.upstream_skill_dirs & bundle.first_party_shared_skill_dirs,
             frozenset(),
@@ -104,7 +100,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             frozenset(),
         )
 
-        # Bidirectional set equality with harness/plugin/skills/ minus native.
         actual_skill_dirs = {
             p.name
             for p in (REAL_PLUGIN_DIR / "skills").iterdir()
@@ -117,7 +112,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
         self.assertFalse(actual_skill_dirs & DROPPED_SKILLS)
         self.assertFalse(actual_skill_dirs & bundle.retired_skill_dirs)
 
-        # 7 wrapper routers (6 MIT aemu_adapted + state_scan) + 25 MIT topics.
         wrappers: set[str] = set()
         topics: set[str] = set()
         seen_names: set[str] = set()
@@ -149,7 +143,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
         self.assertEqual(len(topics), 25)
         self.assertEqual(len(seen_names), 32)
 
-        # Exactly 24 vendored MIT principle-*.md files.
         principles_dir = REAL_PLUGIN_DIR / "third_party" / "pstack" / "principles"
         principle_files = sorted(p.name for p in principles_dir.glob("*.md"))
         self.assertEqual(len(principle_files), 24)
@@ -158,8 +151,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
 
     def test_recorded_digests_verified_from_checked_in_bytes_lf_safe(
             self) -> None:
-        # Recompute LF-safe SHA-256 directly from checked-in bytes without
-        # regenerating or golden-comparing against a fresh sync.
         for rel, allowed_modes in (
             (UPSTREAM_MANIFEST_RELPATH, UPSTREAM_PROVENANCE_MODES),
             (FIRST_PARTY_SHARED_MANIFEST_RELPATH, FIRST_PARTY_PROVENANCE_MODES),
@@ -170,7 +161,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             for f_rel, expected_sha in (doc.get("files") or {}).items():
                 raw = (REAL_PLUGIN_DIR / f_rel).read_bytes()
                 self.assertEqual(lf_sha256(raw), expected_sha, msg=f_rel)
-                # CRLF normalization yields the identical digest.
                 crlf = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
                 self.assertEqual(lf_sha256(crlf), expected_sha, msg=f_rel)
             for skill in doc.get("skills") or ():
@@ -193,7 +183,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertGreaterEqual(report["checked_files"], 130)
 
-        # All 5 agent definitions exist and use zero retired tool names.
         for agent_name in (
                 "aemu-harness-orchestrator.md",
                 "aemu-code-reviewer.md",
@@ -209,7 +198,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
                 msg=agent_name,
             )
 
-        # rules/AGENTS.md scopes Semantic Commits vs STUDIO_BRACKET.
         rules_txt = (REAL_PLUGIN_DIR / "rules" /
                      "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("STUDIO_BRACKET", rules_txt)
@@ -248,7 +236,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             self.assertEqual(rep_p0["pstack_skills"]["effective_mode"],
                              "bundle")
 
-            # Sibling pstack link (or dir fallback) switches probe to omit.
             sib_path = dest_probe_sib.parent / "pstack"
             sib_path.parent.mkdir(parents=True, exist_ok=True)
             if can_create_symlinks():
@@ -294,7 +281,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             }
             self.assertEqual(diff_snapshots(common_b, snap_o_no_pj), [])
 
-            # Omit leaves zero non-native skill directories.
             omit_skill_dirs = {
                 p.name for p in (dest_omit / "skills").iterdir() if p.is_dir()
             }
@@ -308,7 +294,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             lib_dir.mkdir(parents=True)
             copy_src_to_release_lib(str(REAL_SRC_DIR), str(lib_dir))
 
-            # New prod modules are packaged in the release copy.
             for mod_rel in (
                     "install/plugin_bundle_installer.py",
                     "install/plugin_installer_config.py",
@@ -320,7 +305,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             ):
                 self.assertTrue((lib_dir / mod_rel).is_file(), msg=mod_rel)
 
-            # Every vendored file including extension-less LICENSE is packaged.
             rel_plugin = lib_dir / "harness" / "plugin"
             self.assertTrue(
                 (rel_plugin / "third_party" / "pstack" / "LICENSE").is_file())
@@ -334,7 +318,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
                 if p.is_file() and "__pycache__" not in p.parts)
             self.assertEqual(rel_files, src_files)
 
-            # By-path loader install from release copy equals source-tree install.
             fresh_mod = _load_fresh_plugin_installer_module(str(release_dir))
             self.assertIsNotNone(fresh_mod)
             for mode in ("bundle", "omit"):
@@ -365,10 +348,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            # Simulate an existing release copy populated BEFORE `bro` retired,
-            # then updated additively by copy_src_to_release_lib so the stale
-            # `skills/bro/` dir still sits in release/lib/harness/plugin/ while
-            # UPSTREAM.json marks `bro` retired.
             release_dir = base / "release"
             lib_dir = release_dir / "lib"
             lib_dir.mkdir(parents=True)
@@ -377,8 +356,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
             self.assertTrue(
                 (rel_plugin / "skills" / "bro" / "SKILL.md").is_file())
 
-            # Retire `bro` in the release manifest while leaving the stale dir
-            # on disk inside the release copy (additive release update).
             up_path = rel_plugin / UPSTREAM_MANIFEST_RELPATH
             up_doc = json.loads(up_path.read_text(encoding="utf-8"))
             up_doc["skills"] = [
@@ -390,7 +367,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
 
             for mode in ("bundle", "omit"):
                 dest = base / f"dest_{mode}" / "plugins" / "aemu-harness"
-                # Destination initially holds `bro` from a prior bundle install.
                 rep_old = install_harness_plugin(
                     target_dir=dest,
                     source_plugin_dir=REAL_PLUGIN_DIR,
@@ -401,9 +377,6 @@ class HarnessPluginBundleHygieneTest(unittest.TestCase):
                 self.assertTrue(
                     (dest / "skills" / "bro" / "SKILL.md").is_file())
 
-                # Refresh from the release copy (which still has stale
-                # skills/bro/ on disk) in `mode`: retired `bro` is pruned from
-                # destination and the stale release copy dir is NOT installed.
                 rep_new = install_harness_plugin(
                     target_dir=dest,
                     source_plugin_dir=rel_plugin,

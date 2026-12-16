@@ -134,7 +134,6 @@ class _Lexer:
                         "Avoid structural delimiters inside guillemet names.",
                     )
                     flagged_delim = True
-                # Neutralize delimiter so depth-0 scanners never desynchronize.
                 self.out.append("_")
             else:
                 self.out.append(c)

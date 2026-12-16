@@ -31,7 +31,6 @@ ImageResolver = Callable[[str], tuple[str | None, str]]
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)[ \t]*$")
 _LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
-# Require whitespace before optional closing ATX hashes (`## C#` stays `C#`).
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?)(?:[ \t]+#+)?)?[ \t]*$")
 _HR_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _QUOTE_RE = re.compile(r"^ {0,3}>[ \t]?(.*)$")

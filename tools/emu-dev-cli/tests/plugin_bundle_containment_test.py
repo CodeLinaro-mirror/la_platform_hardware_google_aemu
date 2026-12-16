@@ -138,8 +138,6 @@ class ContainmentAndAliasingTest(unittest.TestCase):
             outside_snap = snapshot_tree(outside)
             cli_src = build_minimal_cli_src(base / "cli_src")
 
-            # Subcase A: first_party_shared_manifest present with no native
-            # skills in omit mode -> skipping manifest must invalidate stamp.
             src_fp = build_plugin_source_tree(
                 base / "src_fp",
                 first_party_manifest={
@@ -181,8 +179,6 @@ class ContainmentAndAliasingTest(unittest.TestCase):
             self.assertEqual(st_sym["refresh_due"], pb.REFRESH_DUE)
             self.assertEqual(st_sym["refresh_reason"], "skills_root_not_dir")
 
-            # After unlinking blocking symlink, status remains due until clean
-            # reinstall installs skills/first_party_shared_manifest.json.
             os.unlink(dest_fp / "skills")
             st_unlinked = get_harness_plugin_status(
                 target_dir=dest_fp,
@@ -209,9 +205,6 @@ class ContainmentAndAliasingTest(unittest.TestCase):
             )
             self.assertEqual(st_clean["refresh_due"], pb.REFRESH_NOT_DUE)
 
-            # Subcase B: upstream-only manifest in omit mode with blocked
-            # skills root has nothing under skills/ to copy, so stamp stays
-            # current while skills_root_not_dir drives refresh_due="due".
             src_up_only = build_plugin_source_tree(
                 base / "src_up_only",
                 upstream_manifest={"skills": [{
@@ -246,8 +239,6 @@ class ContainmentAndAliasingTest(unittest.TestCase):
             self.assertEqual(st_up["refresh_due"], pb.REFRESH_DUE)
             self.assertEqual(st_up["refresh_reason"], "skills_root_not_dir")
 
-            # Subcase C: upstream-only manifest in bundle mode with blocked
-            # skills root skips allowed skill `alpha` -> invalidates stamp.
             dest_up_b = base / "up_bundle" / "plugins" / "aemu-harness"
             dest_up_b.mkdir(parents=True)
             os.symlink(outside, dest_up_b / "skills")
@@ -676,7 +667,6 @@ class ContainmentAndAliasingTest(unittest.TestCase):
                         [],
                     )
 
-            # Verify prepare_source_bundle skips stamp hashing on fatal plan.
             ctx = pb_ops.build_reconciliation_context(
                 src,
                 src,

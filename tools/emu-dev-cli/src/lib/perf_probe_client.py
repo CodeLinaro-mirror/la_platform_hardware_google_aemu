@@ -49,13 +49,10 @@ def resolve_perf_probe_apk() -> str:
     tool_root = os.path.dirname(src_root)
 
     candidates: List[str] = [
-        # 1. Installed layout: ~/.local/lib/emu-dev-cli/apks/perf_probe.apk
         os.path.join(src_root, "apks", "perf_probe.apk"),
-        # 2. Adjacent to tool root
         os.path.join(tool_root, "perf_probe", "perf_probe.apk"),
     ]
 
-    # 3. Bazel runfiles environment variables
     for env_key in ("RUNFILES_DIR", "TEST_SRCDIR"):
         rf_dir = os.environ.get(env_key)
         if rf_dir and os.path.isdir(rf_dir):
@@ -71,7 +68,6 @@ def resolve_perf_probe_apk() -> str:
                 )
                 candidates.append(os.path.join(rf_dir, rel))
 
-    # 4. Walk up from __file__ to detect `.runfiles` or workspace root `bazel-bin`
     cur = os.path.abspath(__file__)
     for _ in range(10):
         parent = os.path.dirname(cur)
@@ -205,8 +201,6 @@ def open_emulator_grpc_channel(
         try:
             return desc.get_grpc_channel()
         except NotImplementedError:
-            # Occurs if JWT security was selected by default but `tink` is not installed.
-            # Fall back to Token if `grpc.token` exists, otherwise unauthenticated Nothing.
             sec_mode = "token" if desc.get("grpc.token") else "nothing"
             return desc.get_grpc_channel([("emulator.security", sec_mode)])
 
@@ -265,7 +259,6 @@ class PerfProbeSession:
                 f"{res.stderr.strip() or res.stdout.strip()}"
             )
 
-        # Ensure screen is awake and keyguard is dismissed so input events route to PerfProbeActivity
         self._adb(["shell", "input", "keyevent", "KEYCODE_WAKEUP"], 10.0)
         self._adb(["shell", "wm", "dismiss-keyguard"], 10.0)
 
@@ -330,7 +323,6 @@ class PerfProbeSession:
             "Error: Activity class" in combined_out
             or "unable to resolve Intent" in combined_out
         ):
-            # Snapshot restore may have reverted package installation; reinstall and retry once.
             self.invalidate_install_state()
             self.ensure_installed_and_ready()
             baseline_lines = (
@@ -504,12 +496,10 @@ class PerfProbeSession:
             )
             reader.start()
 
-            # Wait for initial baseline screenshot frame
             with cond:
                 cond.wait_for(lambda: frames_received[0] > 0, timeout=5.0)
 
             for i in range(max(1, samples)):
-                # Choose an X coordinate that yields a distinct target (R, G, B) in PerfProbeActivity
                 x_coord = 40 + ((i * 37) % 180)
                 y_coord = 400
                 target_r = max(16, min(240, x_coord & 0xFF))
@@ -542,7 +532,6 @@ class PerfProbeSession:
                     )
                 t1 = time.perf_counter()
 
-                # Lift touch finger
                 stub.sendTouch(
                     TouchEvent(
                         touches=[
@@ -575,8 +564,6 @@ class PerfProbeSession:
         k2a = [float(x) for x in (summary.get("touch_kernel_to_app_ms") or [])]
         a2f = [float(x) for x in (summary.get("touch_app_to_frame_ms") or [])]
 
-        # If headless display pipeline did not emit color changes via streamScreenshot,
-        # fall back to guest kernel->app + app->frame commit latency and note it.
         if not t2p_latencies_ms and (k2a or a2f):
             k2a_med = statistics.median(k2a) if k2a else 0.0
             a2f_med = statistics.median(a2f) if a2f else 0.0
@@ -643,7 +630,6 @@ class PerfProbeSession:
                     rem = target_next - time.perf_counter()
                     if rem > 0:
                         time.sleep(rem)
-                # Final finger lift
                 yield InputEvent(
                     touch_event=TouchEvent(
                         touches=[

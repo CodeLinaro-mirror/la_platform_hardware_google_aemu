@@ -49,13 +49,9 @@ if TYPE_CHECKING:
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Matches `--trailer` key/value input (`Key: val` or `Key=val`).
 _TRAILER_LINE_RE: Final[re.Pattern[str]] = re.compile(
     r"^[ \t]*([A-Za-z0-9_-]+)[ \t]*[:=][ \t]*(.*)$")
 
-# Matches existing RFC 822-style colon trailer lines recognized by live
-# `git 2.56.1 interpret-trailers` (`trailer.c`: `[A-Za-z0-9-]+`, optional
-# horizontal whitespace before `:`, no `_` or `=`).
 _INTERPRET_TRAILER_LINE_RE: Final[re.Pattern[str]] = re.compile(
     r"^[A-Za-z0-9-]+[ \t]*:")
 
@@ -65,8 +61,6 @@ _SIMPLE_VAR_RE: Final[re.Pattern[str]] = re.compile(
 _DOUBLE_QUOTED_SIMPLE_VAR_RE: Final[re.Pattern[str]] = re.compile(
     r'\A"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"\Z')
 
-# Git-generated trailer prefixes recognized inside mixed trailing paragraphs
-# (`git 2.56.1` `trailer.c`).
 _GIT_GENERATED_TRAILER_PREFIXES: Final[tuple[str, ...]] = (
     "Signed-off-by: ",
     "(cherry picked from commit ",
@@ -243,8 +237,6 @@ def _consume_long_option(
         state.messages.clear()
     elif resolved == "--no-trailer":
         state.trailers.clear()
-    # Note: live `git 2.56.1` does NOT clear an earlier `-F`/`--file` on
-    # `--no-file`, so keep `state.file_args` intact.
     return (1, None)
 
 
@@ -352,14 +344,11 @@ def append_commit_trailers(msg: str, trailers: Sequence[str]) -> str:
     if not trailers:
         return msg
     lines = msg.splitlines()
-    # Drop trailing whitespace-only lines so `Bug: 1\n   \n` stays one block.
     while lines and not lines[-1].strip():
         lines.pop()
     if not lines:
         return "\n".join(trailers)
     body = "\n".join(lines)
-    # Strip leading blank lines (as `git commit` cleanup does) so a lone
-    # `prefix: summary` subject never mimics an existing trailer paragraph.
     first_non_blank = next((i for i, ln in enumerate(lines) if ln.strip()), 0)
     content = lines[first_non_blank:]
     has_blank_sep = any(not ln.strip() for ln in content)
@@ -389,6 +378,12 @@ def validate_commit_trailers(
             if key.upper() in spec.forbidden_trailers:
                 errors.append(
                     f"--trailer has forbidden trailer '{key.upper()}'.")
+            if key.upper() == "ORIGINAL_AUTHOR":
+                errors.append(
+                    "--trailer must not set 'ORIGINAL_AUTHOR' (Git places "
+                    "--trailer inside the bottom trailer block; put "
+                    "'ORIGINAL_AUTHOR=<ldap>' in its own paragraph above the "
+                    "blank line before footers).")
             if key.lower() in spec.forbidden_colon_trailers:
                 errors.append(f"--trailer has forbidden trailer '{key}:' "
                               f"(not allowed in {spec.display_name} commits).")

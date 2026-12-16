@@ -83,8 +83,6 @@ def hunk_pre_targets(
         return ()
     if hunk.old_start >= 1:
         return (clamp_line(hunk.old_start, pre_count),)
-    # Symmetric with `-1,1 +0,0`: `-0,0 +1,k` prepends into an existing
-    # non-empty file (`old_path is not None`), mapping to pre-image line 1.
     if hunk.old_path is not None and hunk.post_added_lines:
         return (clamp_line(hunk.old_start, pre_count),)
     return ()

@@ -220,8 +220,6 @@ def _self_env_tilde_status(seg: ScannedShellSegment,
             if base_var_name(assign.assignment_name) == env_key:
                 status = assignment_has_unquoted_tilde(assign)
     if any(w.wrapper in ("env", "sudo") for w in seg.wrappers):
-        # Default GNU Bash expands unquoted `~` after `=` in `NAME=~/...` words
-        # passed to `env`/`sudo` (e.g. `env GIT_DIR=~/repo/.git`).
         for tok in wrapper_prefix_tokens(seg):
             op = extract_token_assignment(tok, allow_quoted_name=True)
             if op is not None and op.name == env_key and op.kind == EnvOpKind.SET:
@@ -297,8 +295,6 @@ def _last_env_var_has_unquoted_tilde(env_key: str, seg_idx: int,
     self_status = _self_env_tilde_status(seg, env_key)
     if self_status is not None:
         return self_status
-    # Fail closed on cross-depth/nested shells (`bash -c`, `$(...)`) and
-    # function bodies (call-site env can change after definition time).
     if seg.depth != 0 or seg.enclosing_function is not None:
         return True
     cond_cmds = ctx.scope_map.conditional_cmd_indices

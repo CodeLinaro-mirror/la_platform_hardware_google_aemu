@@ -23,7 +23,6 @@ from typing import Final
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Ordered to mirror `BUILD.bazel` `imports = ["src", ".", "workflows"]`.
 PYTHON_PACKAGE_SEARCH_ROOTS: Final[tuple[str, ...]] = ("src", ".", "workflows")
 PACKAGE_ROOT_MARKERS: Final[tuple[str, ...]] = (
     "BUILD.bazel",

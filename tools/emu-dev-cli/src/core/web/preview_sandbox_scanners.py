@@ -60,8 +60,6 @@ def is_effective_html_context(
         return True
     if top.integration_kind == INT_MATHML_TEXT:
         return tag_lower not in spec.mathml_integration_excluded_tags
-    # WHATWG §13.2.6.2 tree-construction dispatcher: `<svg>` inside MathML
-    # `<annotation-xml>` uses HTML insertion rules regardless of `encoding`.
     if (top.namespace == NS_MATHML and
             top.lower_name == spec.mathml_html_integration_tag and
             tag_lower == "svg"):
@@ -131,7 +129,7 @@ def consume_html_comment(src: str, start_after_open: int) -> int:
                 state = "COMMENT_END_BANG"
             elif ch != "-":
                 state = "COMMENT"
-        else:  # COMMENT_END_BANG
+        else:
             if ch == ">":
                 return i
             state = "COMMENT_END_DASH" if ch == "-" else "COMMENT"
@@ -242,7 +240,7 @@ def consume_doctype(
                 return i + 1
             else:
                 state = "BOGUS_DOCTYPE"
-        else:  # BOGUS_DOCTYPE: ignores quotes and `[`, stops at first `>`.
+        else:
             return consume_bogus_comment(src, i)
     return n
 
@@ -269,8 +267,6 @@ def parse_tag_attrs(
             i += 1
             continue
         name_start = i
-        # WHATWG §13.2.5.32: a leading `=` in before-attribute-name state starts
-        # a new attribute name with `=` rather than acting as a value delimiter.
         i += 1
         while i < n and src[i] not in ws and src[i] not in ("/", "=", ">"):
             i += 1
@@ -381,7 +377,7 @@ def consume_script_data(
             else:
                 dashes = 0
                 i += 1
-        else:  # SCRIPT_DATA_DOUBLE_ESCAPED
+        else:
             if ch == "-":
                 dashes = 2 if dashes >= 1 else 1
                 i += 1

@@ -47,17 +47,14 @@ from commands.harness.constants import (
     STATUSOR_HUNGARIAN_PATTERN,
 )
 from lib import wiki_doc_lint
+from lib.formal.skip_sleep_guardrails import test_sleep_advisories
 
 CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"}
 BAZEL_BUILD_FILENAMES = {"BUILD", "BUILD.bazel"}
 GOLDFISH_DOC_FILENAMES = {"AGENTS.md", "ARCHITECTURE.md", "DESIGN.md"}
 ADVISORY_HEADER = "[AEMU Harness Code Advisory]"
-# Longest code snippet quoted in an advisory before it is truncated.
 MAX_ADVISORY_SNIPPET_CHARS = 100
-# Repos built in `emu-main-dev` against Abseil LTS 20240116, which has no `Mutex&` lock
-# constructors, so the pointer form is the only one that compiles there.
 PRE_REFERENCE_ABSEIL_REPO_MARKERS = ("/external/qemu/", "/hardware/google/aemu/")
-# How many directories above the goldfish root to search for the `abseil-cpp` pin.
 MAX_ABSEIL_PIN_SEARCH_PARENTS = 3
 
 
@@ -164,7 +161,6 @@ def _is_emulator_cpp_repo_path(norm_path: str) -> bool:
     """Returns True if the normalized path is inside goldfish, external/qemu, or aemu."""
     norm_path = norm_path.replace("\\", "/")
     if "/emulator/libs/file/" in norm_path:
-        # Implementation of the UTF-8 file wrapper library itself is exempt.
         return False
     return (
         _is_goldfish_path(norm_path)
@@ -419,7 +415,6 @@ def evaluate_goldfish_doc_drift(
     if not norm_expected:
         valid_locations.add(".")
 
-    # 1. Check **Location:** and **Scope:** headers
     loc_match = wiki_doc_lint.LOCATION_RE.search(prospective_text)
     if loc_match:
         declared = loc_match.group(1).strip()
@@ -450,7 +445,6 @@ def evaluate_goldfish_doc_drift(
 
     repo_root, workspace_root = _locate_goldfish_roots_on_disk(fpath)
 
-    # 2. Check relative Markdown links against disk (contained within workspace)
     for raw_target, target_path_str in wiki_doc_lint.iter_relative_markdown_links(
         prospective_text
     ):
@@ -464,7 +458,6 @@ def evaluate_goldfish_doc_drift(
                 "Verify the target file path exists before referencing it.",
             )
 
-    # 3. Check Bazel package labels and target names when inside a goldfish tree
     if (repo_root / "emulator").is_dir() or (fpath.parent / "BUILD.bazel").is_file():
         seen_labels = set()
         for match in wiki_doc_lint.BAZEL_LABEL_RE.finditer(prospective_text):
@@ -504,7 +497,6 @@ def evaluate_goldfish_doc_drift(
                         "the missing target or file.",
                     )
 
-    # 4. Prevent stripping the AGENTS.md cross-link from a co-located ARCHITECTURE.md
     if (
         filename == "ARCHITECTURE.md"
         and (fpath.parent / "AGENTS.md").is_file()
@@ -543,8 +535,7 @@ def evaluate_file_edit_payload(
     return None
 
 
-# Non-blocking checks: each returns zero or more one-line suggestions for an edit.
-ADVISORY_CHECKERS = (grpc_utils_advisories, absl_mutex_lock_advisories)
+ADVISORY_CHECKERS = (grpc_utils_advisories, absl_mutex_lock_advisories, test_sleep_advisories)
 
 
 def build_file_edit_advisory(payload: Dict[str, Any]) -> Optional[str]:

@@ -79,7 +79,6 @@ class ParsedRepoInvocation:
         return self.normalized_push_options
 
 
-# Built-in subcommands from `.repo/repo/subcmds/*.py` (+ `branch` alias).
 BUILTIN_REPO_SUBCOMMANDS: Final[frozenset[str]] = frozenset({
     "abandon",
     "branch",

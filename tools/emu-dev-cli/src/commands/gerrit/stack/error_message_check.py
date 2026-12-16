@@ -33,7 +33,6 @@ MIN_SPECIFIC_MESSAGE_WORDS = 4
 ROOT_CAUSE_LOOKBACK_LINES = 3
 MAX_STATEMENT_LINES = 6
 
-# An identifier holding a credential, in snake_case after camelCase is split.
 _SECRET_IDENTIFIER_RE = re.compile(
     r"(?:^|_)(?:token|password|passwd|secret|api_?key|authorization|auth_header|"
     r"cookie|credentials?|private_key)$"
@@ -60,7 +59,6 @@ _CPP_LOG_RE = re.compile(
 _CPP_STRING_LITERAL_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _CPP_NOT_OK_RE = re.compile(r"if\s*\(\s*!\s*([A-Za-z_]\w*)(?:\.|->)ok\(\)\s*\)")
 _CPP_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
-# Uses of a secret that only reveal its size, emptiness, or Status/StatusOr state.
 _CPP_HARMLESS_SECRET_USE_RE = re.compile(
     r"(?:\s*\(\s*\))?\s*(?:\.|->)\s*(?:size|length|empty|status|ok|code|message)\s*\("
 )
@@ -76,7 +74,6 @@ _EMU_CLI_ERROR_TYPES = frozenset({
     "SubprocessError",
     "UsageError",
 })
-# Exceptions whose short, fixed text is idiomatic.
 _MESSAGE_EXEMPT_EXCEPTIONS = frozenset({"NotImplementedError", "StopIteration", "SystemExit"})
 _PY_LOGGER_NAMES = frozenset({"logging", "logger", "LOGGER", "log", "_LOGGER"})
 _PY_LOG_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical"})
@@ -242,7 +239,6 @@ class ErrorMessageCheck(PreUploadCheck):
             for n in nodes
             if isinstance(n, ast.Call) and n.lineno in added and _is_logging_call(n)
         ]
-        # A raise in nested handlers is reached from each of them; key by identity to report once.
         handler_raises = {
             id(n): n for handler in handlers for n in ast.walk(handler) if isinstance(n, ast.Raise)
         }

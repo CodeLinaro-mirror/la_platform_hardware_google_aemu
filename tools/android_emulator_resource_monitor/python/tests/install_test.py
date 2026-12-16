@@ -128,7 +128,8 @@ class TestInstallScriptExecution(test_support.MockedCmdTestCase):
         raw_ascii = io.BytesIO()
         ascii_err = io.TextIOWrapper(raw_ascii,
                                      encoding='ascii',
-                                     errors='strict')
+                                     errors='strict',
+                                     newline='\n')
         buf_ascii = io.StringIO()
         with patch.object(sys, 'prefix', '/usr'), \
                 patch.object(sys, 'base_prefix', '/usr'), \

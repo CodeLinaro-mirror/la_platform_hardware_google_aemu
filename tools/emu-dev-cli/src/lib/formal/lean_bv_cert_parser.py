@@ -144,8 +144,6 @@ def parse_bv_cert_output(
         else:
             stray_lines.append(line)
 
-    # Evaluate exhaustion strictly on unparsed diagnostic text (never on
-    # structured BV_CERT_* axiom names) and never override wall-clock timeouts.
     diag_text = "\n".join((*stray_lines, stderr))
     exhausted = (not timed_out) and is_heartbeat_exhaustion_text(diag_text)
     unterminated_exhaustion = (

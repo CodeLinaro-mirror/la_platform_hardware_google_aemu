@@ -338,7 +338,6 @@ def classify_hunk_line(
     allow_empty_context: bool = False,
 ) -> Literal["\\ ", "-", "+", " ", ""]:
     """Returns closed hunk tag (`'\\\\ '`, `'-'`, `'+'`, `' '`, or `''`)."""
-    # Localized git emits `\\ <translated no-newline text>` after a body line.
     if line.startswith("\\ "):
         return "\\ "
     if not line:

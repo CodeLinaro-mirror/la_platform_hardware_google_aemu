@@ -165,8 +165,6 @@ class RetiredShimAndExportsTest(unittest.TestCase):
     def test_lib_oauth_shim_is_retired_and_isolated(self) -> None:
         self.assertIn("src/lib/oauth.py", RETIRED_PATHS)
         self.assertNotIn("src/lib/oauth.py", LEGACY_UNRATCHETED_LIB_MODULES)
-        # Inside Bazel's `:emu_core` sandbox this also verifies `lib.*` isolation;
-        # full on-disk deletion is enforced by `core_architecture_ratchet_test`.
         with self.assertRaises(ModuleNotFoundError):
             importlib.import_module("lib.oauth")
 
@@ -454,20 +452,16 @@ class HelpersFilesystemAndEnvTest(unittest.TestCase):
             posix_adc = (u_home / ".config" / "gcloud" /
                          "application_default_credentials.json")
             env = {"HOME": str(u_home), "APPDATA": str(appdata)}
-            # Neither exists -> prefers Windows AppData path.
             self.assertEqual(resolve_default_adc_path(env=env, os_name="nt"),
                              str(win_adc))
-            # Only POSIX path exists -> falls back to POSIX layout (Git Bash/MSYS2).
             posix_adc.parent.mkdir(parents=True)
             posix_adc.write_text("{}", encoding="utf-8")
             self.assertEqual(resolve_default_adc_path(env=env, os_name="nt"),
                              str(posix_adc))
-            # Both exist -> prefers Windows AppData path.
             win_adc.parent.mkdir(parents=True)
             win_adc.write_text("{}", encoding="utf-8")
             self.assertEqual(resolve_default_adc_path(env=env, os_name="nt"),
                              str(win_adc))
-            # Without APPDATA, uses `~/AppData/Roaming`.
             self.assertTrue(
                 resolve_default_adc_path(
                     env={
@@ -645,7 +639,6 @@ class ProviderHelpersUnitTest(unittest.TestCase):
                 getuser_fn=_raiser(
                     OSError("no user")),  # type: ignore[arg-type]
             ))
-        # Untyped `None` return from `getuser_fn` must NOT stringify to `"None"`.
         self.assertIsNone(
             resolve_windows_cookie_username(
                 None,
@@ -751,7 +744,6 @@ class ProviderHelpersUnitTest(unittest.TestCase):
             self.assertEqual(parsed["refresh_token"], ["rtok_é"])
             self.assertEqual(parsed["grant_type"], ["refresh_token"])
 
-            # Non-dict JSON HTTP response & OSError return None cleanly.
             self.assertIsNone(
                 refresh_adc_file_token(
                     adc,
@@ -760,7 +752,6 @@ class ProviderHelpersUnitTest(unittest.TestCase):
             self.assertIsNone(
                 refresh_adc_file_token(adc,
                                        urlopen=_raiser(OSError("net down"))))
-            # AssertionError MUST propagate (never masked by broad except).
             with self.assertRaises(AssertionError):
                 refresh_adc_file_token(adc,
                                        urlopen=_raiser(
@@ -810,7 +801,6 @@ class OAuthInitAndCacheIsolationTest(unittest.TestCase):
         self.assertEqual(shared_env["OAUTH2_TOKEN"], "cached_tok_123")
         self.assertEqual(shared_env["BUGANIZER_TOKEN"], "keep_bug")
 
-        # Scoped manager never touches `OAUTH2_TOKEN`.
         gcs_env: dict[str, str] = {"OAUTH2_TOKEN": "untouched_shared_tok"}
         gcs_mgr = OAuthTokenManager(
             scopes=["https://www.googleapis.com/auth/devstorage.read_only"],
@@ -1022,7 +1012,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
                     ("oauth2l", "fetch", "--sso", expected_email,
                      "devstorage.read_only"),
                 )
-                # Verify SSH suppressed when google_data_dir is absent on darwin.
                 runner_mac = _make_runner()
                 _, roots_no_gd = _make_unicode_roots(Path(tmp) /
                                                      "no_google_data",
@@ -1108,7 +1097,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
                 encoding="utf-8",
             )
             runner = _make_runner()
-            # Only `platform_name="win32"` passed -> derives `os_name="nt"`.
             mgr = OAuthTokenManager(
                 runner=runner,
                 probe_roots=roots,
@@ -1120,7 +1108,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
             self.assertEqual(mgr.fetch_oauth2l_token(), "fresh_win_tok")
             self.assertIsNone(mgr._cached_token)
 
-            # Fallback to LOCALAPPDATA when `probe_roots.sso_cookie_dir` is None.
             local_app = base / "local_appdata_测试_🚀_é"
             (local_app / "cookie-gpuser.sso").mkdir(parents=True)
             (local_app / "cookie-gpuser.sso" /
@@ -1145,7 +1132,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
             )
             self.assertEqual(mgr2.fetch_oauth2l_token(), "Basic Z3A6cGFzcw==")
 
-            # Fallback to `HOME/AppData/Local` when LOCALAPPDATA is absent.
             home_dir = base / "home_win_测试"
             fallback_dir = (home_dir / "AppData" / "Local" /
                             "cookie-homeuser.sso")
@@ -1166,7 +1152,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
             )
             self.assertEqual(mgr3.fetch_oauth2l_token(), "home_local_tok")
 
-            # Returns None cleanly on non-Windows os_name override with no uid.
             mgr_no_user = OAuthTokenManager(
                 runner=runner,
                 probe_roots=roots_no_cookie_dir,
@@ -1204,7 +1189,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
             self.assertEqual(cmds[2][0], "ssh")
             self.assertEqual(cmds[2][6], "alice.c.googlers.com")
 
-            # Role-agent USERNAME on interactive Windows remains suppressed.
             cb_role: list[str] = []
             runner_role = _make_runner()
             mgr_role = OAuthTokenManager(
@@ -1220,7 +1204,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
             self.assertEqual(cb_role, [])
             self.assertEqual(runner_role.calls, [])
 
-            # Windows display username with spaces allows bare oauth2l only.
             cb_space: list[str] = []
             runner_space = _make_runner()
             mgr_space = OAuthTokenManager(
@@ -1242,7 +1225,6 @@ class OAuthPrincipalAndSuppressionTest(unittest.TestCase):
                 ],
             )
 
-            # Headless Windows (is_tty=False) suppresses SSO/oauth2l/SSH.
             _, roots_headless = _make_unicode_roots(Path(tmp) / "headless",
                                                     is_tty=False)
             cb_headless: list[str] = []
@@ -1328,7 +1310,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             self.assertIsNone(mgr._cached_token)
             self.assertEqual(env, {"OAUTH2_TOKEN": "keep_other"})
 
-            # Duplicate path equal to `oneplatform_sso_bin` executes only once.
             events.clear()
             mgr_dup = OAuthTokenManager(
                 scopes=["devstorage.read_only"],
@@ -1350,7 +1331,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             base, roots = _make_unicode_roots(tmp,
                                               with_sso_bin=True,
                                               is_tty=False)
-            # 1. Callable `sso_fallback_provider` for internal scope runs first.
             cb_order: list[str] = []
 
             def _cb(email: str, scopes: list[str]) -> str | None:
@@ -1381,7 +1361,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             self.assertEqual(mgr_cb.acquire_token(), "cb_sso_tok")
             self.assertEqual(cb_order, ["cb:alice@google.com"])
 
-            # 2. `oneplatform_sso_bin` runs ahead of ADC on internal scope.
             bin_order: list[str] = []
             roots_bin_only = CredentialProbeRoots(
                 oneplatform_sso_bin=roots.oneplatform_sso_bin,
@@ -1405,7 +1384,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             self.assertEqual(mgr_bin.acquire_token(), "sso_ok")
             self.assertEqual(bin_order, ["sso_bin"])
 
-            # 3. Path-like `sso_fallback_provider` ahead of ADC on internal scope.
             alt_sso = base / "alt_sso"
             alt_sso.write_text("#!/bin/sh\n", encoding="utf-8")
             alt_order: list[str] = []
@@ -1543,8 +1521,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             target_scopes = [
                 "  https://www.googleapis.com/auth/buganizer  ", ""
             ]
-            # Default `probe_roots` + `env=None` calls `google.auth.default`
-            # with normalized scopes.
             default_roots = CredentialProbeRoots(is_tty_probe=lambda: False)
             with patch.dict(os.environ, iso_env, clear=True):
                 mgr_default = OAuthTokenManager(
@@ -1566,9 +1542,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
                 active_tok[0] = None
                 self.assertIsNone(mgr_default.fetch_adc_token())
 
-            # Isolated `adc_credentials_path` (missing),
-            # `allow_env_credential_paths=False`, or explicit `env` NEVER
-            # calls `google.auth.default()` and stays hermetic wrt host HOME.
             seen_default_scopes.clear()
             _, roots = _make_unicode_roots(tmp, is_tty=False)
             env_gac = Path(tmp) / "env_gac.json"
@@ -1603,7 +1576,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
                     self.assertEqual(seen_default_scopes, [])
                     self.assertEqual(seen_file_calls, [])
 
-            # Existing `adc_credentials_path` uses `load_credentials_from_file`.
             assert roots.adc_credentials_path is not None
             roots.adc_credentials_path.parent.mkdir(parents=True)
             roots.adc_credentials_path.write_text("{}", encoding="utf-8")
@@ -1679,7 +1651,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             self.assertEqual(list(mgr_cb.iter_candidate_tokens()), [])
             self.assertEqual(urlopen_calls, [])
 
-            # AssertionError inside provider callbacks propagates untouched.
             mgr_assert = OAuthTokenManager(
                 scopes=["buganizer"],
                 runner=_make_runner(),
@@ -1708,7 +1679,6 @@ class OAuthPriorityAndProviderTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 mgr_gauth_assert.fetch_adc_token()
 
-            # `gen.throw()` after yielding MUST propagate, never swallowed.
             seen_loader_scopes: list[list[str]] = []
 
             def _scoped_loader(scopes: list[str]) -> str | None:

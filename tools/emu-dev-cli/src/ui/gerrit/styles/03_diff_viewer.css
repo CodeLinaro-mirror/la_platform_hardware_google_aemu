@@ -959,7 +959,6 @@ ol.commit-md-list {
   color: var(--g-muted);
   font-weight: 500;
 }
-/* File Diff Symbol Outline / Quick Jump Popover */
 .pg-file-outline-wrap {
   position: relative;
   display: inline-flex;
@@ -1299,7 +1298,6 @@ ol.commit-md-list {
   border-color: #174ea6;
   box-shadow: 0 1px 4px rgba(26, 115, 232, 0.35);
 }
-/* PolyGerrit Diff Line Gutter Comment Indicators */
 @keyframes pgCommentFlash {
   0% {
     box-shadow: 0 0 0 3px rgba(232, 113, 10, 0.85), 0 0 16px rgba(232, 113, 10, 0.45);
@@ -1362,7 +1360,6 @@ ol.commit-md-list {
   padding-left: 19px !important;
 }
 
-/* Unresolved comments: orange/amber accent */
 .pg-gutter-comment-badge.has-unresolved {
   background: rgba(232, 113, 10, 0.28);
   border: 1px solid #e8710a;
@@ -1374,7 +1371,6 @@ ol.commit-md-list {
   color: #b45309;
 }
 
-/* Drafts: purple accent */
 .pg-gutter-comment-badge.has-draft {
   background: rgba(187, 134, 252, 0.25);
   border: 1px solid #bb86fc;
@@ -1386,7 +1382,6 @@ ol.commit-md-list {
   color: #5e35b1;
 }
 
-/* Agent questions: blue accent */
 .pg-gutter-comment-badge.has-question {
   background: rgba(104, 157, 246, 0.25);
   border: 1px solid #689df6;
@@ -1398,7 +1393,6 @@ ol.commit-md-list {
   color: #1a73e8;
 }
 
-/* Robot comments */
 .pg-gutter-comment-badge.has-robot {
   background: rgba(187, 134, 252, 0.2);
   border: 1px solid rgba(187, 134, 252, 0.5);
@@ -1410,7 +1404,6 @@ ol.commit-md-list {
   color: #6b46c1;
 }
 
-/* Resolved comments: subtle green accent */
 .pg-gutter-comment-badge.is-resolved {
   background: rgba(129, 201, 149, 0.2);
   border: 1px solid rgba(129, 201, 149, 0.5);
@@ -1422,7 +1415,6 @@ ol.commit-md-list {
   color: #1e7e34;
 }
 
-/* Fallback general comments */
 .pg-gutter-comment-badge.has-comment {
   background: rgba(154, 160, 166, 0.2);
   border: 1px solid rgba(154, 160, 166, 0.4);
@@ -1434,7 +1426,6 @@ ol.commit-md-list {
   color: #3c4043;
 }
 
-/* PolyGerrit Diff Line Gutter Drag-to-Select & Range Selection */
 body.is-gutter-dragging,
 body.is-gutter-dragging * {
   user-select: none !important;
@@ -2147,7 +2138,6 @@ body.is-gutter-dragging .ln {
 .pg-diff-hide-ln .code-table.diff-mode-side-by-side .code-line-sbs:not(.code-hunk) {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
 }
-/* PolyGerrit Side-by-side Hide Left / Base Pane (Shift+A / Alt+A) */
 .pg-diff-hide-left .code-table.diff-mode-side-by-side .code-line-sbs:not(.code-hunk) {
   grid-template-columns: var(--ln-new-col, 48px) minmax(0, 1fr) !important;
 }
@@ -2243,7 +2233,6 @@ body.is-gutter-dragging .ln {
   user-select: none;
 }
 
-/* PolyGerrit Diff Blame Layer (<gr-diff-blame>) */
 :root {
   --pg-blame-col-width: 145px;
   --pg-blame-c0: #8ab4f8;
@@ -2372,7 +2361,6 @@ body.is-gutter-dragging .ln {
 .pg-blame-c6 { border-left-color: var(--pg-blame-c6) !important; }
 .pg-blame-c7 { border-left-color: var(--pg-blame-c7) !important; }
 
-/* Blame Action Button styling */
 .pg-btn-file-blame.is-active,
 .pg-btn-file-footer-blame.is-active {
   background: var(--pg-primary, #8ab4f8) !important;
@@ -2385,7 +2373,6 @@ body.is-gutter-dragging .ln {
   color: #ffffff !important;
 }
 
-/* PolyGerrit Diff Column Guide Line (.pg-diff-col-guide-active) */
 :root {
   --pg-diff-line-length: 100;
   --pg-diff-col-guide-color: rgba(255, 255, 255, 0.12);

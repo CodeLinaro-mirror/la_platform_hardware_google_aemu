@@ -226,7 +226,6 @@ def canonicalize_authority_host_with_port(
                 f"Malformed hostname in authority {safe_auth!r}.")
     if host_part.startswith(".") or ".." in host_part:
         return (None, None, f"Empty DNS label in authority {safe_auth!r}.")
-    # Normalize Unicode dot separators before stripping optional FQDN trailing dot.
     normalized_dots = _normalize_unicode_dots(host_part)
     if normalized_dots.startswith(".") or ".." in normalized_dots:
         return (None, None, f"Empty DNS label in authority {safe_auth!r}.")
@@ -267,8 +266,6 @@ def parse_header_authority(
     Returns `(None, None, None)` for unrelated headers (e.g. `Content-Type:`).
     """
     if has_control_chars(header_line):
-        # Permit HTTP OWS horizontal tab (0x09) in general headers, but reject
-        # CR/LF/NUL/DEL and all other control chars to block header injection.
         if any(
                 ord(ch) != 0x09 and (ord(ch) < 0x20 or ord(ch) == 0x7F)
                 for ch in header_line):

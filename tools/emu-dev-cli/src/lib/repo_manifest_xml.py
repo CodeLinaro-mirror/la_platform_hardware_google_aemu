@@ -129,9 +129,6 @@ def parse_safe_manifest_xml(
             f"Manifest XML {source_label} exceeds maximum size of "
             f"{max_bytes} bytes.",
             error_code="MANIFEST_TOO_LARGE")
-    # Layer-2 `layer2_lib` forbids non-stdlib dependencies such as defusedxml,
-    # so run a stdlib expat pre-pass rejecting DOCTYPE/ENTITY/NOTATION before
-    # handing bytes to ElementTree.
     checker = expat.ParserCreate()
     amp_fn = getattr(checker,
                      "SetBillionLaughsAttackProtectionMaximumAmplification",

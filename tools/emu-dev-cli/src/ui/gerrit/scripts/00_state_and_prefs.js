@@ -245,6 +245,7 @@
     sidebarHydrating: false,
     inFlightDiffPromises: {},
     lastKnownPatchSetByCl: {},
+    lastKnownRevisionByCl: {},
     lastRenderedDiffSignature: "",
     editingQaItemById: {},
     openFollowupByItemId: {},
@@ -2803,7 +2804,6 @@
     const activeMark = matches[normalizedIdx];
     if (!activeMark) return;
 
-    // 1. Auto-expand parent file diff block, commit-msg panel, or merge-list panel if collapsed
     let targetFile = "";
     if (typeof activeMark.closest === "function") {
       const fileBlock = activeMark.closest(".pg-file-diff-block");
@@ -2846,7 +2846,6 @@
       }
     }
 
-    // 2. Calculate file-specific match counter info
     let fileMatchCount = 0;
     let fileMatchIdx = 0;
     if (targetFile) {
@@ -2873,17 +2872,14 @@
       counter.className = "pg-diff-find-counter has-matches";
     }
 
-    // 3. Update active file in file list
     if (targetFile && typeof updatePgActiveFile === "function") {
       updatePgActiveFile(num, targetFile);
     }
 
-    // 4. Smoothly scroll into view
     if (typeof activeMark.scrollIntoView === "function") {
       activeMark.scrollIntoView({ behavior: "smooth", block: "center" });
     }
 
-    // 5. Transient pulse animation
     if (typeof activeMark.closest === "function") {
       const lineEl = activeMark.closest(".code-line") || activeMark.closest(".file-header");
       if (lineEl && lineEl.classList) {
@@ -2941,4 +2937,3 @@
       ><span class="pg-diff-mode-icon" aria-hidden="true">☰</span> Unified</button>
     </div>`;
   }
-

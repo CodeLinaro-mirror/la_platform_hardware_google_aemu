@@ -65,7 +65,6 @@ class CodecPolicyContractTest(unittest.TestCase):
         for name in codec.__all__:
             self.assertTrue(hasattr(codec, name), name)
 
-        # Verify every formal SVG module passes `layer3_formal` directly.
         reports = {}
         names = (
             "dot_svg_types.py",
@@ -85,7 +84,6 @@ class CodecPolicyContractTest(unittest.TestCase):
         layer2 = [
             p for p in ap.LAYER_IMPORT_POLICIES if p.policy_id == "layer2_lib"
         ]
-        # Exclude min_matched_files requirement on the unpopulated layer2 slice.
         policies = [
             ap.LayerImportPolicy(
                 policy_id=layer2[0].policy_id,
@@ -155,14 +153,12 @@ class DotEscapeAndParserTest(unittest.TestCase):
         self.assertFalse(g.directed)
         self.assertFalse(g.strict)
         self.assertEqual(g.name, "无向")
-        # Subgraph `graph [rankdir=RL]` must NOT leak into root `rankdir`.
         self.assertEqual(g.rankdir, "LR")
         nmap = g.node_map()
         self.assertEqual(nmap["ab"].label, "L1\nL2")
         self.assertTrue(nmap["ab"].is_initial)
         self.assertEqual(nmap["ab"].attributes["flag"], "true")
         self.assertEqual(nmap["p"].label, "updated_p")
-        # Redeclaring `q` with `style=solid` clears `is_initial`.
         self.assertFalse(nmap["q"].is_initial)
         self.assertNotIn("q", g.initial_ids)
         edges = [(e.source, e.target) for e in g.edges]
@@ -235,12 +231,10 @@ class MermaidEmitterTest(unittest.TestCase):
         self.assertEqual(escaped, r"/\ x = 'ok'\n[a: b] (c)")
         for bad_ent in ("#34;", "#91;", "#93;", "#58;", "#40;", "#41;"):
             self.assertNotIn(bad_ent, escaped)
-        # Pre-existing literal `\n` is kept distinct from real newline break.
         self.assertEqual(
             codec.escape_mermaid_label("/\\next\nline2", multiline=True),
             r"/\ next\nline2",
         )
-        # `%%` comment / directive tokens are neutralized across arbitrary runs.
         self.assertNotIn(
             "%%", codec.escape_mermaid_label("a %%{init}%%% b", multiline=True))
         self.assertNotIn("%%",
@@ -275,7 +269,6 @@ class MermaidEmitterTest(unittest.TestCase):
             codec.dot_to_mermaid("digraph { a -> b }",
                                  title="  \n ").startswith("stateDiagram-v2\n"))
 
-        # `initial_ids`-only node + blank label fallback + orphan edge skip.
         graph = codec.DotGraph(
             nodes=(
                 codec.DotNode("n0", ""),

@@ -175,12 +175,10 @@ class CommitFlagParserUnitTest(unittest.TestCase):
         self.assertTrue(parsed.amend)
         self.assertTrue(parsed.no_edit)
         self.assertEqual(parsed.messages, ("p1", "p2"))
-        # `--no-file` preserves prior `-F` entries matching live `git 2.56.1`.
         self.assertEqual([fa.literal_path for fa in parsed.file_args],
                          ["a.txt", "b.txt"])
         self.assertEqual(parsed.trailers, ("Test=unit",))
 
-        # Abbreviated `--no-fil` also keeps prior `-F` intact.
         abbr = parse_commit_flag_tokens(
             _lex_args("git -F bad.txt --no-fil --amend --no-edit"))
         self.assertIsNone(abbr.error)
@@ -200,7 +198,6 @@ class CommitFlagParserUnitTest(unittest.TestCase):
         self.assertEqual([fa.literal_path for fa in attached.file_args],
                          ["/tmp/f.txt"])
 
-        # Trailing-free `-F $MSG` / `--file ${UNSET}` and quoted `"$MSG"` stay.
         for ok_var in (
                 "git -F $MSG",
                 "git --file ${UNSET}",
@@ -256,7 +253,6 @@ class CommitFlagParserUnitTest(unittest.TestCase):
                          "Bug: 1")
         self.assertEqual(append_commit_trailers("subject\r\n", ("Bug: 1",)),
                          "subject\n\nBug: 1")
-        # Trailing whitespace-only line stays in the existing trailer paragraph.
         self.assertEqual(
             append_commit_trailers(
                 "feat(core): Fix\n\nBody.\n\nBug: 1\n   \n",
@@ -264,8 +260,6 @@ class CommitFlagParserUnitTest(unittest.TestCase):
             ),
             "feat(core): Fix\n\nBody.\n\nBug: 1\nTest: unit",
         )
-        # Mixed trailing paragraph with `Signed-off-by: ` omits blank line when
-        # trailer lines are at least 25% of the paragraph (`trailer.c`).
         self.assertEqual(
             append_commit_trailers(
                 "feat(core): Fix\n\nNote line\nSigned-off-by: Alice <a@b.com>\n",
@@ -282,7 +276,6 @@ class CommitFlagParserUnitTest(unittest.TestCase):
             "feat(core): Fix\n\n(cherry picked from commit abc123)\nNote\n"
             "Test: unit",
         )
-        # Below 25% trailer ratio (4 prose lines + 1 Signed-off-by) inserts blank.
         self.assertEqual(
             append_commit_trailers(
                 "feat: x\n\nn1\nn2\nn3\nn4\nSigned-off-by: Alice\n",
@@ -290,7 +283,6 @@ class CommitFlagParserUnitTest(unittest.TestCase):
             ),
             "feat: x\n\nn1\nn2\nn3\nn4\nSigned-off-by: Alice\n\nTest: unit",
         )
-        # Mixed trailing paragraph without git-generated prefix inserts blank.
         self.assertEqual(
             append_commit_trailers(
                 "feat: x\n\nNote\nBug: 1\n",
@@ -298,7 +290,6 @@ class CommitFlagParserUnitTest(unittest.TestCase):
             ),
             "feat: x\n\nNote\nBug: 1\n\nTest: unit",
         )
-        # RFC 822 folded continuation in trailer block omits blank line.
         self.assertEqual(
             append_commit_trailers(
                 "feat: x\n\nBug: 1\n  cont\n",
@@ -329,6 +320,12 @@ class CommitFlagParserUnitTest(unittest.TestCase):
             (f"Notes: touches {sample_restricted_codename()}",), platform)
         self.assertEqual(len(c_errs), 1)
         self.assertIn("restricted hardware codename", c_errs[0])
+        aemu = get_dialect_spec(CommitDialect.AEMU_SEMANTIC)
+        for bad_oa in ("ORIGINAL_AUTHOR=joe_username", "original_author: joe_username"):
+            with self.subTest(bad_oa=bad_oa):
+                _, oa_errs = validate_commit_trailers((bad_oa,), aemu)
+                self.assertEqual(len(oa_errs), 1)
+                self.assertIn("ORIGINAL_AUTHOR", oa_errs[0])
 
 
 if __name__ == "__main__":

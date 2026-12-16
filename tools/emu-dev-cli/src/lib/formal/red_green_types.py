@@ -152,8 +152,6 @@ def coerce_enum(value: object, enum_cls: type[_EnumT],
     """Validates an enum instance or string value without cross-enum coercion."""
     if isinstance(value, enum_cls):
         return value
-    # Guard before `isinstance(value, str)` because `(str, Enum)` subclasses are
-    # `str` instances and must never silently coerce across enum types.
     if isinstance(value, str) and not isinstance(value, Enum):
         try:
             return enum_cls(value)
@@ -283,8 +281,6 @@ def make_bounded_excerpt(text: str,
     cleaned = redact_sensitive_text(sanitize_output_text(text)).strip()
     if len(cleaned) <= limit:
         return cleaned
-    # Compute probe width from `len(cleaned)` (>= `omitted`) so the emitted
-    # marker is guaranteed <= `probe`, mathematically keeping len(result) <= limit.
     probe = f"\n... [truncated {len(cleaned)} chars] ...\n"
     if limit <= len(probe) + 8:
         return cleaned[:limit]

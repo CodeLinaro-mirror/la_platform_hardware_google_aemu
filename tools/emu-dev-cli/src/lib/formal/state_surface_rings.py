@@ -397,8 +397,6 @@ def evaluate_file_rings(
             }
             hunk_spans = build_stateful_hunk_spans(span, hunk_rings=hunk_rings)
         elif ring2_cand_hunks:
-            # Boundary-crossing full_r1 with no per-hunk Ring-1 match: promote
-            # non-Ring-2 hunks to "ring1" so stateful hunks anchor the verdict.
             hunk_rings = {
                 h.hunk_index:
                     ("ring2" if h.hunk_index in ring2_cand_hunks else "ring1")

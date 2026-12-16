@@ -38,8 +38,6 @@ _ENV_BOOL_LONG_FLAGS: Final[frozenset[str]] = frozenset(
 _BAZEL_EXES: Final[frozenset[str]] = frozenset(
     {"bazel", "bazelisk", "blaze", "blaze-for-agents"})
 BAZEL_TEST_SUBCMDS: Final[frozenset[str]] = frozenset({"test", "coverage"})
-# Only Bazel startup options that consume a separate following value token.
-# Boolean `--[no]write_command_log` is deliberately excluded.
 _BAZEL_STARTUP_VALUE_FLAGS: Final[frozenset[str]] = frozenset({
     "--bazelrc", "--blazerc", "--connect_timeout_secs", "--digest_function",
     "--host_jvm_args", "--install_base", "--invocation_policy",
@@ -429,8 +427,6 @@ def inject_nocache_tokens(
     sep_idx = find_bazel_sep_index(tokens, sub_idx + 1)
     if is_bazel_nocache_effective(tokens, sub_idx + 1, sep_idx):
         return (tokens, False)
-    # Insert at `sep_idx` so `--nocache_test_results` follows any `--config=`
-    # flag (last-flag-wins precedence) while remaining strictly before `--`.
     updated = (*tokens[:sep_idx], NOCACHE_TEST_RESULTS_FLAG, *tokens[sep_idx:])
     return (updated, True)
 

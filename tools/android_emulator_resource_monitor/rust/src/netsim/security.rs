@@ -34,7 +34,7 @@ fn query_process_self_uid() -> Option<u32> {
     String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok()
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn resolve_owner_uid_from(
     status_path: &Path,
     fallback: impl FnOnce() -> Option<u32>,
@@ -229,6 +229,7 @@ fn trusted_canonical_dir(
 /// root (`0` / `root_uid`) with safe permissions, and symlinks owned by them (keeping macOS
 /// `/tmp -> private/tmp` and `/var -> private/var` while rejecting third-party intermediate
 /// directories such as `/tmp/attacker_sub/owned_dir`).
+#[cfg(unix)]
 pub(super) fn has_trusted_ancestors(
     target_dir: &Path,
     expected_uid: Option<u32>,
@@ -237,15 +238,7 @@ pub(super) fn has_trusted_ancestors(
     if target_dir.as_os_str().is_empty() {
         return false;
     }
-    #[cfg(unix)]
-    {
-        trusted_canonical_dir(target_dir, expected_uid, root_uid).is_some()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (expected_uid, root_uid);
-        target_dir.is_dir()
-    }
+    trusted_canonical_dir(target_dir, expected_uid, root_uid).is_some()
 }
 
 /// Validates all existing prefix components of `path` when leaf components may not yet
@@ -527,7 +520,7 @@ pub(crate) fn resolve_netsim_cli_bin_for_os(
         .unwrap_or_else(|| default.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn resolve_netsim_cli_bin(daemon_exe: Option<&Path>, same_user: bool) -> String {
     resolve_netsim_cli_bin_for_os(daemon_exe, same_user, super::HostOs::current())
 }
@@ -654,7 +647,7 @@ pub(super) fn copy_owned_regular_file(
 }
 
 /// Copies `src` to `dst` without following a symlink at `src`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn copy_regular_file(src: &Path, dst: &Path) -> Option<u64> {
     copy_owned_regular_file(src, dst, None)
 }

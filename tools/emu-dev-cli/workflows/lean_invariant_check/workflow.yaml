@@ -49,7 +49,6 @@ steps:
       Stage all `.lean` modules strictly in '{formal-dir}' (`~/.cache/emu-dev-cli/formal/`); never commit or leave `.lean` or `lakefile.toml` files inside '{repo}'.
       Target: '{target}', theorem: '{theorem}', concrete `--witness`: '{witness}'.
       Start every file with `set_option autoImplicit false`. Forbid escape hatches (`sorry`, `sorryAx`, `admit`, `axiom`, `partial`, `unsafe`, `native_decide`, `decide +native`, `@[implemented_by]`, `@[extern]`, `debug.skipKernelTC`). Every quantified (`k >= 1`) or conditional theorem MUST include a concrete unconditional `--witness` applying it saturated across all kernel binders.
-    # Required by WorkflowStepFactory: verifier_cmd: null maps to terminal PassiveStep (DONE).
     verifier_cmd: ["python3", "-c", "import sys; sys.exit(0)"]
 
   - step: 1
@@ -57,7 +56,6 @@ steps:
     prompt: |
       Elaborate the ephemeral Lean 4.33 module in '{formal-dir}', run `#print axioms` on '{theorem}' (only `propext`, `Classical.choice`, and `Quot.sound` allowed; reject `sorryAx` and custom/native axioms), and run `#print` on the concrete `--witness` ('{witness}') to verify non-vacuity.
       Confirm the theorem rejects a broken variant on a scratch copy before finalizing.
-    # Required by WorkflowStepFactory: verifier_cmd: null maps to terminal PassiveStep (DONE).
     verifier_cmd: ["python3", "-c", "import sys; sys.exit(0)"]
 
   - step: 2

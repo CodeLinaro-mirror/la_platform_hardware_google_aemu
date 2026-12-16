@@ -129,7 +129,6 @@ def stabilize_guest_os_after_first_boot(
     )
     t0 = time.perf_counter()
 
-    # 1. Wait for bootanim to stop and package manager to respond
     bootanim_limit = min(BOOTANIM_WAIT_CAP_SEC, timeout_sec)
     while time.perf_counter() - t0 < bootanim_limit:
         res = adb.shell(BOOTANIM_AND_PM_CHECK_CMD, timeout=10.0)
@@ -138,11 +137,8 @@ def stabilize_guest_os_after_first_boot(
             break
         time.sleep(1.0)
 
-    # 2. Cut guest network & stop Play Store / background dexopt jobs, disable animations, keep awake
     adb.shell(FIRST_BOOT_QUIESCE_SHELL_CMD, timeout=20.0)
 
-    # 3. Wait for `dex2oat`/`profman`/`artd` and `BOOT_COMPLETED` broadcasts to drain,
-    #    and verify guest /proc/stat CPU utilization is quiescent (< 15% busy).
     drain_deadline = t0 + max(
         MIN_DRAIN_WINDOW_SEC, timeout_sec * DRAIN_WINDOW_FRACTION
     )
@@ -184,7 +180,6 @@ def stabilize_guest_os_after_first_boot(
                 adb.shell(CANCEL_RESPAWNED_DEXOPT_CMD, timeout=10.0)
         time.sleep(DRAIN_POLL_INTERVAL_SEC)
 
-    # 4. Flush dirty pages and drop reclaimable caches so I/O & snapshots start from a clean slate
     adb.drop_caches(timeout=15.0)
 
     return {

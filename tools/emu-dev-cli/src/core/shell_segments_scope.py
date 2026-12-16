@@ -100,7 +100,6 @@ def _scan_compound_blocks(
     """Matches compound blocks and conditional branch spans from lex tokens."""
     blocks: list[CompoundBlock] = []
     cond_ranges: list[tuple[int, int]] = []
-    # Stack entries: `(kind, open_start, branch_start_or_none)`.
     stack: list[list[object]] = []
 
     def _pop_kind(expected: str) -> tuple[int, int | None] | None:
@@ -194,7 +193,6 @@ def _scan_compound_blocks(
             prev_and_or = (tok.kind == TokenKind.OPERATOR and
                            tok.raw_text in ("&&", "||"))
 
-    # Conservatively close truncated `if`/`loop` branches to end of tokens.
     tail_end = tokens[-1].end if tokens else 0
     for entry in stack:
         branch_s = entry[2]
@@ -236,7 +234,6 @@ def build_lex_scope_map(lex_res: ShellLexResult) -> LexScopeMap:
     blocks_by_close = sorted(blocks, key=lambda b: (b.close_end, -b.open_start))
     cmd_starts = [(c.index, c.start) for c in commands]
 
-    # Conditional command indices (`then`/`elif`/`else`/`do` and `case` arms).
     cond_cmds: set[int] = set()
     for cmd in commands:
         if cmd.in_case_arm:
@@ -247,7 +244,6 @@ def build_lex_scope_map(lex_res: ShellLexResult) -> LexScopeMap:
                 cond_cmds.add(cmd.index)
                 break
 
-    # Attribute each `compound_redirect` to its owning block & slot schedule.
     stdin_by_cmd: dict[int, list[tuple[int, ShellRedirect]]] = {}
     after_cmd_redirs: dict[int, list[ShellRedirect]] = {}
     redir_entry_cmd: dict[int, int] = {}
@@ -270,7 +266,6 @@ def build_lex_scope_map(lex_res: ShellLexResult) -> LexScopeMap:
                 if first_inside is None:
                     first_inside = cmd.index
                 if is_stdin:
-                    # Outermost-first (`-block_span_len`) so inner wins.
                     stdin_by_cmd.setdefault(cmd.index, []).append(
                         (-block_span_len, cr))
         if first_inside is not None:
@@ -281,7 +276,6 @@ def build_lex_scope_map(lex_res: ShellLexResult) -> LexScopeMap:
         tagged.sort(key=lambda item: (item[0], item[1].start))
         frozen_stdin[c_idx] = tuple(r for _, r in tagged)
 
-    # Schedule orphan compound heredocs (not already attached to `cr.heredoc`).
     orphan_hdocs: dict[int, list[HeredocRedirect]] = {}
     for hdoc in lex_res.heredocs:
         if (hdoc.command_index == -1 and
@@ -290,7 +284,6 @@ def build_lex_scope_map(lex_res: ShellLexResult) -> LexScopeMap:
             slot = _last_cmd_before(cmd_starts, hdoc.operator_start)
             orphan_hdocs.setdefault(slot, []).append(hdoc)
 
-    # Schedule `case` arm pattern expansions right before the next command span.
     arms_before: dict[int, list[CaseArm]] = {}
     trailing_arms: list[CaseArm] = []
     for arm in lex_res.case_arms:

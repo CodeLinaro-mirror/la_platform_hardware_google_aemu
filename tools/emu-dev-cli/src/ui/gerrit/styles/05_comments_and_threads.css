@@ -166,7 +166,6 @@
 .diff-inline-comment.resolved {
   border-left-color: var(--g-green);
 }
-/* PolyGerrit Resolved Comments Visibility & Stepper */
 .pg-hide-resolved .diff-inline-comment.resolved {
   display: none !important;
 }
@@ -696,7 +695,6 @@
 .diff-inline-comment.collapsed .diff-inline-comment-head {
   margin-bottom: 0;
 }
-/* PolyGerrit In-Thread Navigation Controls (<gr-thread-nav>) */
 .pg-thread-nav {
   display: inline-flex;
   align-items: center;
@@ -2221,6 +2219,27 @@
   letter-spacing: 0.04em;
   color: #93c5fd;
   margin-bottom: 4px;
+}
+.ai-intangibles-own-words {
+  border-left: 3px solid #60a5fa;
+}
+.ai-intangibles-blast-radius {
+  border-left: 3px solid #f59e0b;
+}
+.ai-intangibles-state-delta {
+  border-left: 3px solid #34d399;
+}
+.ai-quick-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ai-quick-chip-btn {
+  font-family: var(--g-mono);
+  font-size: 10.5px;
+  border-radius: 999px;
+  padding: 3px 10px;
 }
 .ai-tradeoff-list {
   margin: 6px 0 0 16px;

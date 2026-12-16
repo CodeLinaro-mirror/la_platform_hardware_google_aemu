@@ -32,7 +32,6 @@ from core.shell_lexer_types import (
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Keywords keeping the *next* token in command position.
 _CMD_SUB_KEEP_POS: Final[frozenset[str]] = (
     (CMD_PREFIX_KEYWORDS - frozenset({"time", "coproc"})) | frozenset({"{"}))
 _CLOSING_KEYWORDS: Final[frozenset[str]] = frozenset(
@@ -73,9 +72,6 @@ class SubCmdState:
         self.in_cmd_pos: bool = True
         self.after_close: bool = False
         self.paren_depth: int = 0
-        # Header lookahead states for `fname ()` and `function fname [()]`:
-        # "", "posix_word", "posix_lparen", "kw_expect_name",
-        # "kw_after_name", "kw_lparen"
         self.func_stage: str = ""
         self.saw_time: bool = False
         self.saw_coproc_name: str = ""
@@ -137,7 +133,6 @@ class SubCmdState:
                 self.after_close = True
                 return
 
-        # `function` keyword header consumes `<name>` then stays in command pos.
         if self.func_stage == "kw_expect_name":
             self.func_stage = "kw_after_name"
             self.in_cmd_pos = True
@@ -147,14 +142,12 @@ class SubCmdState:
         elif self.func_stage in ("posix_word", "posix_lparen", "kw_lparen"):
             self.func_stage = ""
 
-        # `time -p <cmd>` retains command position after optional `-p`.
         if self.saw_time:
             self.saw_time = False
             if not was_quoted and word == "-p":
                 self.in_cmd_pos = True
                 return
 
-        # `coproc [NAME] <compound>` keeps command position after optional NAME.
         if self.saw_coproc_name == "expect":
             if (not was_quoted and word not in RESERVED_WORDS and
                     "=" not in word):
@@ -247,8 +240,6 @@ class SubCmdState:
         if self.paren_depth > 0:
             self.paren_depth -= 1
             if self.func_stage in ("posix_lparen", "kw_lparen"):
-                # Completed `fname ()` or `function fname ()`: next token is
-                # the function body in command position (e.g. `f() case ...`).
                 self.func_stage = ""
                 self.in_cmd_pos = True
                 self.after_close = False

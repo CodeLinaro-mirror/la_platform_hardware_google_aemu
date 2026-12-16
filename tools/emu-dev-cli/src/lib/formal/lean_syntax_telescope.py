@@ -119,7 +119,6 @@ def _consume_forall(text: str) -> tuple[list[LeanBinder], str] | None:
             out.extend(expand_binder(hdr[pos + 1:end], _KIND_MAP[hdr[pos]]))
             pos = end + 1
         else:
-            # Consume bare binder chunk up to the next explicit/implicit group.
             stop = pos
             saw_colon = False
             while stop < n:

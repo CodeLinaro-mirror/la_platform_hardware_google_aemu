@@ -152,8 +152,6 @@ def invalidate_installed_stamp(
     """
     plugin_json_path = Path(dest_dir) / PLUGIN_JSON_NAME
     res = read_text_no_follow(plugin_json_path, fs)
-    # Regular files with corrupt UTF-8 bytes are safe to overwrite with a fresh
-    # invalidation sentinel; non-regular entries and I/O errors refuse early.
     if res.problem is not None and res.problem.code != "invalid_utf8":
         return res.problem
     if res.text is None and res.problem is None:
@@ -181,6 +179,27 @@ def invalidate_installed_stamp(
     return None
 
 
+def _mark_script_executable(
+    dst_file: Path,
+    spec: PluginBundleSpec,
+    fs: PluginBundleFs,
+) -> None:
+    """Marks `dst_file` executable, falling back to owner-only on x20."""
+    modes = (
+        (spec.executable_mode,)
+        if spec.owner_only_executable_mode == spec.executable_mode
+        else (spec.executable_mode, spec.owner_only_executable_mode)
+    )
+    for mode in modes:
+        try:
+            fs.chmod(dst_file, mode)
+            return
+        except OSError:
+            # x20 rejects group/other bits (EINVAL); Windows and non-POSIX
+            # filesystems may reject POSIX execute bits altogether.
+            continue
+
+
 def render_plugin_file(
     src_file: Path,
     dst_file: Path,
@@ -201,7 +220,6 @@ def render_plugin_file(
         rendered = _read_lf(src_file).replace("__EMU_DEV_CLI_BIN__", escaped)
         fs.write_text(dst_file, rendered)
     elif rel_posix == "mcp_config.json":
-        # Keep backslashes literal for Windows paths even when running on POSIX.
         use_posix = "\\" not in resolved_cli and os.name != "nt"
         parts = [
             token.strip("\"'")
@@ -235,11 +253,7 @@ def render_plugin_file(
     else:
         fs.copy2(src_file, dst_file)
     if dst_file.suffix == ".py":
-        try:
-            fs.chmod(dst_file, spec.executable_mode)
-        except OSError:
-            # Windows and non-POSIX filesystems may reject POSIX execute bits.
-            pass
+        _mark_script_executable(dst_file, spec, fs)
 
 
 def copy_plugin_tree(

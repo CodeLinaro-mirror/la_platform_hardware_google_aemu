@@ -1323,6 +1323,62 @@ a.bug-chip:hover {
   border: 1px solid #4a4060;
   font-weight: 600;
 }
+.slot-swarm-degraded {
+  background: rgba(146, 64, 14, 0.36);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.52);
+  font-weight: 700;
+}
+.slot-swarm-failed {
+  background: rgba(153, 27, 27, 0.42);
+  color: #fecaca;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  font-weight: 700;
+}
+.pg-formal-gate-slot:empty,
+.pg-formal-gate-banner-slot:empty {
+  display: none;
+}
+.formal-gate-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  border-radius: 6px;
+}
+.formal-gate-banner.is-degraded {
+  background: rgba(146, 64, 14, 0.28);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+.formal-gate-banner.is-failed {
+  background: rgba(153, 27, 27, 0.32);
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  color: #fecaca;
+}
+.formal-gate-meta {
+  font-family: var(--g-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.formal-gate-meta.is-block {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+.swarm-live-panel.formal-degraded {
+  border-color: rgba(251, 191, 36, 0.48);
+  background: #241f18;
+}
+.swarm-live-panel.formal-failed {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: #28191a;
+}
 .swarm-live-panel {
   margin: 10px 12px;
   border-radius: 6px;

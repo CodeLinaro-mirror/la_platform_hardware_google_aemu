@@ -47,7 +47,6 @@ REPO_SUBPATHS: Final[tuple[str, ...]] = (
     "external/qemu",
 )
 
-# Bazel repository aliases checked during lint via `BAZEL_REPO_DIRS`.
 LINTED_REPO_ALIASES: Final[tuple[str, ...]] = (
     "@goldfish//",
     "@aemu//",
@@ -380,7 +379,6 @@ def bazel_target_exists_in_build_file(
     if not target_name or target_name in ("all", "*"):
         return True
     if "name" not in build_text:
-        # Synthetic/stub BUILD file in unit tests without rule declarations.
         return True
     if f'"{target_name}"' in build_text or f"'{target_name}'" in build_text:
         return True

@@ -3,6 +3,7 @@
 import io
 import os
 import sys
+import tempfile
 import unittest
 
 SRC_DIR = os.path.join(
@@ -20,9 +21,7 @@ from commands.workflow import (
 class WorkflowCommandTest(unittest.TestCase):
 
     def test_exact_workflow_name_matching(self):
-        # Exact match succeeds
         self.assertIsNotNone(find_workflow_main("hello-world-example"))
-        # Non-matching variations are not normalized
         self.assertIsNone(find_workflow_main("hello_world_example"))
         self.assertIsNone(find_workflow_main("hello-world"))
         self.assertIsNone(find_workflow_main("hello"))
@@ -127,7 +126,6 @@ steps:
             old_env = os.environ.get("EMU_DEV_CLI_WORKFLOW_STATE_DIR")
             os.environ["EMU_DEV_CLI_WORKFLOW_STATE_DIR"] = state_dir
             try:
-                # 1. Missing arg exits with error
                 old_stderr = sys.stderr
                 sys.stderr = io.StringIO()
                 try:
@@ -137,7 +135,6 @@ steps:
                 finally:
                     sys.stderr = old_stderr
 
-                # 2. Providing arg succeeds and normalizes b/ prefix
                 old_stdout = sys.stdout
                 sys.stdout = io.StringIO()
                 try:
@@ -211,7 +208,6 @@ steps:
                     os.environ.pop("EMU_DEV_CLI_WORKFLOW_STATE_DIR", None)
 
 
-
     def test_sub_workflow_output_mapping_and_history(self):
         import tempfile
         from workflows.core.yaml_runner import (
@@ -225,7 +221,6 @@ steps:
             old_env = os.environ.get("EMU_DEV_CLI_WORKFLOW_STATE_DIR")
             os.environ["EMU_DEV_CLI_WORKFLOW_STATE_DIR"] = state_dir
             try:
-                # 1. Define child workflow
                 child_yaml = os.path.join(td, "child_wf.yaml")
                 with open(child_yaml, "w") as f:
                     f.write("""name: test-child
@@ -237,7 +232,6 @@ steps:
     prompt: Child step 0 prompt
     verifier_cmd: null
 """)
-                # 2. Define parent workflow
                 child_yaml_posix = child_yaml.replace("\\", "/")
                 parent_yaml = os.path.join(td, "parent_wf.yaml")
                 with open(parent_yaml, "w") as f:
@@ -450,7 +444,6 @@ steps:
                 self.assertEqual(st["state"], "WAITING_HUMAN")
                 self.assertEqual(st["step"], 0)
 
-                # Calling execute_workflow_step before approval keeps it at step 0 in WAITING_HUMAN without burning retries
                 old_stdout = sys.stdout
                 sys.stdout = io.StringIO()
                 try:
@@ -463,7 +456,6 @@ steps:
                 self.assertEqual(st["step"], 0)
                 self.assertEqual(st["retries"], 0)
 
-                # Now approve via approve_workflow_session and advance
                 old_stdout = sys.stdout
                 sys.stdout = io.StringIO()
                 try:
@@ -541,14 +533,11 @@ steps:
                     st = load_state_yaml(state_file)
                     self.assertEqual(st["metadata"].get("conversation_id"), "conv-test-1234")
 
-                    # Enter Step 0
                     execute_workflow_step(wf_yaml, s_id)
-                    # Pass Step 0 -> advance to Step 1
                     execute_workflow_step(wf_yaml, s_id)
                     st = load_state_yaml(state_file)
                     self.assertEqual(st["step"], 1)
 
-                    # Execute Step 1 verifier -> returns exit code 2 -> loops back to Step 0!
                     rc_loop = execute_workflow_step(wf_yaml, s_id)
                     loop_out = sys.stdout.getvalue()
                 finally:
@@ -562,7 +551,6 @@ steps:
                 self.assertEqual(st["iteration"], 1)
                 self.assertEqual(st["retries"], 0)
 
-                # Pass Step 0 again -> advance to Step 1 -> verifier returns 0 -> advance to Step 2 (DONE)
                 old_stdout = sys.stdout
                 sys.stdout = io.StringIO()
                 try:
@@ -575,7 +563,6 @@ steps:
                 self.assertEqual(st["state"], "DONE")
                 self.assertEqual(st["step"], 2)
 
-                # Now resume the completed session for a new review round without waking external process
                 ok, msg, info = resume_workflow_session(
                     state_id=s_id,
                     workflow_name="loop-wf",
@@ -611,6 +598,116 @@ steps:
                 )
             rc = run_workflow_main(script_path, ["--help"])
             self.assertEqual(rc, 0)
+
+    def test_scan_workflow_directories_handles_invalid_yaml_metadata(self):
+        from commands.workflow.discovery import scan_workflow_directories
+
+        default_desc = "Automated development workflow"
+        with tempfile.TemporaryDirectory() as td:
+            null_desc_dir = os.path.join(td, "null_desc_wf")
+            os.makedirs(null_desc_dir)
+            null_yaml = os.path.join(null_desc_dir, "workflow.yaml")
+            with open(null_yaml, "w", encoding="utf-8") as fh:
+                fh.write("name: custom-null-desc-wf\ndescription: null\n")
+
+            list_root_dir = os.path.join(td, "list_root_wf")
+            os.makedirs(list_root_dir)
+            list_yaml = os.path.join(list_root_dir, "workflow.yaml")
+            with open(list_yaml, "w", encoding="utf-8") as fh:
+                fh.write("- not-a-mapping\n")
+
+            bad_name_dir = os.path.join(td, "non_str_name_wf")
+            os.makedirs(bad_name_dir)
+            bad_name_yaml = os.path.join(bad_name_dir, "workflow.yaml")
+            with open(bad_name_yaml, "w", encoding="utf-8") as fh:
+                fh.write("name: 123\ndescription: Valid **desc**\n")
+
+            blank_dir = os.path.join(td, "blank_meta_wf")
+            os.makedirs(blank_dir)
+            blank_yaml = os.path.join(blank_dir, "workflow.yaml")
+            with open(blank_yaml, "w", encoding="utf-8") as fh:
+                fh.write('name: "   "\ndescription: "  **  "\n')
+
+            script_dir = os.path.join(td, "script_punct_wf")
+            os.makedirs(script_dir)
+            with open(os.path.join(script_dir, "main.py"), "w", encoding="utf-8") as fh:
+                fh.write("pass\n")
+            with open(os.path.join(script_dir, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("# Title\n\n***\nActual **summary** line\n")
+
+            empty_readme_dir = os.path.join(td, "script_empty_readme_wf")
+            os.makedirs(empty_readme_dir)
+            with open(os.path.join(empty_readme_dir, "main.py"), "w", encoding="utf-8") as fh:
+                fh.write("pass\n")
+            with open(
+                os.path.join(empty_readme_dir, "README.md"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write("# Title\n___\n")
+
+            catalog = scan_workflow_directories([td])
+            self.assertIn("custom-null-desc-wf", catalog)
+            self.assertNotIn("null-desc-wf", catalog)
+            self.assertEqual(catalog["custom-null-desc-wf"]["description"], default_desc)
+            self.assertIn("list-root-wf", catalog)
+            self.assertEqual(catalog["list-root-wf"]["description"], default_desc)
+            self.assertIn("non-str-name-wf", catalog)
+            self.assertEqual(catalog["non-str-name-wf"]["description"], "Valid desc")
+            self.assertIn("blank-meta-wf", catalog)
+            self.assertEqual(catalog["blank-meta-wf"]["description"], default_desc)
+            self.assertEqual(
+                catalog["script-punct-wf"]["description"], "Actual summary line"
+            )
+            self.assertEqual(
+                catalog["script-empty-readme-wf"]["description"], default_desc
+            )
+
+    def test_scan_workflow_directories_logs_bad_yaml_and_handles_invalid_utf8_and_unicode(self):
+        """Verifies malformed/non-mapping YAML warnings, bad UTF-8 READMEs, and Unicode paths."""
+        from commands.workflow.discovery import _DEFAULT_WORKFLOW_DESC, scan_workflow_directories
+
+        with tempfile.TemporaryDirectory() as td:
+            syntax_dir = os.path.join(td, "bad_syntax_wf")
+            os.makedirs(syntax_dir)
+            with open(os.path.join(syntax_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("name: [unterminated\n")
+
+            list_dir = os.path.join(td, "list_warn_wf")
+            os.makedirs(list_dir)
+            with open(os.path.join(list_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("- item1\n")
+
+            bad_desc_dir = os.path.join(td, "bad_desc_wf")
+            os.makedirs(bad_desc_dir)
+            with open(os.path.join(bad_desc_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("name: 99\ndescription: 123\n")
+
+            bad_utf8_dir = os.path.join(td, "bad_utf8_readme_wf")
+            os.makedirs(bad_utf8_dir)
+            with open(os.path.join(bad_utf8_dir, "main.py"), "w", encoding="utf-8") as fh:
+                fh.write("pass\n")
+            with open(os.path.join(bad_utf8_dir, "README.md"), "wb") as fh:
+                fh.write(b"# Header\n\xff\xfe invalid utf8\n")
+
+            uni_dir = os.path.join(td, "wf_测试_🚀")
+            os.makedirs(uni_dir)
+            with open(os.path.join(uni_dir, "workflow.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("name: flujo-café-🚀\ndescription: Resumen **中文**\n")
+
+            with self.assertLogs("commands.workflow.discovery", level="WARNING") as logs:
+                catalog = scan_workflow_directories([td])
+
+            joined_logs = "\n".join(logs.output)
+            self.assertIn("bad_syntax_wf", joined_logs)
+            self.assertIn("list_warn_wf", joined_logs)
+            self.assertIn("got list", joined_logs)
+            self.assertIn("field 'description' must be a string", joined_logs)
+            self.assertIn("field 'name' must be a string", joined_logs)
+
+            self.assertEqual(catalog["bad-syntax-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["list-warn-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["bad-desc-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["bad-utf8-readme-wf"]["description"], _DEFAULT_WORKFLOW_DESC)
+            self.assertEqual(catalog["flujo-café-🚀"]["description"], "Resumen 中文")
 
 
 class FormalWorkflowSpecsTest(unittest.TestCase):
@@ -717,7 +814,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         self.assertIsNone(sc_spec["steps"][-1].get("verifier_cmd"))
         self.assertIsNone(lean_spec["steps"][-1].get("verifier_cmd"))
 
-        # Interactive exit-0 steps must omit unreachable `max_retries`.
         for label, spec in (
             ("statechart-audit", sc_spec),
             ("lean-invariant-check", lean_spec),
@@ -735,7 +831,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
             self.assertIn("--mode=verify-report", step2_cmd)
             self.assertEqual(spec["steps"][2].get("max_retries"), 3)
 
-        # No broken verifier invocations referencing missing `emu-dev-cli formal`.
         for label, spec in (
             ("statechart-audit", sc_spec),
             ("lean-invariant-check", lean_spec),
@@ -749,7 +844,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                     "formal ", flat, msg=f"{label} step verifier uses missing CLI"
                 )
 
-        # Validate hygiene (no google3/depot paths, no UseZGC, no tabs).
         for path in (sc_path, lean_path):
             with open(path, "r", encoding="utf-8") as fh:
                 raw = fh.read()
@@ -764,7 +858,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         self.assertIn("UseParallelGC", sc_raw)
         self.assertIn(".tla", sc_raw)
 
-        # lean-invariant-check must require a concrete --witness on quantified k >= 1 theorems.
         lean_args = {a["name"]: a for a in lean_spec.get("args", [])}
         self.assertIn("witness", lean_args)
         with open(lean_path, "r", encoding="utf-8") as fh:
@@ -830,7 +923,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
 
                     out_buf = io.StringIO()
                     err_buf = io.StringIO()
-                    # Step 0 prompt -> Step 0 pass -> Step 1 pass -> Step 2 entered.
                     self.assertEqual(
                         execute_workflow_step(
                             spec_path, sid, output_stream=out_buf, error_stream=err_buf
@@ -851,14 +943,12 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                     )
                     self.assertEqual(load_state_yaml(sf)["step"], 2)
 
-                    # Step 2 fails when report file is missing.
                     self.assertEqual(
                         execute_workflow_step(
                             spec_path, sid, output_stream=out_buf, error_stream=err_buf
                         ),
                         1,
                     )
-                    # Step 2 fails on symlink and emits a distinct symlink message.
                     real_target = os.path.join(td, "outside.md")
                     with open(real_target, "w", encoding="utf-8") as fh:
                         fh.write("# Outside\n")
@@ -873,7 +963,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                     self.assertIn("symlink", err_sym.getvalue().lower())
                     os.unlink(report_file)
 
-                    # Step 2 passes once a non-empty regular report file exists.
                     with open(report_file, "w", encoding="utf-8") as fh:
                         fh.write("# Formal Audit Report 🚀\n")
                     self.assertEqual(
@@ -972,7 +1061,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                 os.mkfifo(fifo)
                 self.assertIn("non-regular", (fwh.verify_report_file(fifo) or "").lower())
 
-            # Multibyte UTF-8 boundary scanning cases at `max_scan_bytes`.
             split_ok = base / "split.md"
             split_ok.write_bytes(b"a" * 3 + "🚀".encode("utf-8") + b"\n")
             self.assertIsNone(fwh.verify_report_file(split_ok, max_scan_bytes=5))
@@ -1036,7 +1124,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                             split_ok, max_scan_bytes=bad_limit
                         )
 
-            # Simulate symlink swap race caught by `os.open(..., O_NOFOLLOW)`.
             reg = base / "race.md"
             reg.write_text("# Valid\n", encoding="utf-8")
             orig_open = os.open
@@ -1049,7 +1136,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
             with mock.patch("os.open", side_effect=_eloop_open):
                 self.assertIn("symlink", (fwh.verify_report_file(reg) or "").lower())
 
-            # CLI entrypoint `main` returns 0 on valid report / formal-dir and 1 on errors.
             ok_out = io.StringIO()
             with mock.patch("sys.stdout", ok_out):
                 rc_dir = fwh.main([
@@ -1085,7 +1171,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         from unittest import mock
         from workflows.common import formal_workflow_helper as fwh
 
-        # Descriptive ValueError diagnostics for slug, workflow, and state-id.
         with self.assertRaises(ValueError) as wf_ctx:
             fwh.resolve_formal_dir("bad/wf!", "audit", "s1")
         self.assertIn("bad/wf!", str(wf_ctx.exception))
@@ -1107,7 +1192,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         self.assertIn("128", str(byte_ctx.exception))
         self.assertIn("129", str(byte_ctx.exception))
 
-        # Empty, whitespace, NUL, newline, and placeholder `home_dir` rejected.
         for bad_home in (
             "",
             "   ",
@@ -1124,7 +1208,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                         home_dir=bad_home,
                     )
 
-        # Unset HOME (`Path.home()` raises RuntimeError) handled cleanly by `main()`.
         err_home = io.StringIO()
         with (
             mock.patch.object(
@@ -1141,8 +1224,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("no home dir", err_home.getvalue())
 
-        # Symlinked ~/.cache itself is allowed, while symlinks at `formal`,
-        # `base`, or `target` are rejected.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             outside = root / "outside"
@@ -1166,7 +1247,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                 / "audit-abc1",
             )
 
-            # Symlink at `emu-dev-cli` cache dir.
             h_cli = root / "home_sym_cli"
             (h_cli / ".cache").mkdir(parents=True)
             os.symlink(outside, h_cli / ".cache" / "emu-dev-cli")
@@ -1176,7 +1256,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                 )
             self.assertIn("symlink", str(sym_c.exception).lower())
 
-            # Symlink at `formal`.
             h_formal = root / "home_sym_formal"
             (h_formal / ".cache" / "emu-dev-cli").mkdir(parents=True)
             os.symlink(outside, h_formal / ".cache" / "emu-dev-cli" / "formal")
@@ -1186,7 +1265,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                 )
             self.assertIn("symlink", str(sym_f.exception).lower())
 
-            # Symlink at `base` (<workflow>).
             h_base = root / "home_sym_base"
             (h_base / ".cache" / "emu-dev-cli" / "formal").mkdir(parents=True)
             os.symlink(
@@ -1203,7 +1281,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
                 )
             self.assertIn("symlink", str(sym_b.exception).lower())
 
-            # Dangling symlink at `target` (<slug>-<state-id>).
             h_tgt = root / "home_sym_target"
             wf_dir = (
                 h_tgt
@@ -1237,7 +1314,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         self.assertNotIn("TODO: Add test execution verification", raw)
         self.assertNotIn("test verification TODO", raw)
 
-        # Verify build_cmd_args preserves single-token `=`-joined quoting on init command.
         init_ctx = {
             "workflow_dir": "/wf",
             "cache-dir": "/tmp/my cache",
@@ -1249,7 +1325,6 @@ class FormalWorkflowSpecsTest(unittest.TestCase):
         self.assertIn("--state-id=-abc123", init_argv)
         self.assertIn(f"--test-cmd={init_ctx['test-cmd']}", init_argv)
 
-        # Verify build_cmd_args preserves single-token quoting on Step 1 and Step 3 verifiers.
         ctx = {
             "workflow_dir": "/wf",
             "repo-root": "/repo",

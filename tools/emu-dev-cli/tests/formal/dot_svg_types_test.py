@@ -145,7 +145,6 @@ class DotSvgTypesTest(unittest.TestCase):
         flat = [nid for layer in layers for nid in layer]
         self.assertEqual(set(flat), {"a", "b", "c", "d", "e"})
 
-        # Graph without initial_ids seeds from zero-in-degree roots.
         dag = types.DotGraph(
             nodes=(types.DotNode("x", "x"), types.DotNode("y", "y")),
             edges=(types.DotEdge("x", "y"),),

@@ -278,7 +278,6 @@ def _sample_win32_process_health(pid: int) -> Optional[HostProcessSample]:
             ctypes.byref(k_time),
             ctypes.byref(u_time),
         ):
-            # FILETIME is in 100ns units; 1 tick at 100Hz = 10,000,000ns = 100,000 * 100ns
             k_100ns = (k_time.dwHighDateTime << 32) | k_time.dwLowDateTime
             u_100ns = (u_time.dwHighDateTime << 32) | u_time.dwLowDateTime
             stime_ticks = int(k_100ns // 100_000)
@@ -442,7 +441,6 @@ def inspect_guest_health(
     """Checks ADB reachability, `system_server` PID, and new DropBox crash/ANR entries."""
     boot_val = adb.getprop("sys.boot_completed", timeout=timeout)
     if boot_val != "1":
-        # Retry once after a short wait-for-device in case of transient ADB hiccup
         wait_res = adb.wait_for_device(timeout=8.0)
         if not wait_res.ok:
             return GuestHealthSnapshot(adb_ok=False, boot_completed=False)

@@ -203,7 +203,6 @@ __SIDEBAR_CSS__
 
     .btn:hover { background: var(--surface-subtle); }
 
-    /* Platform Tabs Bar */
     .platform-bar {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
@@ -260,7 +259,6 @@ __SIDEBAR_CSS__
       color: var(--primary);
     }
 
-    /* Variant Switcher */
     .suite-switcher {
       display: none;
       align-items: center;
@@ -324,7 +322,6 @@ __SIDEBAR_CSS__
       color: var(--primary);
     }
 
-    /* Main Container */
     .container {
       max-width: 1400px;
       margin: 0 auto;
@@ -376,7 +373,6 @@ __SIDEBAR_CSS__
       border: 1px solid var(--border);
     }
 
-    /* Summary Cards */
     .summary-strip {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -439,7 +435,6 @@ __SIDEBAR_CSS__
       flex-wrap: wrap;
     }
 
-    /* Badges */
     .badge {
       display: inline-flex;
       align-items: center;
@@ -458,7 +453,6 @@ __SIDEBAR_CSS__
     .badge-neutral { background: var(--surface-subtle); color: var(--text-muted); }
     .badge-blue { background: var(--primary-soft); color: var(--primary); }
 
-    /* Trend Chart Card */
     .chart-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -510,7 +504,6 @@ __SIDEBAR_CSS__
       overflow-x: auto;
     }
 
-    /* Trust / Provenance Card */
     .trust-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -665,7 +658,6 @@ __SIDEBAR_CSS__
       background: var(--primary-soft);
     }
 
-    /* Compare Table Card */
     .compare-card, .tree-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -957,7 +949,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
   </nav>
 
   <main class="container">
-    <!-- Compare All View -->
     <div id="compare-view">
       <div class="section-header">
         <div class="section-title-group">
@@ -995,7 +986,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         <div id="compare-chart-wrap" class="svg-wrap"></div>
       </section>
 
-      <!-- Android Device Hub Pack Section (studio-main) -->
       <div id="studio-compare-section" style="display: none; margin-top: 28px;">
         <div class="section-header">
           <div class="section-title-group">
@@ -1034,7 +1024,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       </div>
     </div>
 
-    <!-- Single Branch View -->
     <div id="branch-view" style="display: none;">
       <div id="section-header" class="section-header">
         <div class="section-title-group">
@@ -1219,6 +1208,14 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       const vObj = pObj.variants?.[variantKey]
         || (variantKey === 'sdk' ? pObj.variants?.sdk : null);
       return vObj && vObj.status === 'ready' ? vObj : null;
+    }
+
+    function getEffectiveVariant(platObj) {
+      const selectedVar = getActiveVariant(state.platform);
+      const hasSelectedVar = Boolean(
+        platObj?.variants && Object.prototype.hasOwnProperty.call(platObj.variants, selectedVar)
+      );
+      return hasSelectedVar ? selectedVar : 'sdk';
     }
 
     function buildTree(files, compact) {
@@ -1412,7 +1409,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         }
       }
 
-      // X-axis build labels from longest series
       const longest = validSeries.reduce((a, b) => (a.points.length >= b.points.length ? a : b));
       let xLabels = '';
       if (longest.points.length > 0) {
@@ -1459,7 +1455,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         { platId: 'windows_x64', variant: 'sdk', label: 'Windows x64' },
       ];
 
-      // Top summary cards for the 3 shared SDK platforms
       const sharedPlats = [
         { id: 'linux_x64', title: 'Linux x64 SDK Zip' },
         { id: 'mac_aarch64', title: 'macOS ARM64 SDK Zip' },
@@ -1529,7 +1524,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         `;
       }).join('');
 
-      // Render multi-series chart for the main SDK zips
       const chartSeries = [
         { label: 'next Linux x64', color: '#1a73e8', points: getVariantObj('emu-main-next', 'linux_x64', 'sdk')?.history || [] },
         { label: 'dev Linux x64', color: '#93c5fd', points: getVariantObj('emu-main-dev', 'linux_x64', 'sdk')?.history || [] },
@@ -1545,7 +1539,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         .join('');
       document.getElementById('compare-chart-wrap').innerHTML = renderLineChartSvg(chartSeries, 240);
 
-      // Render studio-main (Android Device Hub Pack) compare section if available
       const studioBranch = DIST_DATA.branches?.['studio-main'];
       const studioSection = document.getElementById('studio-compare-section');
       if (studioBranch && studioSection) {
@@ -1653,7 +1646,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         ? 'emu-main-dev'
         : (state.branch === 'emu-main-dev' ? 'emu-main-next' : null);
 
-      // Render platform tabs
       const tabsHtml = DIST_DATA.platforms_order.map(p => {
         const pObj = branchObj?.platforms?.[p.id];
         const isActive = state.platform === p.id;
@@ -1673,7 +1665,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       }).join('');
       document.getElementById('platform-tabs').innerHTML = tabsHtml;
 
-      // Render variant switcher if >1 variant exists on this platform
       const platObj = branchObj?.platforms?.[state.platform];
       const varSwitcher = document.getElementById('variant-switcher');
       const varPills = document.getElementById('variant-pills-container');
@@ -1712,11 +1703,7 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         return;
       }
 
-      const selectedVar = getActiveVariant(state.platform);
-      const hasSelectedVar = Boolean(
-        platObj.variants && Object.prototype.hasOwnProperty.call(platObj.variants, selectedVar)
-      );
-      const activeVar = hasSelectedVar ? selectedVar : 'sdk';
+      const activeVar = getEffectiveVariant(platObj);
       const rawVObj = platObj.variants?.[activeVar] || null;
       if (!rawVObj || rawVObj.status !== 'ready') {
         const buildBadge = document.getElementById('build-badge');
@@ -1739,19 +1726,16 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       document.getElementById('tree-content').style.display = 'block';
       document.getElementById('empty-state').style.display = 'none';
 
-      // Top bar build badge
       const buildBadge = document.getElementById('build-badge');
       buildBadge.textContent = `go/ab #${vObj.build_id}`;
       buildBadge.href = `http://go/ab/${vObj.build_id}`;
 
-      // Section header
       document.getElementById('section-title').textContent = vObj.trust?.heading || vObj.zip_name;
       const stageBadge = document.getElementById('section-stage-badge');
       stageBadge.textContent = vObj.trust?.stage_badge || '';
       stageBadge.href = vObj.trust?.artifact_url || '#';
       document.getElementById('section-summary-badge').textContent = `${branchObj.ab_branch} • ${vObj.target}`;
 
-      // Summary card 1: Zip Download Size
       document.getElementById('tot-zip-bytes').textContent = `${fmtNum(vObj.zip_bytes)} bytes (${fmtMiB(vObj.zip_bytes)})`;
       document.getElementById('tot-zip-val').textContent = fmtBytes(vObj.zip_bytes);
 
@@ -1766,13 +1750,11 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       }
       document.getElementById('tot-zip-sub').innerHTML = zipSubParts.join(' ');
 
-      // Summary card 2: Extracted Disk Size
       const ratioPct = vObj.uncompressed_sum > 0 ? ((vObj.compressed_sum / vObj.uncompressed_sum) * 100).toFixed(1) : '0.0';
       document.getElementById('tot-uncomp-bytes').textContent = `${fmtNum(vObj.uncompressed_sum)} bytes`;
       document.getElementById('tot-uncomp-val').textContent = fmtBytes(vObj.uncompressed_sum);
       document.getElementById('tot-uncomp-sub').innerHTML = `<span class="badge badge-neutral">${ratioPct}% compressed/extracted ratio</span>`;
 
-      // Build tree & find top folder
       const root = getTreeRoot(state.branch, state.platform, activeVar, vObj.files || []);
       let topFolder = null;
       const emuDir = root.children.get('emulator') || root;
@@ -1795,7 +1777,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         document.getElementById('tot-top-dir-sub').textContent = '';
       }
 
-      // Historical chart for this platform (with other branch overlay if available)
       const platLabel = DIST_DATA.platforms_order.find(p => p.id === state.platform)?.label || state.platform;
       document.getElementById('trend-title').textContent = `Historical ${platLabel} (${vObj.label}) Zip Size Trend`;
       const trendColor = state.branch === 'emu-main-next'
@@ -1820,7 +1801,6 @@ __SIDEBAR_TOGGLE_BTN_HTML__
       `).join('');
       document.getElementById('trend-svg-wrap').innerHTML = renderLineChartSvg(trendSeries, 210);
 
-      // Trust section
       document.getElementById('trust-command').textContent = vObj.trust?.command || '';
       document.getElementById('trust-notes').innerHTML = (vObj.trust?.notes || []).map(n => {
         const linkHtml = n.url ? ` <a href="${escHtml(n.url)}" target="_blank" rel="noopener">View source ↗</a>` : '';
@@ -1839,13 +1819,11 @@ __SIDEBAR_TOGGLE_BTN_HTML__
         `;
       }).join('');
 
-      // Sort indicators
       for (const k of ['name', 'comp', 'uncomp', 'ratio']) {
         const el = document.getElementById(`sort-${k}`);
         el.textContent = state.sortKey === k ? (state.sortDir === 'asc' ? '▲' : '▼') : '';
       }
 
-      // Render expandable tree rows
       const q = state.filter.trim().toLowerCase();
       const rows = [];
       function walk(node, depth) {
@@ -1951,9 +1929,11 @@ __SIDEBAR_TOGGLE_BTN_HTML__
     }
 
     function expandAll() {
-      const vObj = getVariantObj(state.branch, state.platform, getActiveVariant(state.platform));
+      const platObj = DIST_DATA.branches[state.branch]?.platforms?.[state.platform];
+      const activeVar = getEffectiveVariant(platObj);
+      const vObj = getVariantObj(state.branch, state.platform, activeVar);
       if (!vObj) return;
-      const root = getTreeRoot(state.branch, state.platform, getActiveVariant(state.platform), vObj.files || []);
+      const root = getTreeRoot(state.branch, state.platform, activeVar, vObj.files || []);
       function addAll(n) {
         if (n.isDir) {
           if (n.path) state.expanded.add(n.path);

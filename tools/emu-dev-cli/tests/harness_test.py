@@ -15,12 +15,16 @@
 
 """Unit tests for the Android Emulator Custom Agent Harness (`emu-dev-cli harness`)."""
 
+import contextlib
+import errno
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import tempfile
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Iterator, Tuple
 import unittest
 from unittest import mock
 import yaml
@@ -42,6 +46,7 @@ from commands.harness.guardrails import (
 from commands.harness.ledger import SessionLedgerStore
 from commands.harness.mcp_server import handle_mcp_jsonrpc_request
 from commands.harness.plugin_installer import (
+    PLUGIN_EXECUTABLE_MODE,
     get_harness_plugin_status,
     install_harness_plugin,
     resolve_bundled_plugin_source_dir,
@@ -49,6 +54,7 @@ from commands.harness.plugin_installer import (
 )
 from commands.harness.presets import list_harness_presets
 from core.actor_policy import ActorKind, ActorPolicy, StateGateMode
+from install.plugin_bundle_stamp import PLUGIN_OWNER_ONLY_EXECUTABLE_MODE
 
 
 class HarnessGuardrailTest(unittest.TestCase):
@@ -122,9 +128,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # Under AMBIGUOUS or explicitly locked HUMAN (AEMU_DISABLE_REMOTE_MUTATION=1),
-        # ALL mutating Gerrit CLIs and non-GET/HEAD REST calls are blocked even with
-        # --notify=OWNER.
         for pol in (locked_human, ambiguous_policy):
             for cmd in (
                 "gerrit vote 43134925 Code-Review=1",
@@ -138,9 +141,6 @@ class HarnessGuardrailTest(unittest.TestCase):
                 self.assertIsNotNone(verdict, msg=f"{pol.actor_kind}: {cmd}")
                 self.assertFalse(verdict[0], msg=cmd)  # type: ignore[index]
 
-        # Under verified interactive HUMAN (can_review_gerrit=True) and
-        # AUTONOMOUS_AGENT (can_mutate_remote=True), unsafe commands and missing
-        # notify=OWNER remain blocked while compliant review/reply calls pass.
         cases = (
             ("gerrit vote 43134925 Code-Review=1", False),
             ("gerrit comments publish 43134925", False),
@@ -360,7 +360,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             "}\n"
         )
 
-        # The raw reactor is allowed, and the applied edit's result carries the advice.
         pre, post = self._file_edit_hooks(
             conv_id, "write_file", {"Path": battery_cc, "Content": raw_reactor}
         )
@@ -373,7 +372,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertIn("emulator/plugin/grpc/AGENTS.md", advisory)
         self.assertNotIn("Blocked by", advisory)
 
-        # Several legacy sites in one edit yield one note with one line per pattern.
         pre, post = self._file_edit_hooks(
             conv_id,
             "edit_file",
@@ -399,7 +397,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertEqual(ledger["stats"]["code_advisories"], 2)
         self.assertEqual(ledger["stats"]["guardrails_blocked"], 0)
 
-        # Code that already uses grpc_utils, a failed edit, and grpc_utils itself get no advice.
         valid_header = (
             "template <typename Reactor = ::grpc::ServerWriteReactor<SystemState>>\n"
             "using SystemStateWriter = ::android::emulation::control::StateStreamWriter<\n"
@@ -456,7 +453,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertIn("'absl::MutexLock clip_lock(&clip_mutex_);'", advisory)
         self.assertIn("Prefer the reference form: 'absl::MutexLock clip_lock(clip_mutex_);'", advisory)
 
-        # A whole-file write over many legacy locks yields one line, not one per site.
         legacy_file = "".join(
             f"void F{i}() {{ absl::MutexLock lock(&mu_{i}); }}\n" for i in range(40)
         )
@@ -467,7 +463,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertEqual(advisory.count("\n  * "), 1)
         self.assertIn("'void F0() { absl::MutexLock lock(&mu_0); }' (+39 more)", advisory)
 
-        # gRPC and MutexLock advice on one edit share a single note.
         _, post = self._file_edit_hooks(
             conv_id,
             "edit_file",
@@ -522,8 +517,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         for case, content in no_advice.items():
             self.assertEqual(absl_mutex_lock_advisories(goldfish_cc, content), [], msg=case)
 
-        # emu-main-dev builds external/qemu and aemu against Abseil LTS 20240116, which
-        # has no `Mutex&` constructors, so the pointer form gets no advice there.
         for path in (
             "/work/emulator/external/qemu/android/android-emu/android/console.cpp",
             "/work/emulator/hardware/google/aemu/base/include/aemu/base/events/EventWaiter.h",
@@ -541,7 +534,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         (goldfish / "MODULE.bazel").write_text("# Placeholder.\n", encoding="utf-8")
         source = str(goldfish / "emulator" / "libs" / "lock.cc")
 
-        # goldfish emu-36-3-release and emu-36-4-release pin Abseil 20250512.1.
         (workspace / "MODULE.bazel").write_text(
             'bazel_dep(name = "abseil-cpp", version = "20250512.1")\n', encoding="utf-8"
         )
@@ -554,7 +546,6 @@ class HarnessGuardrailTest(unittest.TestCase):
 
     def test_pre_invocation_injects_grpc_playbook_context_when_working_in_grpc_plugin(self) -> None:
         conv_id = "conv-grpc-pre-inv"
-        # 1. Unrelated workspace/prompt returns empty dict when no workflow/emulator is active
         unrelated = dispatch_hook_event(
             HookEvent.PRE_INVOCATION.value,
             {
@@ -567,7 +558,6 @@ class HarnessGuardrailTest(unittest.TestCase):
         )
         self.assertEqual(unrelated, {})
 
-        # 2. Prompt or activeFile under emulator/plugin/grpc injects gRPC playbook context
         grpc_inv = dispatch_hook_event(
             HookEvent.PRE_INVOCATION.value,
             {
@@ -600,8 +590,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             state_gate_mode=StateGateMode.ENFORCE,
         )
 
-        # Under AMBIGUOUS or explicitly locked HUMAN, gerrit comments publish is
-        # denied before rewriting and never auto-injected with --notify=OWNER.
         for deny_pol in (locked_human, ambiguous_policy):
             denied_out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -618,8 +606,6 @@ class HarnessGuardrailTest(unittest.TestCase):
             self.assertEqual(denied_out["decision"], HookDecision.DENY.value)
             self.assertNotIn("overwrite", denied_out)
 
-        # Under HUMAN and AUTONOMOUS_AGENT, post-guardrail rewrite injects
-        # --notify=OWNER.
         for allow_pol in (human_policy, auto_policy):
             gerrit_out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -686,6 +672,29 @@ class HarnessGuardrailTest(unittest.TestCase):
         self.assertEqual(ledger["stats"]["diagnostics_injected"], 1)
 
 
+# Sidecar entry points that `install_harness_plugin` marks executable.
+SIDECAR_SCRIPT_RELPATHS: Tuple[str, ...] = (
+    "sidecars/aemu_harness_ui/server.py",
+    "sidecars/aemu_gerrit_ui/server.py",
+)
+# The x20-backed `~/.gemini/config` of an Otto capsule only accepts these modes.
+OWNER_ONLY_MODES = frozenset({0o600, 0o700})
+
+
+@contextlib.contextmanager
+def owner_only_filesystem() -> Iterator[None]:
+    """Makes `os.chmod` fail with EINVAL for modes with group/other bits, like x20."""
+    real_chmod = os.chmod
+
+    def owner_only_chmod(path: Any, mode: int, **kwargs: Any) -> None:
+        if mode not in OWNER_ONLY_MODES:
+            raise OSError(errno.EINVAL, "Invalid argument", os.fspath(path))
+        real_chmod(path, mode, **kwargs)
+
+    with mock.patch("os.chmod", side_effect=owner_only_chmod):
+        yield
+
+
 class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
     """Tests plugin installation, status verification, and sidecar state helpers."""
 
@@ -747,6 +756,141 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         uninstall_report = uninstall_harness_plugin(target_dir=target_plugin_dir)
         self.assertTrue(uninstall_report["removed"])
         self.assertFalse(target_plugin_dir.exists())
+
+    def test_install_harness_plugin_on_owner_only_filesystem(self) -> None:
+        target_plugin_dir = self.base_path / "config_测试_🚀_é" / "plugins" / "aemu-harness"
+        with owner_only_filesystem():
+            report = install_harness_plugin(
+                target_dir=target_plugin_dir,
+                cli_command="/custom/bin/emu-dev-cli",
+            )
+        self.assertTrue(report["installed"], msg=str(report))
+        status = get_harness_plugin_status(target_dir=target_plugin_dir)
+        self.assertEqual(status["missing_files"], [])
+        if os.name == "posix":
+            for rel in SIDECAR_SCRIPT_RELPATHS:
+                mode = stat.S_IMODE((target_plugin_dir / rel).stat().st_mode)
+                self.assertEqual(mode, PLUGIN_OWNER_ONLY_EXECUTABLE_MODE, msg=rel)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks and fchmod")
+    def test_harness_and_init_with_symlinked_x20_gemini_config(self) -> None:
+        from commands.init_cmd import run_init
+
+        home_dir = self.base_path / "home_otto"
+        x20_config = self.base_path / "x20_store" / "otto" / ".gemini" / "config"
+        x20_config.mkdir(parents=True, mode=0o700)
+        (home_dir / ".gemini").mkdir(parents=True, mode=0o700)
+        os.symlink(str(x20_config), str(home_dir / ".gemini" / "config"))
+
+        real_chmod = os.chmod
+        real_fchmod = os.fchmod
+
+        def _x20_chmod(path: Any, mode: int, **kwargs: Any) -> None:
+            if mode not in OWNER_ONLY_MODES:
+                raise OSError(errno.EINVAL, "Invalid argument", os.fspath(path))
+            real_chmod(path, mode, **kwargs)
+
+        def _x20_fchmod(fd: int, mode: int) -> None:
+            if (mode & 0o077) != 0:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            real_fchmod(fd, mode)
+
+        with mock.patch.dict(os.environ, {"HOME": str(home_dir)}), \
+             mock.patch("os.chmod", side_effect=_x20_chmod), \
+             mock.patch("os.fchmod", side_effect=_x20_fchmod):
+            report = install_harness_plugin(cli_command="/custom/bin/emu-dev-cli")
+            self.assertTrue(report["installed"], msg=str(report))
+            plugin_in_x20 = x20_config / "plugins" / "aemu-harness"
+            self.assertTrue((plugin_in_x20 / "plugin.json").is_file())
+            self.assertTrue((x20_config / "config.json").is_file())
+            for rel in SIDECAR_SCRIPT_RELPATHS:
+                mode = stat.S_IMODE((plugin_in_x20 / rel).stat().st_mode)
+                self.assertEqual(mode, PLUGIN_OWNER_ONLY_EXECUTABLE_MODE, msg=rel)
+
+            status = get_harness_plugin_status()
+            self.assertTrue(status["installed"], msg=str(status))
+            self.assertEqual(status["missing_files"], [])
+            self.assertEqual(status["refresh_due"], "not_due")
+
+            uninst = uninstall_harness_plugin()
+            self.assertTrue(uninst["removed"], msg=str(uninst))
+            self.assertFalse(plugin_in_x20.exists())
+            self.assertTrue((home_dir / ".gemini" / "config").is_symlink())
+
+            # `emu-dev-cli init` writes SKILL.md and installs aemu-harness through symlink.
+            with mock.patch(
+                "commands.init_cmd.load_config",
+                return_value={"source_directories": [{"path": str(self.base_path)}]},
+            ):
+                init_res = run_init(mock.MagicMock(json=True, pstack_skills=None))
+            self.assertEqual(init_res.exit_code, 0, msg=str(init_res))
+            self.assertTrue(
+                (x20_config / "skills" / "emu_dev_cli" / "SKILL.md").is_file()
+            )
+            self.assertTrue(
+                (home_dir / ".gemini" / "skills" / "emu_dev_cli" / "SKILL.md").is_file()
+            )
+            self.assertTrue((plugin_in_x20 / "plugin.json").is_file())
+
+    def test_install_harness_plugin_ignores_source_file_modes(self) -> None:
+        source_plugin_dir = self.base_path / "bundle"
+        readme = source_plugin_dir / "README.md"
+        rule = source_plugin_dir / "rules" / "AGENTS.md"
+        logo = source_plugin_dir / "assets" / "logo.svg"
+        manifest = source_plugin_dir / "plugin.json"
+        rule.parent.mkdir(parents=True)
+        logo.parent.mkdir(parents=True)
+        readme.write_text("# README 测试_🚀_é\n", encoding="utf-8")
+        rule.write_text("# 测试_🚀_é\n", encoding="utf-8")
+        logo.write_text("<svg></svg>\n", encoding="utf-8")
+        manifest.write_text('{"name": "aemu-harness", "version": "0.1.1"}\n', encoding="utf-8")
+        copied_sources = (readme, rule, logo)
+        for source_file in (*copied_sources, manifest):
+            os.chmod(source_file, 0o644)
+        target_plugin_dir = self.base_path / "plugins" / "aemu-harness"
+
+        with owner_only_filesystem():
+            # What `harness install` hit on x20 while it still used `shutil.copy2`.
+            with self.assertRaises(OSError) as copy2_failure:
+                shutil.copy2(readme, self.base_path / "copy2_probe.md")
+            self.assertEqual(copy2_failure.exception.errno, errno.EINVAL)
+            report = install_harness_plugin(
+                target_dir=target_plugin_dir,
+                source_plugin_dir=source_plugin_dir,
+                cli_command="/custom/bin/emu-dev-cli",
+            )
+
+        self.assertTrue(report["installed"], msg=str(report))
+        for source_file in copied_sources:
+            installed_file = target_plugin_dir / source_file.relative_to(source_plugin_dir)
+            self.assertEqual(installed_file.read_bytes(), source_file.read_bytes())
+        self.assertTrue(
+            (target_plugin_dir / "sidecars" / "aemu_harness_ui" / "web_security.py").is_file()
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permission bits")
+    def test_install_harness_plugin_marks_sidecar_scripts_executable(self) -> None:
+        target_plugin_dir = self.base_path / "plugins" / "aemu-harness"
+        report = install_harness_plugin(
+            target_dir=target_plugin_dir,
+            cli_command="/custom/bin/emu-dev-cli",
+        )
+        self.assertTrue(report["installed"], msg=str(report))
+        for rel in SIDECAR_SCRIPT_RELPATHS:
+            mode = stat.S_IMODE((target_plugin_dir / rel).stat().st_mode)
+            self.assertEqual(mode, PLUGIN_EXECUTABLE_MODE, msg=rel)
+
+    def test_install_harness_plugin_tolerates_filesystem_without_chmod(self) -> None:
+        target_plugin_dir = self.base_path / "plugins" / "aemu-harness"
+        chmod_unsupported = OSError(errno.EPERM, "Operation not permitted")
+        with mock.patch("os.chmod", side_effect=chmod_unsupported):
+            report = install_harness_plugin(
+                target_dir=target_plugin_dir,
+                cli_command="/custom/bin/emu-dev-cli",
+            )
+        self.assertTrue(report["installed"], msg=str(report))
+        status = get_harness_plugin_status(target_dir=target_plugin_dir)
+        self.assertEqual(status["missing_files"], [])
 
     def test_mcp_server_jsonrpc_initialize_list_and_call(self) -> None:
         init_res = handle_mcp_jsonrpc_request(
@@ -897,7 +1041,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 1. PreToolUse blocks write_file on AGENTS.md with missing Bazel target
         deny_bad_target = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -918,7 +1061,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertEqual(deny_bad_target["decision"], HookDecision.DENY.value)
         self.assertIn("deleted_target", deny_bad_target["reason"])
 
-        # 2. PreToolUse blocks edit_file on ARCHITECTURE.md that removes AGENTS.md link
         deny_strip_agents = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -937,7 +1079,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertEqual(deny_strip_agents["decision"], HookDecision.DENY.value)
         self.assertIn("AGENTS.md", deny_strip_agents["reason"])
 
-        # 3. PreToolUse on git -C <goldfish> commit blocks when drift exists on disk
         (grpc_dir / "AGENTS.md").write_text(
             "# gRPC Playbook\n\nBroken link to [missing](deleted_header.h).\n",
             encoding="utf-8",
@@ -950,7 +1091,6 @@ class HarnessPluginInstallerAndSidecarTest(unittest.TestCase):
         self.assertIn("Documentation Drift Guardrail", verdict_blocked[1])  # type: ignore[index]
         self.assertIn("deleted_header.h", verdict_blocked[1])  # type: ignore[index]
 
-        # 4. Once drift is fixed, git -C <goldfish> commit is allowed
         (grpc_dir / "AGENTS.md").write_text(
             "# gRPC Playbook\n\n"
             "**Scope:** `hardware/generic/goldfish/emulator/plugin/grpc/**`\n"
@@ -1163,8 +1303,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertEqual(len(states), 37)
         active_statuses = {"INIT", "RUNNING", "RETRY", "WAITING_HUMAN", "STUCK"}
 
-        # Exercise every single one of the 37 reachable states against the real
-        # WorkflowStateStore, handle_pre_invocation_hook, and handle_stop_hook.
         with mock.patch.object(sb, "MAX_STOP_CONTINUATIONS", 1):
             for idx, state_tuple in enumerate(states):
                 ys, ystep, phase, cont, _dec, _seen_c, _pre_ok = state_tuple
@@ -1214,7 +1352,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                         )
                         self.assertNotIn(" run --state", stop_out["reason"])
                     else:
-                        # NoOrphanedRunningSession: RUNNING only stops at cap.
                         if ys == "RUNNING":
                             self.assertEqual(cont, 1, msg=f"state={state_tuple}")
                         self.assertEqual(
@@ -1223,7 +1360,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                             msg=f"state={state_tuple}",
                         )
                 else:
-                    # AccuratePreInvocationContext: active states inject exact step & --state=.
                     pre_out = dispatch_hook_event(
                         HookEvent.PRE_INVOCATION.value,
                         {"conversationId": conv_id},
@@ -1244,7 +1380,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                     else:
                         self.assertEqual(pre_out, {}, msg=f"state={state_tuple}")
 
-        # Reachability witness: NONE -> INIT -> RUNNING(1) -> CONTINUE -> RUNNING(2) -> DONE -> STOP.
         witness_conv = "conv-witness"
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
         wf_store.save_session_state(
@@ -1295,7 +1430,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         from commands.harness.constants import LedgerEventKind
         from commands.harness.session_binding import PreToolSnapshotStore
 
-        # 1. Multi-thread concurrent ledger updates never lose a single event.
         conv_thr = "conv-conc-threads"
         num_threads, per_thread = 6, 8
         errors: list[Exception] = []
@@ -1322,8 +1456,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             num_threads * per_thread,
         )
 
-        # 2. Real multi-process hook subprocesses updating the same ledger and
-        #    PreToolSnapshotStore concurrently never lose updates or tear JSON.
         conv_proc = "conv-conc-procs"
         num_procs, per_proc = 4, 5
         harness_dir = str(self.base_path / "harness")
@@ -1381,7 +1513,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
         cmd = "emu-dev-cli workflow create-commit init --repo ."
 
-        # PreToolUse allows and captures baseline snapshot.
         self.assertEqual(
             dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -1395,7 +1526,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             HookDecision.ALLOW.value,
         )
 
-        # Synchronous failure must NEVER create a PendingWorkflowLaunchLease.
         dispatch_hook_event(
             HookEvent.POST_TOOL.value,
             {
@@ -1409,7 +1539,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertEqual(self.ledger_store.load(conv)["pending_workflow_launches"], [])
 
-        # Now backgrounded WaitMsBeforeAsync before STATE-<id>.yaml exists creates lease.
         dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -1431,7 +1560,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertEqual(len(self.ledger_store.load(conv)["pending_workflow_launches"]), 1)
 
-        # Stop while pending lease is unexpired yields STOP without duplicate launch.
         self.assertEqual(
             dispatch_hook_event(
                 HookEvent.STOP.value,
@@ -1442,7 +1570,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             HookDecision.STOP.value,
         )
 
-        # Background process materializes STATE-bg1.yaml AND holds .run.lock.
         state_path = wf_store.save_session_state(
             "bg1",
             {"state": "RUNNING", "step": 1, "metadata": {}},
@@ -1450,8 +1577,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         with SessionExecutionLease(state_path, session_id="bg1") as lease:
             self.assertTrue(lease.acquired)
-            # Stop resolves & claims the pending lease, backfills conversation_id,
-            # sees is_runner_active=True, and yields STOP cleanly.
             self.assertEqual(
                 dispatch_hook_event(
                     HookEvent.STOP.value,
@@ -1465,8 +1590,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             self.assertIn("bg1", ledger_mid["bound_workflow_state_ids"])
             self.assertEqual(ledger_mid["pending_workflow_launches"], [])
 
-        # Once background runner exits while still RUNNING step 1:
-        # Stop #1 -> CONTINUE (1/3), then active background Stop preserves counter=1!
         c1 = dispatch_hook_event(
             HookEvent.STOP.value,
             {"conversationId": conv},
@@ -1484,14 +1607,12 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                 state_root=self.workflow_state_root,
             )
             self.assertEqual(bg_yield["decision"], HookDecision.STOP.value)
-            # Counter and watermark MUST be preserved (never reset to 0!).
             self.assertEqual(self.ledger_store.load(conv)["stop_continuations"], 1)
             self.assertEqual(
                 self.ledger_store.load(conv)["last_continued_watermark"],
                 {"state_id": "bg1", "step": 1},
             )
 
-        # Remaining stalled idle Stops cap deterministically at MAX_STOP_CONTINUATIONS=3.
         for expected in range(2, MAX_STOP_CONTINUATIONS + 1):
             res = dispatch_hook_event(
                 HookEvent.STOP.value,
@@ -1520,7 +1641,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         from workflows.core.state_store import WorkflowStateStore
 
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
-        # Seed two pre-existing address-review-local sessions for different CLs.
         target_path = wf_store.save_session_state(
             "rev_target",
             {"state": "DONE", "step": 2, "metadata": {"cl": "43965368"}},
@@ -1545,8 +1665,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             state_root=self.workflow_state_root,
         )
 
-        # Simulate coarse Linux VFS tick lag: rewrite YAML with DIFFERENT size
-        # while pinning st_mtime_ns IDENTICAL to pre-tool baseline!
         wf_store.save_session_state(
             "rev_target",
             {
@@ -1558,7 +1676,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             workflow_name="address-review-local",
         )
         os.utime(target_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
-        # Also mutate the unrelated CL session to confirm target_cl filtering.
         wf_store.save_session_state(
             "rev_other",
             {"state": "RUNNING", "step": 0, "metadata": {"cl": "99999999", "x": "1"}},
@@ -1566,8 +1683,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertTrue(other_path.is_file())
 
-        # PostToolUse receives truncated stdout (no state_id) -> fallback matches
-        # rev_target solely via (yaml_mtime_ns, yaml_size_bytes) delta + target_cl!
         dispatch_hook_event(
             HookEvent.POST_TOOL.value,
             {
@@ -1581,7 +1696,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertIn("rev_target", self.ledger_store.load(conv)["bound_workflow_state_ids"])
         self.assertNotIn("rev_other", self.ledger_store.load(conv)["bound_workflow_state_ids"])
 
-        # Multi-shape tool_response extraction binds directly from nested content.
         wf_store.save_session_state(
             "shape1",
             {"state": "RUNNING", "step": 1, "metadata": {}},
@@ -1604,7 +1718,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         )
         self.assertIn("shape1", self.ledger_store.load("conv-shape")["bound_workflow_state_ids"])
 
-        # >= 7200s TTL retention + sibling session namespace isolation.
         snaps = PreToolSnapshotStore(base_dir=self.base_path / "harness")
         t0 = 1_700_000_000 * 1_000_000_000
         snaps.record(
@@ -1624,7 +1737,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertIsNotNone(got_a)
         assert got_a is not None
         self.assertEqual(got_a.pre_tool_state_ids, frozenset({"x"}))
-        # conv-ttl-b is completely unaffected by conv-ttl-a consuming.
         got_b = snaps.consume(
             "conv-ttl-b", {}, "emu-dev-cli workflow create-commit init",
             now_ns=t0 + 7199 * 1_000_000_000,
@@ -1640,13 +1752,11 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
 
         wf_store = WorkflowStateStore(state_base_dir=self.workflow_state_root)
 
-        # 1. Interactive terminal starts an unbound workflow outside Jetski.
         wf_store.save_session_state(
             "term_wf",
             {"state": "RUNNING", "step": 1, "metadata": {}},
             workflow_name="create-commit",
         )
-        # Empty conversation_id must NEVER wildcard-match unbound workflows!
         self.assertEqual(
             dispatch_hook_event(
                 HookEvent.PRE_INVOCATION.value,
@@ -1666,7 +1776,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             HookDecision.STOP.value,
         )
 
-        # 2. Read-only workflow/gerrit commands NEVER record snapshots or hijack.
         for ro_cmd in (
             "emu-dev-cli workflow list",
             "emu-dev-cli workflow ui --no-browser",
@@ -1697,7 +1806,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertEqual(self.ledger_store.load("conv-ro")["bound_workflow_state_ids"], [])
         self.assertEqual(self.ledger_store.load("conv-ro")["events"], [])
 
-        # 3. Denied PreToolUse never records or clobbers pending snapshots.
         snaps = PreToolSnapshotStore(base_dir=self.base_path / "harness")
         deny_out = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
@@ -1722,9 +1830,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             )
         )
 
-        # 4. Rewritten command registers dual keys (raw + effective); PostToolUse
-        #    echoing raw command still correlates, binds freshly created workflow
-        #    (never hijacking pre-existing term_wf!), and evicts BOTH keys.
         raw_cmd = "bazel test //a:b && emu-dev-cli workflow create-commit init"
         pre_rw = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
@@ -1758,9 +1863,7 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             self.ledger_store.load("conv-rw")["bound_workflow_state_ids"],
             ["fresh_rw"],
         )
-        # Rewritten alias key was atomically evicted too.
         self.assertIsNone(snaps.consume("conv-rw", {}, rewritten_cmd))
-        # Interactive-terminal term_wf was NOT hijacked.
         self.assertEqual(
             extract_workflow_summary(
                 self.workflow_state_root / "create-commit" / "STATE-term_wf.yaml"
@@ -1768,7 +1871,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             "",
         )
 
-        # 5. Turn-2 --state=<id> retains backfilled conversation_id when env vars unset.
         with mock.patch.dict(
             os.environ,
             {
@@ -1788,7 +1890,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             self.assertEqual(after["conversation_id"], "conv-rw")
             self.assertEqual(after["step"], 2)
 
-        # 6. Malformed and oversized YAML files fail closed cleanly without crashing.
         bad_dir = self.workflow_state_root / "create-commit"
         (bad_dir / "STATE-corrupt.yaml").write_text(":::[unclosed\n", encoding="utf-8")
         (bad_dir / "STATE-list.yaml").write_text("- item1\n- item2\n", encoding="utf-8")
@@ -1841,7 +1942,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             rw_out["overwrite"]["CommandLine"],
         )
 
-        # Secret redaction in PreToolUse denial + ledger event.
         secret_out = dispatch_hook_event(
             HookEvent.PRE_TOOL.value,
             {
@@ -1863,7 +1963,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
         self.assertNotIn("secret_body_tok", secret_out["reason"])
         self.assertNotIn("supersecret", secret_out["reason"])
 
-        # Mutating gerrit/critique subcommands blocked under HUMAN.
         for cmd in (
             "gerrit commit-message set --change=123 --message=hi",
             "critique mail --cl=123",
@@ -1879,7 +1978,6 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             )
             self.assertEqual(out["decision"], HookDecision.DENY.value, msg=cmd)
 
-        # Quoted/dynamic bypass vectors denied end-to-end via PreToolUse hook.
         for pol, bypass_cmd in (
             (human_policy, 'curl -X POST "https://$HOST/a/changes/1/submit"'),
             (human_policy, 'curl -b "@$COOKIE" https://android-review.googlesource.com/a/changes/1'),
@@ -1889,6 +1987,8 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
             (auto_policy, 'gerrit comments "$ACT" --change=123'),
             (human_policy, 'git "--git-dir=$D" push goog HEAD:refs/for/main'),
             (human_policy, 'git "-cuser.email=$E" commit -m "wip"'),
+            (human_policy, "git push {-v,-o} --help goog HEAD:refs/for/main"),
+            (human_policy, "repo upload {-q,--topic} --help ."),
         ):
             out = dispatch_hook_event(
                 HookEvent.PRE_TOOL.value,
@@ -1900,6 +2000,367 @@ class HarnessSessionBindingAndWorkflowResumeTest(unittest.TestCase):
                 actor_policy=pol,
             )
             self.assertEqual(out["decision"], HookDecision.DENY.value, msg=bypass_cmd)
+
+    def _init_upload_e2e_workspace(
+        self, name: str
+    ) -> tuple[Path, Path, str, str, str, ActorPolicy, Path]:
+        from testlib.git_repo import TempGitRepo
+
+        ws = self.base_path / name
+        (ws / ".repo").mkdir(parents=True)
+        repo_obj = TempGitRepo(
+            ws / "tools" / "täst_中文_🚀", ref_format="files"
+        ).init(
+            initial_commit_msg="docs: Base\n\nBody.\n\nBug: 1\nTest: unit",
+            initial_branch="main",
+        )
+        base_oid = repo_obj.head_sha()
+        repo_obj.git.run_git(
+            [
+                "remote",
+                "add",
+                "goog",
+                "https://googleplex-android.googlesource.com/platform/test",
+            ],
+            cwd=repo_obj.path,
+            check=True,
+        )
+        repo_obj.update_ref("refs/remotes/goog/main", base_oid)
+        repo_obj.update_ref("refs/remotes/goog/studio-main", base_oid)
+        repo_obj.set_config("branch.main.remote", "goog")
+        repo_obj.set_config("branch.main.merge", "refs/heads/main")
+        c1 = repo_obj.commit_file(
+            "a.py",
+            "x = 1\n",
+            "feat: One\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        c2 = repo_obj.commit_file(
+            "b.py",
+            "y = 2\n",
+            "feat: Two\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        (ws / ".repo" / "manifest.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            "<manifest>\n"
+            '  <remote name="goog" fetch="https://googleplex-android.googlesource.com/"/>\n'
+            '  <default remote="goog" revision="main"/>\n'
+            '  <project path="tools/täst_中文_🚀" name="platform/test"/>\n'
+            "</manifest>\n",
+            encoding="utf-8",
+        )
+        human = ActorPolicy.for_testing(
+            actor_kind=ActorKind.HUMAN,
+            can_mutate_remote=False,
+            state_gate_mode=StateGateMode.ADVISORY,
+        )
+        cache = self.base_path / f"{name}_cache"
+        return ws, repo_obj.path, base_oid, c1, c2, human, cache
+
+    @staticmethod
+    def _seed_clean_swarm_payload(
+        repo: Path, commit: str, cache: Path
+    ) -> None:
+        from commands.harness.review_swarm import prepare_review_swarm_bundle
+
+        bundle = prepare_review_swarm_bundle(
+            commit=commit, repo_dir=repo, cache_root=cache
+        )
+        out_dir = Path(bundle["output_dir"])
+        (out_dir / "gerrit_review_payload.json").write_text(
+            json.dumps({"notify": "OWNER", "comments": {}}), encoding="utf-8"
+        )
+
+    def test_upload_skip_env_does_not_bypass_range_resolution(self) -> None:
+        from commands.harness.upload_guardrails import (
+            evaluate_upload_command,
+            resolve_command_repo_dir,
+        )
+
+        ws, proj, _, _, _, human, cache = self._init_upload_e2e_workspace(
+            "ws_skip_täst_中文_🚀"
+        )
+        # Pre-subcommand `repo --no-pager upload` locates the project dir.
+        self.assertEqual(
+            resolve_command_repo_dir(
+                "repo --no-pager upload --topic t tools/täst_中文_🚀",
+                default_cwd=ws,
+            ),
+            proj.resolve(),
+        )
+        # `AEMU_SKIP_REVIEW_SWARM=1` must NOT bypass 0-refspec or missing project.
+        with mock.patch.dict(os.environ, {"AEMU_SKIP_REVIEW_SWARM": "1"}):
+            bad_zero = evaluate_upload_command(
+                "git push --repo=goog",
+                default_cwd=proj,
+                review_swarm_cache_root=cache,
+                actor_policy=human,
+            )
+            self.assertIsNotNone(bad_zero)
+            assert bad_zero is not None
+            self.assertFalse(bad_zero[0])
+            self.assertIn("[UPLOAD_", bad_zero[1])
+            bad_proj = evaluate_upload_command(
+                "repo --no-pager upload bogus/missing",
+                default_cwd=ws,
+                review_swarm_cache_root=cache,
+                actor_policy=human,
+            )
+            self.assertIsNotNone(bad_proj)
+            assert bad_proj is not None
+            self.assertFalse(bad_proj[0])
+            self.assertIn("[UPLOAD_REPO_PROJECT_NOT_FOUND]", bad_proj[1])
+
+            # `AEMU_SKIP_REVIEW_SWARM=1` must NOT bypass empty `git push` range refusal.
+            with mock.patch(
+                "commands.harness.upload_guardrails.resolve_upload_commit_ranges",
+                return_value=(),
+            ):
+                empty_push = evaluate_upload_command(
+                    "git push goog HEAD:refs/for/main",
+                    default_cwd=proj,
+                    review_swarm_cache_root=cache,
+                    actor_policy=human,
+                )
+            self.assertIsNotNone(empty_push)
+            assert empty_push is not None
+            self.assertFalse(empty_push[0])
+            self.assertIn(
+                "Pass an explicit '<src>:refs/for/<branch>' refspec or "
+                "configure 'remote.<name>.push'.",
+                empty_push[1],
+            )
+
+    def test_upload_multi_refspec_and_zero_refspec_git_push_e2e(self) -> None:
+        from commands.harness.upload_guardrails import evaluate_upload_command
+        from testlib.git_repo import TempGitRepo
+
+        _, proj, _, c1, c2, human, cache = self._init_upload_e2e_workspace(
+            "ws_multi_täst_中文_🚀"
+        )
+        self._seed_clean_swarm_payload(proj, c2, cache)
+        v_partial = evaluate_upload_command(
+            "git push goog HEAD~1:refs/for/main HEAD:refs/for/studio-main",
+            default_cwd=proj,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_partial)
+        assert v_partial is not None
+        self.assertFalse(v_partial[0])
+
+        self._seed_clean_swarm_payload(proj, c1, cache)
+        v_multi_ok = evaluate_upload_command(
+            "git push goog HEAD~1:refs/for/main HEAD:refs/for/studio-main",
+            default_cwd=proj,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_multi_ok and v_multi_ok[0], msg=str(v_multi_ok))
+        assert v_multi_ok is not None
+        self.assertIn("2 target commits", v_multi_ok[1])
+
+        # Valid 0-refspec via `remote.goog.push` passes with `--repo=goog`.
+        TempGitRepo(proj).set_config(
+            "remote.goog.push", "HEAD:refs/for/main%wip"
+        )
+        v_zero_ok = evaluate_upload_command(
+            "git push --repo=goog",
+            default_cwd=proj,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_zero_ok and v_zero_ok[0], msg=str(v_zero_ok))
+
+    def test_upload_non_head_ahead_branch_repo_upload_e2e(self) -> None:
+        from commands.harness.upload_guardrails import evaluate_upload_command
+        from testlib.git_repo import TempGitRepo
+
+        ws, proj, base_oid, _, c2, human, cache = (
+            self._init_upload_e2e_workspace("ws_branch_täst_中文_🚀")
+        )
+        self._seed_clean_swarm_payload(proj, c2, cache)
+        repo_obj = TempGitRepo(proj)
+        repo_obj.create_branch(
+            "täst_中文_🚀", start_point=base_oid, checkout=True
+        )
+        c_topic = repo_obj.commit_file(
+            "topic.py",
+            "z = 3\n",
+            "feat: Topic\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        repo_obj.git.run_git(["checkout", "main"], cwd=proj, check=True)
+        v_branch_deny = evaluate_upload_command(
+            "repo --no-pager upload tools/täst_中文_🚀",
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_branch_deny)
+        assert v_branch_deny is not None
+        self.assertFalse(v_branch_deny[0])
+        self._seed_clean_swarm_payload(proj, c_topic, cache)
+        v_branch_ok = evaluate_upload_command(
+            "repo --no-pager upload tools/täst_中文_🚀",
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_branch_ok and v_branch_ok[0], msg=str(v_branch_ok))
+        assert v_branch_ok is not None
+        self.assertIn("2 target commits", v_branch_ok[1])
+
+    def test_upload_bare_repo_projects_gitdir_audits_directly_e2e(self) -> None:
+        from commands.harness.review_targets import resolve_git_repo_dir
+        from commands.harness.upload_guardrails import evaluate_upload_command
+        from testlib.git_repo import TempGitRepo
+
+        ws, proj, _, _, c2, human, cache = self._init_upload_e2e_workspace(
+            "ws_bare_gitdir"
+        )
+        # Clone a bare repo under `<ws>/.repo/projects/tools/demo.git` with no
+        # `tools/demo/.git` checkout; `resolve_git_repo_dir` must inspect
+        # `demo.git` directly instead of falling back to `proj` (`tools/...`).
+        demo_git = ws / ".repo" / "projects" / "tools" / "demo.git"
+        demo_git.parent.mkdir(parents=True, exist_ok=True)
+        TempGitRepo(proj).git.run_git(
+            ["clone", "--bare", str(proj), str(demo_git)],
+            cwd=ws,
+            check=True,
+        )
+        base_oid = TempGitRepo(proj).git.rev_parse(
+            "HEAD~2", cwd=proj, check=True
+        )
+        TempGitRepo(proj).git.run_git(
+            [
+                "--git-dir",
+                str(demo_git),
+                "remote",
+                "add",
+                "goog",
+                "sso://googleplex-android/platform/demo",
+            ],
+            cwd=ws,
+            check=True,
+        )
+        TempGitRepo(proj).git.run_git(
+            [
+                "--git-dir",
+                str(demo_git),
+                "update-ref",
+                "refs/remotes/goog/main",
+                base_oid,
+            ],
+            cwd=ws,
+            check=True,
+        )
+        self.assertEqual(resolve_git_repo_dir(demo_git), demo_git.resolve())
+
+        v_block = evaluate_upload_command(
+            f'git --git-dir="{demo_git}" push goog HEAD:refs/for/main',
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertIsNotNone(v_block)
+        assert v_block is not None
+        self.assertFalse(v_block[0])
+        self.assertIn(str(demo_git.resolve()), v_block[1])
+
+        self._seed_clean_swarm_payload(demo_git, c2, cache)
+        v_ok = evaluate_upload_command(
+            f'git --git-dir="{demo_git}" push goog HEAD:refs/for/main',
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_ok and v_ok[0], msg=str(v_ok))
+
+        # Orphaned linked-worktree gitdir also audits directly via `--git-dir`.
+        wt_dir = TempGitRepo(proj).add_worktree(
+            ws / "orphan_wt", branch="wt-orphan", start_point=c2
+        )
+        wt_sha = TempGitRepo(wt_dir).commit_file(
+            "wt.py",
+            "w = 1\n",
+            "feat: WT commit\n\nBody.\n\nBug: 1\nTest: unit",
+        )
+        wt_gd = Path(
+            (wt_dir / ".git")
+            .read_text(encoding="utf-8")
+            .split("gitdir:", 1)[1]
+            .strip()
+        ).resolve()
+        (wt_dir / ".git").unlink()
+        self.assertEqual(resolve_git_repo_dir(wt_gd), wt_gd)
+        # Symlinked and relative paths to orphaned worktree gitdir also resolve.
+        from commands.harness.review_targets import _probe_bare_or_gitdir
+
+        sym_wt_gd = ws / "sym_orphan_wt_gd"
+        os.symlink(wt_gd, sym_wt_gd)
+        self.assertEqual(_probe_bare_or_gitdir(sym_wt_gd), wt_gd)
+        self.assertEqual(resolve_git_repo_dir(sym_wt_gd), wt_gd)
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(ws)
+            self.assertEqual(
+                _probe_bare_or_gitdir(Path("sym_orphan_wt_gd")), wt_gd
+            )
+        finally:
+            os.chdir(orig_cwd)
+        self._seed_clean_swarm_payload(wt_gd, wt_sha, cache)
+        v_wt_ok = evaluate_upload_command(
+            f'git --git-dir="{wt_gd}" push goog HEAD:refs/for/main',
+            default_cwd=ws,
+            review_swarm_cache_root=cache,
+            actor_policy=human,
+        )
+        self.assertTrue(v_wt_ok and v_wt_ok[0], msg=str(v_wt_ok))
+
+    def test_post_tool_test_sleep_advisory_non_blocking(self) -> None:
+        conv_id = "conv-test-sleep-advisory"
+        write_payload = {
+            "conversationId": conv_id,
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": "/work/repo/tests/sample_测试_🚀_é_test.py",
+                    "Content": "import time\ndef test_wait():\n    time.sleep(0.5)\n",
+                },
+            },
+            "result": "Created file.",
+            "error": "",
+        }
+        pre = dispatch_hook_event(
+            HookEvent.PRE_TOOL.value, write_payload, store=self.ledger_store
+        )
+        post = dispatch_hook_event(
+            HookEvent.POST_TOOL.value, write_payload, store=self.ledger_store
+        )
+        self.assertEqual(pre, {"decision": HookDecision.ALLOW.value})
+        advisory = post["overwriteResult"]
+        self.assertIn("[AEMU Harness Code Advisory]", advisory)
+        self.assertIn("test sleep (time.sleep)", advisory)
+        self.assertNotIn("Blocked by", advisory)
+
+        # Production file and comment-only test file emit no test-sleep advisory.
+        for path_str, content in (
+            ("/work/repo/src/worker.py", "import time\ntime.sleep(0.5)\n"),
+            ("/work/repo/tests/clean_test.py", "# Avoid time.sleep(1) in tests.\nassert True\n"),
+        ):
+            empty_post = dispatch_hook_event(
+                HookEvent.POST_TOOL.value,
+                {
+                    "conversationId": conv_id,
+                    "toolCall": {
+                        "name": "write_file",
+                        "args": {"Path": path_str, "Content": content},
+                    },
+                    "result": "Created file.",
+                    "error": "",
+                },
+                store=self.ledger_store,
+            )
+            self.assertEqual(empty_post, {}, path_str)
 
 
 if __name__ == "__main__":

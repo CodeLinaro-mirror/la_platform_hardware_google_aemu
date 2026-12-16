@@ -26,9 +26,11 @@ from typing import Any
 import urllib.request
 
 from clients.agent_runtime_service import ProdAgentRuntimeService
-
 from commands.gerrit.ai_analysis import (
     build_ai_analysis_prompt,
+    build_ai_analysis_response_payload,
+    is_ready_ai_analysis_entry,
+    normalize_persisted_ai_analysis_entry,
     parse_ai_analysis_from_conversation,
 )
 from commands.gerrit.services.diff_parser import (
@@ -1496,9 +1498,14 @@ class GerritInlineQaService(GerritServiceBase):
             if conv_id:
                 with self._qa_lock:
                     self._analyzer_conv_ids.add(conv_id)
+            raw = normalize_persisted_ai_analysis_entry(raw)
+            st = raw.get("analysis_status")
+            if not isinstance(st, str) or st.strip() in ("", "not_analyzed"):
+                continue
             if is_shared:
-                raw = dict(raw, shared=True)
-            if best is None or (raw.get("analysis_status") == "ready" and best.get("analysis_status") != "ready"):
+                raw["shared"] = True
+            if best is None or (is_ready_ai_analysis_entry(raw) and
+                                not is_ready_ai_analysis_entry(best)):
                 best = raw
         return best
 
@@ -1585,27 +1592,17 @@ class GerritInlineQaService(GerritServiceBase):
             entry = self._ai_analysis_state.get(key)
         if entry is None or (entry.get("analysis_status") == "thinking" and self._shared_gerrit_dir):
             loaded = self._load_persisted_ai_analysis(cl_id, resolved_ps)
-            if loaded is not None and (entry is None or loaded.get("analysis_status") == "ready"):
+            if loaded is not None and (entry is None or is_ready_ai_analysis_entry(loaded)):
                 with self._ai_analysis_lock:
                     if self._ai_analysis_gen.get(key, 0) == gen:
                         self._ai_analysis_state[key] = loaded
                         entry = loaded
         if entry is None:
-            return {
-                "status": "ok", "cl": cl_id, "patch_set": resolved_ps,
-                "analysis_status": "not_analyzed", "conversation_id": "",
-                "analyzed_by": "", "shared": False, "analysis": None, "error": "",
-            }
+            return build_ai_analysis_response_payload(cl_id, resolved_ps)
         entry = self._refresh_thinking_ai_analysis(cl_id, resolved_ps, gen, entry, brain_root)
-        return {
-            "status": "ok", "cl": cl_id, "patch_set": resolved_ps,
-            "analysis_status": str(entry.get("analysis_status") or "not_analyzed"),
-            "conversation_id": str(entry.get("conversation_id") or "").strip(),
-            "analyzed_by": str(entry.get("analyzed_by") or ""),
-            "shared": bool(entry.get("shared") or self._shared_gerrit_dir),
-            "updated_at": str(entry.get("updated_at") or ""),
-            "analysis": entry.get("analysis"), "error": str(entry.get("error") or ""),
-        }
+        return build_ai_analysis_response_payload(
+            cl_id, resolved_ps, entry, shared_dir_configured=bool(self._shared_gerrit_dir)
+        )
 
     def _cancel_ai_analysis(self, cl_id: str, patchset: int | None) -> dict[str, Any]:
         """Cancels an in-flight or persisted Intangibles AI Analysis and cleans up its trajectory."""
@@ -1619,11 +1616,7 @@ class GerritInlineQaService(GerritServiceBase):
         prev_conv = str((prev or {}).get("conversation_id") or "").strip()
         self._cancel_or_rewind_inflight_turn(prev_conv, [], delete_entire_conv=True)
         self._delete_persisted_ai_analysis(cl_id, resolved_ps)
-        return {
-            "status": "ok", "cl": cl_id, "patch_set": resolved_ps,
-            "analysis_status": "not_analyzed", "conversation_id": "",
-            "analyzed_by": "", "shared": False, "analysis": None, "error": "",
-        }
+        return build_ai_analysis_response_payload(cl_id, resolved_ps)
 
     def _build_ai_analysis_prompt_for_cl(
         self, cl_id: str, resolved_ps: int, resolved_proj: str, subject: str
@@ -1705,13 +1698,19 @@ class GerritInlineQaService(GerritServiceBase):
         key = (cl_id, resolved_ps)
         if not force:
             current = self.get_ai_analysis(cl_id, patchset=resolved_ps, brain_root=brain_root)
-            if current["analysis_status"] in ("ready", "thinking"):
+            if is_ready_ai_analysis_entry(current) or current.get("analysis_status") == "thinking":
                 return current
 
         with self._ai_analysis_lock:
             existing = self._ai_analysis_state.get(key)
-            if not force and existing and existing.get("analysis_status") in ("ready", "thinking"):
-                return {"status": "ok", "cl": cl_id, "patch_set": resolved_ps, **existing}
+            if not force and existing and (
+                    is_ready_ai_analysis_entry(existing) or
+                    existing.get("analysis_status") == "thinking"):
+                return build_ai_analysis_response_payload(
+                    cl_id,
+                    resolved_ps,
+                    existing,
+                    shared_dir_configured=bool(self._shared_gerrit_dir))
             superseded_conv = (
                 str(existing.get("conversation_id") or "").strip()
                 if existing and existing.get("analysis_status") == "thinking" else ""

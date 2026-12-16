@@ -49,6 +49,7 @@ from core.shell_wrappers_specs import (
     WrapperOptionSpec,
     WrapperStep,
     WrapperUnwrapResult,
+    short_chars_from_flags,
 )
 from core.shell_wrappers_tables import (
     COMMAND_BUILTIN_SPEC,
@@ -94,6 +95,7 @@ __all__: Final[tuple[str, ...]] = (
     "extract_raw_filename",
     "extract_token_assignment",
     "normalize_executable_name",
+    "short_chars_from_flags",
     "token_path_text",
     "unwrap_command_prefix",
 )
@@ -280,8 +282,6 @@ def unwrap_command_prefix(
     steps = 0
     in_shell_prefix = True
 
-    # `core.shell_lexer` pre-strips reserved word `time` (and literal `-p`)
-    # into `prefix_keywords`, leaving trailing `--` or invalid flags in `items`.
     if st.prefix_keywords and (st.prefix_keywords[-1] == "time" or
                                st.prefix_keywords[-2:] == ["time", "-p"]):
         pos, ok = _consume_time_options(items, pos, st)

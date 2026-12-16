@@ -164,7 +164,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
                 "base: &ref\n  k: 1\nchild:\n  <<: *ref\n",
                 "base: &ref  # doc\n  k: 1\nchild:\n  <<: *ref\n",
             ).fast_skip_allowed)
-        # Comment-only insertion before mapping key after empty value.
         self.assertTrue(
             self.norm.compare_blobs(
                 "desc:\n  hello\n",
@@ -248,7 +247,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
                 r = self.norm.compare_blobs(pre, post)
                 self.assertFalse(r.fast_skip_allowed)
                 self.assertEqual(r.fallback_reason, expected)
-        # Valid plain apostrophe like "don't" allows comment-only edit.
         self.assertTrue(
             self.norm.compare_blobs(
                 "msg: don't fail\n",
@@ -281,7 +279,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
                 assert r.fallback_record is not None
                 self.assertEqual(r.fallback_record.origin_line, o_ln)
                 self.assertEqual(r.fallback_record.candidate_line, c_ln)
-        # Tabs inside quoted scalars and `# ...` comments remain allowed.
         for label, pre, post in (
             ("double_quoted_tab", 'a: "1\t2"\n', 'a: "1\t2"  # c\n'),
             ("single_quoted_tab", "a: '1\t2'\n", "a: '1\t2'  # c\n"),
@@ -328,7 +325,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
         self.assertTrue(
             self.norm.compare_blobs('x: !!str "|"\n',
                                     'x: !!str "|" # ok\n').fast_skip_allowed)
-        # Merge-key inside doc marker still passes if unchanged.
         self.assertTrue(
             self.norm.compare_blobs("--- <<: *a\n",
                                     "--- <<: *a # ok\n").fast_skip_allowed)
@@ -366,7 +362,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
                 '"a:b": 1\n{k: 1}: val\n',
                 '"a:b": 1  # qkey\n{k: 1}: val\n',
             ).fast_skip_allowed)
-        # Closed flow `]`/`}` and `*alias` followed by `:` without space.
         for label, pre, post, expected in (
             ("flow_list_key_compact", 'x: {[1]:"a} # v1"}\n',
              'x: {[1]:"a} # v2"}\n',
@@ -437,7 +432,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
                 assert r.fallback_record is not None
                 self.assertEqual(r.fallback_record.origin_line, o_ln)
                 self.assertEqual(r.fallback_record.candidate_line, c_ln)
-        # Line insertion inside a `--- ...` document reports TOKEN_SEQUENCE.
         r_mid = self.norm.compare_blobs("---\na: 1\n...\n",
                                         "---\na: 1\nb: 2\n...\n")
         self.assertEqual(r_mid.fallback_reason,
@@ -445,7 +439,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
         assert r_mid.fallback_record is not None
         self.assertEqual(r_mid.fallback_record.origin_line, 3)
         self.assertEqual(r_mid.fallback_record.candidate_line, 3)
-        # Bare `%TAG` / standalone `:` / `?` explicit markers.
         self.assertTrue(
             self.norm.compare_blobs(
                 "%TAG !t! tag:ex,2026:\n---\n?\n:\n",
@@ -500,7 +493,6 @@ class YamlIndentationNormalizerTest(unittest.TestCase):
                     r.fallback_reason,
                     NormalizationFallbackReason.TOKEN_SEQUENCE_CHANGED,
                 )
-        # Sibling sequence items and block items under bare `-` preserve fast-skip.
         for label, pre, post in (
             ("root_seq_siblings", "- a\n- b\n", "- a\n\n- b\n"),
             ("nested_seq_siblings", "steps:\n  - a\n  - b\n",

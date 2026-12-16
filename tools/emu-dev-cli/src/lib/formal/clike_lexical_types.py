@@ -227,7 +227,6 @@ class LanguageLexicalProfile:
             if not isinstance(spec, DelimiterSpec):
                 raise TypeError(f"delimiters must hold DelimiterSpec, got "
                                 f"{type(spec).__name__}.")
-        # Pre-sort delimiters longest `open_delim` first so greedy matches win.
         sorted_delims = tuple(
             sorted(delims, key=lambda d: (-len(d.open_delim), d.open_delim)))
         prefs = freeze_str_set(self.string_prefixes, label="string_prefixes")

@@ -224,7 +224,6 @@ def try_cached_lean(
     if data is None or not dest_dir.is_dir():
         return None
     ensure_not_symlink(dest_dir / "bin", "cached Lean bin directory")
-    # Check layout without executing the binary until symlinks + SHA-256 pass.
     res = validate_lean_installation(dest_dir,
                                      platform_info=target_plat,
                                      platform_tag=tag,
@@ -317,8 +316,6 @@ def _install_lean_from_gcs(
         if validated.cadical_bin is not None:
             marker_payload["cadical_bin_sha256"] = compute_file_sha256(
                 Path(validated.cadical_bin))
-        # Stage `.complete_<sha256>` before swap so content and marker appear
-        # atomically together under the file lock.
         write_complete_marker(complete_marker_path(inner, pinned_sha),
                               marker_payload)
         atomic_replace_dir(inner, dest_dir)

@@ -158,8 +158,6 @@ def scan_kotlin_triple_raw(
         if text.startswith('"""', i):
             end = i + 3
             extra = 0
-            # Kotlin greedily consumes up to 2 extra trailing `"` quotes so
-            # nested quotes right before `"""` stay inside the literal.
             while end < n and text[end] == '"' and extra < 2:
                 end += 1
                 extra += 1

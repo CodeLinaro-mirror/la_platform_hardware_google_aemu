@@ -285,8 +285,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
         _, studio_msg, studio_repo = self._make_studio_message_and_repo()
         aemu_msg = "feat: Add helper\n\nExplain why.\n\nBug: 1\nTest: unit\n"
 
-        # Unrecognized project_name/rel_path without repo_dir/workspace_dir MUST NOT
-        # leak ambient WORKSPACE_DIR (neither valid studio_bracket nor bad ~user).
         for env_val in (str(studio_repo), "~nosuchuser_999"):
             with mock.patch.dict(os.environ, {"WORKSPACE_DIR": env_val}, clear=False):
                 for label, extra in (
@@ -306,7 +304,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                         self.assertEqual(res["dialect"], "aemu_semantic")
                         self.assertEqual(res["source"], "default")
 
-                # Unrecognized project_name + recognized rel_path resolves via rel_path.
                 res_rel = execute_mcp_tool(
                     "aemu_validate_commit_message",
                     {
@@ -319,7 +316,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 self.assertEqual(res_rel["dialect"], "studio_bracket")
                 self.assertEqual(res_rel["source"], "explicit_rel_path")
 
-                # Recognized project_name overrides rel_path.
                 res_proj = execute_mcp_tool(
                     "aemu_validate_commit_message",
                     {
@@ -332,7 +328,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 self.assertEqual(res_proj["dialect"], "aemu_semantic")
                 self.assertEqual(res_proj["source"], "explicit_project")
 
-        # Explicit repo_dir / workspace_dir still falls through for unrecognized identity.
         for key in ("repo_dir", "workspace_dir"):
             with self.subTest(explicit_key=key):
                 res_exp = execute_mcp_tool(
@@ -357,7 +352,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 },
             )
 
-        # Blank/non-string project_name and rel_path still fall back to WORKSPACE_DIR.
         with mock.patch.dict(os.environ, {"WORKSPACE_DIR": str(studio_repo)}, clear=False):
             for extra in (
                 {"project_name": "   ", "rel_path": "\t"},
@@ -374,7 +368,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
         self,
     ) -> None:
         aemu_msg = "feat: Add helper\n\nExplain why.\n\nBug: 1\nTest: unit\n"
-        # Valid bool / None values for require_change_id.
         for raw_req, expected_valid in ((None, True), (False, True), (True, False)):
             with self.subTest(require_change_id=raw_req):
                 args: dict[str, object] = {"message": aemu_msg, "dialect": "aemu_semantic"}
@@ -385,7 +378,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 res = execute_mcp_tool("aemu_validate_commit_message", args)
                 self.assertEqual(res["valid"], expected_valid, msg=res)
 
-        # Non-bool require_change_id (including "false"/"0"/int) must fail closed.
         for bad_req in ("false", "true", "0", "1", 0, 1, 123, [], {}):
             with self.subTest(bad_require_change_id=bad_req):
                 with self.assertRaises(TypeError):
@@ -413,7 +405,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 assert rpc is not None
                 self.assertTrue(rpc["result"]["isError"], msg=rpc)
 
-        # Missing/None message validates as empty; non-str message fails closed.
         empty_res = execute_mcp_tool("aemu_validate_commit_message", {"message": None})
         self.assertFalse(empty_res["valid"])
         for bad_msg in (123, False, True, ["feat: x"], {"text": "x"}):
@@ -457,7 +448,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
 
     def test_mcp_strict_expected_change_id_and_force_full_types(self) -> None:
         aemu_msg = "feat: Add helper\n\nExplain why.\n\nBug: 1\nTest: unit\n"
-        # Optional / blank str expected_change_id values are accepted.
         for raw_cid in (None, "", "   "):
             with self.subTest(expected_change_id=raw_cid):
                 res = execute_mcp_tool(
@@ -470,7 +460,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 )
                 self.assertTrue(res["valid"], msg=res)
 
-        # Non-str expected_change_id must fail closed instead of skipping check.
         for bad_cid in (12345, True, False, ["I123"], {"id": "I123"}):
             with self.subTest(bad_expected_change_id=bad_cid):
                 with self.assertRaises(TypeError):
@@ -498,7 +487,6 @@ class McpServerCommitDialectTest(unittest.TestCase):
                 assert rpc is not None
                 self.assertTrue(rpc["result"]["isError"], msg=rpc)
 
-        # force_full accepts None / bool and rejects non-bool (e.g. "false", 0, 1).
         with mock.patch(
             "commands.harness.mcp_server.prepare_review_swarm_bundle",
             return_value={"status": "ok"},

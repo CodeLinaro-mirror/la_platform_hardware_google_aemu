@@ -184,8 +184,6 @@ def _check_report_stat(st: os.stat_result, tgt: Path) -> str | None:
 
 def _open_regular_report_fd(tgt: Path) -> tuple[int | None, str | None]:
     """Safely opens `tgt` with `O_NOFOLLOW | O_NONBLOCK | O_BINARY`."""
-    # O_NOFOLLOW closes the lstat/open symlink TOCTOU gap; O_NONBLOCK prevents
-    # hangs on FIFOs/devices; O_BINARY disables Windows CRT text-mode mangling.
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -253,8 +251,6 @@ def _scan_utf8_report(
         )
         has_content = has_content or chunk_has
         scanned += len(chunk)
-    # Drain at most 3 bytes to complete an in-flight UTF-8 scalar straddling
-    # `max_scan_bytes` without discarding/skipping boundary continuation bytes.
     drained = 0
     while not reached_eof and decoder.getstate()[0] and drained < _MAX_UTF8_CONT_BYTES:
         nxt = stream.read(1)

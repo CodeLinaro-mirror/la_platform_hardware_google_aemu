@@ -42,6 +42,10 @@ from commands.gerrit.stack.pre_upload_types import (
     Severity,
     snippet_text,
 )
+from commands.gerrit.stack.state_proof_adapter import (
+    CHECK_STATE_PROOF_RECEIPT,
+    StateProofReceiptCheck,
+)
 from commands.harness.code_guardrails import BAZEL_BUILD_FILENAMES
 from commands.harness.constants import (
     LINKSHARED_TRUE_PATTERN,
@@ -200,9 +204,7 @@ class ReuseRule:
     catalog_names: tuple[str, ...]
     severity: Severity = Severity.WARNING
     goldfish_only: bool = True
-    # Advice outside goldfish, where `//emulator/libs` does not exist.
     other_repo_remediation: str = ""
-    # Extra pattern the file must also contain for the rule to apply.
     file_hint: re.Pattern[str] | None = None
 
 
@@ -355,6 +357,8 @@ def default_pre_upload_checks(
         ErrorMessageCheck(),
         LibraryReuseCheck(),
         FormalSpecSyncCheck(git_service=git_service),
+        # `FormalSpecSyncCheck` already reports spec hygiene for the commit.
+        StateProofReceiptCheck(enforce_hygiene=False),
     )
 
 
@@ -364,6 +368,7 @@ CHECK_NAMES: tuple[str, ...] = tuple(
 __all__ = [
     "CC_BINARY_MANIFEST_BUG",
     "CHECK_NAMES",
+    "CHECK_STATE_PROOF_RECEIPT",
     "CcBinaryManifestCheck",
     "CommitMessageCheck",
     "ErrorMessageCheck",
@@ -371,6 +376,7 @@ __all__ = [
     "LibraryReuseCheck",
     "REUSE_RULES",
     "ReuseRule",
+    "StateProofReceiptCheck",
     "cc_binary_calls",
     "default_pre_upload_checks",
 ]

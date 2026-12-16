@@ -25,11 +25,22 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import stat
 from typing import Any
 
+from commands.harness.formal_receipt_status import (
+    FORMAL_PROOF_RECEIPT_FILENAME,
+    attach_formal_receipt_fields,
+    build_receipt_only_swarm_status,
+    has_usable_revision_slug,
+    is_contained_dir,
+    is_hex_revision_slug,
+    load_matching_formal_proof_receipt,
+)
 from commands.harness.ledger import get_harness_base_dir
 from commands.harness.review_history import METRICS_REPORT_FILENAME
-from commands.harness.review_targets import atomic_write_text, sanitize_target_id
+from commands.harness.review_targets import atomic_write_text
+from lib.formal.receipt_schema import sanitize_target_id
 from lib.path_utils import read_json_dict
 
 REVIEW_SWARM_SUBDIR: str = "review-swarm"
@@ -243,31 +254,90 @@ def _parse_single_payload_comment(file_path: str, raw_item: dict[str, Any]) -> d
 def _latest_dir_mtime(swarm_dir: Path) -> float:
     """Returns the latest mtime across status, metrics, or manifest files in `swarm_dir`."""
     mtimes: list[float] = []
-    for fname in (SWARM_STATUS_FILENAME, METRICS_REPORT_FILENAME, DIFF_MANIFEST_FILENAME):
-        cand = swarm_dir / fname
-        if cand.is_file():
-            mtimes.append(cand.stat().st_mtime)
-    return max(mtimes) if mtimes else swarm_dir.stat().st_mtime
+    for fname in (
+        SWARM_STATUS_FILENAME,
+        METRICS_REPORT_FILENAME,
+        DIFF_MANIFEST_FILENAME,
+        FORMAL_PROOF_RECEIPT_FILENAME,
+    ):
+        try:
+            st = (swarm_dir / fname).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            mtimes.append(st.st_mtime)
+    return max(mtimes) if mtimes else swarm_dir.lstat().st_mtime
+
+
+def _has_required_file(directory: Path, required_file: str | None) -> bool:
+    """Returns True when `required_file` is unset or exists as a file inside `directory`."""
+    if not required_file:
+        return True
+    candidate = directory / required_file
+    return not candidate.is_symlink() and candidate.is_file()
+
+
+def _doc_matches_cl_id(
+    doc: dict[str, Any] | None, cl_id: str, *, require_explicit: bool = False
+) -> bool:
+    """Returns True when `doc` is not owned by a different CL `target_id`."""
+    if not isinstance(doc, dict):
+        return False
+    raw_target = str(doc.get("target_id") or "").strip()
+    if raw_target:
+        return raw_target == cl_id
+    return not require_explicit
+
+
+def _legacy_dir_matches_revision(legacy_dir: Path, raw_rev: str) -> bool:
+    """Returns True when `legacy_dir`'s status file explicitly records `raw_rev`."""
+    status_doc = read_json_dict(legacy_dir / SWARM_STATUS_FILENAME)
+    if not isinstance(status_doc, dict):
+        return False
+    recorded = str(status_doc.get("current_revision") or "").strip().lower()
+    return bool(recorded) and recorded == raw_rev.lower()
 
 
 def resolve_swarm_dir_for_cl(
     cl_number: str | int,
     current_revision: str = "",
     cache_root: Path | None = None,
+    *,
+    required_file: str | None = None,
 ) -> Path | None:
-    """Finds the best-matching `review-swarm` bundle directory for `cl_number`."""
+    """Finds the best-matching CL-scoped `review-swarm` directory for `cl_number`."""
     root = cache_root if cache_root is not None else (get_harness_base_dir() / REVIEW_SWARM_SUBDIR)
     if not root.is_dir():
         return None
+    try:
+        resolved_root = root.resolve(strict=True)
+    except OSError:
+        return None
     safe_cl = sanitize_target_id(str(cl_number).strip())
-    if current_revision.strip():
-        exact = root / f"{safe_cl}_{sanitize_target_id(current_revision.strip())}"
-        if exact.is_dir():
-            return exact
+    raw_rev = (current_revision or "").strip()
+    if raw_rev:
+        if not has_usable_revision_slug(raw_rev):
+            return None
+        candidate = root / f"{safe_cl}_{sanitize_target_id(raw_rev)}"
+        if is_contained_dir(candidate, resolved_root) and _has_required_file(
+            candidate, required_file
+        ):
+            return candidate
+        # Accept legacy unversioned `{safe_cl}` only when its status records `raw_rev`.
+        legacy = root / safe_cl
+        if (
+            is_contained_dir(legacy, resolved_root)
+            and _has_required_file(legacy, required_file)
+            and _legacy_dir_matches_revision(legacy, raw_rev)
+        ):
+            return legacy
+        return None
     matches = [
         entry
         for entry in root.iterdir()
-        if entry.is_dir() and (entry.name == safe_cl or entry.name.startswith(f"{safe_cl}_"))
+        if (entry.name == safe_cl or entry.name.startswith(f"{safe_cl}_"))
+        and is_contained_dir(entry, resolved_root)
+        and _has_required_file(entry, required_file)
     ]
     return max(matches, key=_latest_dir_mtime) if matches else None
 
@@ -293,7 +363,7 @@ def _build_completed_fallback(
         "total_findings": len(findings),
         "findings": findings,
         "agents": agents,
-        "has_review_payload": (swarm_dir / GERRIT_REVIEW_PAYLOAD_FILENAME).is_file(),
+        "has_review_payload": _has_required_file(swarm_dir, GERRIT_REVIEW_PAYLOAD_FILENAME),
     }
 
 
@@ -305,25 +375,55 @@ def read_cl_swarm_status(
 ) -> dict[str, Any] | None:
     """Reads live or completed Review Swarm telemetry for `cl_number` from disk."""
     cl_id = str(cl_number).strip()
-    swarm_dir = resolve_swarm_dir_for_cl(cl_id, current_revision=current_revision, cache_root=cache_root)
+    root = cache_root if cache_root is not None else (get_harness_base_dir() / REVIEW_SWARM_SUBDIR)
+    raw_rev = (current_revision or "").strip()
+    sha_fallback = (
+        root / sanitize_target_id(raw_rev)
+        if is_hex_revision_slug(raw_rev)
+        else None
+    )
+    swarm_dir = resolve_swarm_dir_for_cl(
+        cl_id, current_revision=current_revision, cache_root=root
+    )
     if swarm_dir is None:
+        if sha_fallback is None:
+            return None
+        formal_receipt = load_matching_formal_proof_receipt(
+            sha_fallback, root, raw_rev
+        )
+        if formal_receipt is not None:
+            return build_receipt_only_swarm_status(
+                cl_id, raw_rev, formal_receipt, has_review_payload=False
+            )
         return None
     now = _utc_now(now_dt)
-    status_doc = read_json_dict(swarm_dir / SWARM_STATUS_FILENAME)
-    metrics_doc = read_json_dict(swarm_dir / METRICS_REPORT_FILENAME)
-    has_payload = (swarm_dir / GERRIT_REVIEW_PAYLOAD_FILENAME).is_file()
+    raw_status = read_json_dict(swarm_dir / SWARM_STATUS_FILENAME)
+    status_doc = raw_status if _doc_matches_cl_id(raw_status, cl_id) else None
+    raw_metrics = read_json_dict(swarm_dir / METRICS_REPORT_FILENAME)
+    metrics_doc = raw_metrics if _doc_matches_cl_id(raw_metrics, cl_id) else None
+    has_payload = _has_required_file(swarm_dir, GERRIT_REVIEW_PAYLOAD_FILENAME)
+    formal_receipt = load_matching_formal_proof_receipt(
+        swarm_dir, root, raw_rev, fallback_dir=sha_fallback
+    )
 
     if status_doc and status_doc.get("state") == "running":
         started_dt = _parse_iso_utc(status_doc.get("started_at"))
         elapsed_sec = round(max(0.0, (now - started_dt).total_seconds()), 1) if started_dt else 0.0
         if elapsed_sec <= ACTIVE_SWARM_STALE_SEC:
-            return {
-                **status_doc,
-                "elapsed_sec": elapsed_sec,
-                "has_review_payload": has_payload,
-            }
+            return attach_formal_receipt_fields(
+                {**status_doc, "elapsed_sec": elapsed_sec, "has_review_payload": has_payload},
+                formal_receipt,
+            )
     if status_doc and status_doc.get("state") == "completed":
-        return {**status_doc, "has_review_payload": has_payload}
+        return attach_formal_receipt_fields(
+            {**status_doc, "has_review_payload": has_payload}, formal_receipt
+        )
     if metrics_doc is not None:
-        return _build_completed_fallback(swarm_dir, cl_id, metrics_doc)
+        return attach_formal_receipt_fields(
+            _build_completed_fallback(swarm_dir, cl_id, metrics_doc), formal_receipt
+        )
+    if formal_receipt is not None:
+        return build_receipt_only_swarm_status(
+            cl_id, raw_rev, formal_receipt, has_review_payload=has_payload
+        )
     return None

@@ -74,8 +74,6 @@ def _iter_tolerant_diff_stanzas(
                 strict=False,
             )
         except FormalGateError as exc:
-            # Never silently drop caller-protected stanzas so callers can
-            # fail closed on malformed or backslash-containing headers.
             protected = (is_protected_stanza is not None
                          and is_protected_stanza(stanza_lines))
             if not protected and exc.error_code in _SKIPPABLE_PATH_ERRORS:
@@ -111,10 +109,6 @@ def _extract_stanza_hunk_texts(
     spans: tuple[FileDiffLineSpans, ...],
 ) -> tuple[tuple[dict[int, str], dict[int, str]], ...]:
     """Collects `(added_lines, removed_lines)` dicts aligned to validated `spans`."""
-    # `parse_unified_diff_list` already validated each `@@` header and exact
-    # hunk line counts in stanza order, so positional `@@` consumption matches
-    # each hunk body to its pre-validated `span_idx` and starting line numbers
-    # without re-parsing hunk header syntax.
     hunk_targets = [(span_idx, hunk) for span_idx, span in enumerate(spans)
                     for hunk in span.hunks]
     added_by_span: list[dict[int, str]] = [{} for _ in spans]

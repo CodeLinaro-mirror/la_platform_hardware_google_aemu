@@ -278,7 +278,6 @@ class DistributionTest(unittest.TestCase):
                 len(inner_bytes),
             )
 
-        # Synthetic ZIP64 EOCD + ZIP64 extra field in CD entry
         z64_eocd = struct.pack(
             "<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, 512, 1024
         )
@@ -336,7 +335,6 @@ class DistributionTest(unittest.TestCase):
         )
         client._token_mgr.fetch_oauth2l_token = lambda: "fresh-tok"
 
-        # 401 -> refreshes token and succeeds; {"builds": null} safely returns []
         http.queue_get_error(401, "Unauthorized")
         http.queue_get_response({"builds": None})
         self.assertEqual(
@@ -345,24 +343,20 @@ class DistributionTest(unittest.TestCase):
         )
         self.assertEqual(client.token, "fresh-tok")
 
-        # limit <= 0 raises UsageError
         with self.assertRaises(UsageError):
             client.list_green_builds("git_emu-main-next", "emulator_linux_x64", 0)
 
-        # Persistent 401 raises AuthError with gcert remediation
         http.queue_get_error(401, "Unauthorized")
         with self.assertRaises(AuthError) as auth_cm:
             client.get_json("https://example.invalid/v4/builds")
         self.assertIn("gcert", auth_cm.exception.remediation or "")
 
-        # Range probe propagates AuthError instead of returning None
         http.queue_get_error(403, "Forbidden")
         with self.assertRaises(AuthError):
             client.get_inner_zip_size_via_range(
                 "17029403", "studio-linux", "outer.zip", "device-hub_pack.zip"
             )
 
-        # Range probe logs warning and returns None on non-auth 404
         http.queue_get_error(404, "Not Found")
         with self.assertLogs("commands.distribution.zip_inspector", level="WARNING"):
             self.assertIsNone(
@@ -376,7 +370,6 @@ class DistributionTest(unittest.TestCase):
         client = AbRestQueryClient(
             token="tok", http_transport=http, quota_project=""
         )
-        # Page 1 has only non-numeric buildId ('P123'): pagination must continue!
         http.queue_get_response(
             {
                 "builds": [{"buildId": "P123", "successful": True}],
@@ -396,7 +389,6 @@ class DistributionTest(unittest.TestCase):
         )
         self.assertEqual([b["buildId"] for b in builds], ["17029943"])
 
-        # Signed URL query secrets & userinfo must never leak in error or warning logs
         signed = (
             "https://user:secretpass@storage.googleapis.com/bucket/outer.zip"
             "?GoogleAccessId=svc@proj&Expires=999999&Signature=TOPSECRET"
@@ -417,7 +409,6 @@ class DistributionTest(unittest.TestCase):
         self.assertNotIn("GoogleAccessId", joined)
         self.assertNotIn("secretpass", joined)
 
-        # Also verify UrllibHttpTransport OSError path strips signed URL query params
         live_client = AbRestQueryClient(token="tok", quota_project="")
         with mock.patch(
             "urllib.request.urlopen",
@@ -443,7 +434,6 @@ class DistributionTest(unittest.TestCase):
             self.assertIn("gcert", str(cm.exception))
             self.assertIn("gs://my-bucket/obj.json", str(cm.exception))
 
-        # Retry failure on 401 must be wrapped in RuntimeError with URI & gcert
         def always_401(req, context=None, timeout=None):
             del context, timeout
             raise urllib.error.HTTPError(
@@ -489,7 +479,6 @@ class DistributionTest(unittest.TestCase):
                     )
                 self.assertEqual(mock_dl.call_args.kwargs["bucket"], "custom-bucket")
 
-            # Empty generated_at falls back to today's YYYY-MM-DD (never '.json')
             with mock.patch(
                 "commands.distribution.storage.upload_gcs_object",
                 side_effect=lambda **kw: f"gs://{kw['bucket']}/{kw['gcs_object_name']}",
@@ -604,7 +593,6 @@ class DistributionTest(unittest.TestCase):
             summary_file = unicode_dir / "dist_size_summary.json"
             summary_file.write_text(json.dumps(payload), encoding="utf-8")
 
-            # Pending g3 variant must not crash sizes (KeyError)
             args_sizes = parser.parse_args([
                 "--json",
                 "distribution",
@@ -621,7 +609,6 @@ class DistributionTest(unittest.TestCase):
             g3_row = next(r for r in out_sizes["records"] if r["variant"] == "g3")
             self.assertIsNone(g3_row["emu_main_next_zip_bytes"])
 
-            # Pending g3 variant in `files` must return error (not bogus success)
             args_g3 = parser.parse_args([
                 "distribution",
                 "files",
@@ -637,7 +624,6 @@ class DistributionTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(buf.getvalue())["status"], "error")
 
-            # Publish to non-ASCII output path
             out_html = unicode_dir / "dist_täst_🚀.html"
             args_pub = parser.parse_args([
                 "distribution",
@@ -653,6 +639,130 @@ class DistributionTest(unittest.TestCase):
                 code = dispatcher.dispatch(args_pub)
             self.assertEqual(code, 0)
             self.assertTrue(out_html.is_file())
+
+    def test_typed_cli_errors_keep_remediation_and_exit_codes(self) -> None:
+        parser = argparse.ArgumentParser(prog="emu-dev-cli")
+        parser.add_argument("--json", action="store_true")
+        subparsers = parser.add_subparsers(dest="subcommand")
+        distribution.register_parser(subparsers)
+        dispatcher = CliDispatcher()
+
+        for subcmd in ("sizes", "files", "publish"):
+            for err in (
+                AuthError("AB 401 for builds", remediation="Run gcert"),
+                UsageError("Bad --only-branch value"),
+            ):
+                args = parser.parse_args(["--json", "distribution", subcmd])
+                buf = io.StringIO()
+                with mock.patch(
+                    "commands.distribution.handlers.load_or_fetch_distribution_payload",
+                    side_effect=err,
+                ), redirect_stderr(buf):
+                    code = dispatcher.dispatch(args)
+                self.assertEqual(code, err.exit_code, f"{subcmd}: {err!r}")
+                self.assertNotEqual(code, 1, f"{subcmd} flattened {type(err).__name__}")
+                out = json.loads(buf.getvalue())
+                self.assertEqual(out["error_code"], err.error_code)
+                if err.remediation:
+                    self.assertIn("gcert", out["remediation"])
+
+    def test_only_branch_empty_cache_merges_published_gcs_summary(self) -> None:
+        published = _make_sample_dist_payload()
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_cache = Path(tmp)
+            with mock.patch(
+                "commands.distribution.storage.download_gcs_object",
+                return_value=json.dumps(published).encode("utf-8"),
+            ) as mock_dl, mock.patch(
+                "commands.distribution.storage.collect_distribution_payload",
+                return_value={"branches": {}},
+            ) as mock_collect:
+                load_or_fetch_distribution_payload(
+                    collect_live=True,
+                    only_branches=["emu-main-next"],
+                    cache_dir=empty_cache,
+                    gcs_bucket="bkt",
+                )
+            self.assertEqual(mock_dl.call_args.kwargs["bucket"], "bkt")
+            base = mock_collect.call_args.kwargs["base_payload"]
+            self.assertEqual(
+                sorted(base["branches"]), sorted(published["branches"])
+            )
+
+            bad = empty_cache / "dist_size_summary.json"
+            for raw in (b"{not json", b"\xff\xfe{}"):
+                bad.write_bytes(raw)
+                with self.assertRaises(ValueError) as cm:
+                    load_or_fetch_distribution_payload(cache_dir=empty_cache)
+                self.assertIn(str(bad), str(cm.exception))
+
+            with mock.patch(
+                "commands.distribution.storage.download_gcs_object",
+                return_value=b"<html>not json</html>",
+            ):
+                with self.assertRaises(ValueError) as cm:
+                    load_or_fetch_distribution_payload(
+                        from_gcs=True, cache_dir=empty_cache, gcs_bucket="bkt"
+                    )
+            self.assertIn("gs://bkt/dist-size/dist_size_summary.json", str(cm.exception))
+
+    def test_malformed_json_hint_matches_its_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "summary.json"
+            bad.write_bytes(b"{not json")
+            with mock.patch(
+                "commands.distribution.storage.download_gcs_object"
+            ) as mock_dl, self.assertRaises(ValueError) as cm:
+                load_or_fetch_distribution_payload(summary_json=bad, from_gcs=True)
+            mock_dl.assert_not_called()
+            self.assertNotIn("--from-gcs", str(cm.exception))
+
+            cache = Path(tmp) / "cache"
+            cache.mkdir()
+            (cache / "dist_size_summary.json").write_bytes(b"{not json")
+            with self.assertRaises(ValueError) as cm:
+                load_or_fetch_distribution_payload(cache_dir=cache)
+            self.assertIn("--from-gcs", str(cm.exception))
+
+    def test_gcs_transport_errors_name_action_and_uri(self) -> None:
+        for exc, action, call in (
+            (
+                urllib.error.URLError("proxy refused"),
+                "download",
+                lambda: download_gcs_object("o.json", bucket="b", token="t"),
+            ),
+            (
+                TimeoutError("timed out"),
+                "upload",
+                lambda: upload_gcs_object(b"x", "dist/index.html", bucket="b", token="t"),
+            ),
+        ):
+            with mock.patch("urllib.request.urlopen", side_effect=exc):
+                with self.assertRaises(RuntimeError) as cm:
+                    call()
+            msg = str(cm.exception)
+            self.assertIn(f"GCS {action} failed for gs://b/", msg)
+            self.assertIn("network error", msg)
+            self.assertNotIn("Bearer", msg)
+
+        from lib.dashboard_ab import _redact_url_for_log  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(_redact_url_for_log("http://[::1/x?Signature=s"), "<unparseable URL>")
+        self.assertEqual(_redact_url_for_log("https://h:99999/p?q=1"), "<unparseable URL>")
+        self.assertEqual(
+            _redact_url_for_log("https://u:p@h.example:8443/p?Signature=s#f"),
+            "https://h.example:8443/p",
+        )
+
+    def test_expand_all_uses_effective_variant_after_branch_fallback(self) -> None:
+        html = render_distribution_html(_make_sample_dist_payload())
+        self.assertIn("function getEffectiveVariant(platObj)", html)
+        render_body = html.split("function renderBranchView()", 1)[1].split("\n    function ", 1)[0]
+        expand_body = html.split("function expandAll()", 1)[1].split("\n    function ", 1)[0]
+        self.assertIn("getEffectiveVariant(platObj)", render_body)
+        self.assertIn("getEffectiveVariant(platObj)", expand_body)
+        self.assertNotIn("getActiveVariant(state.platform)", expand_body)
+        self.assertIn("vObj && vObj.status === 'ready' ? vObj : null", html)
 
 
 if __name__ == "__main__":

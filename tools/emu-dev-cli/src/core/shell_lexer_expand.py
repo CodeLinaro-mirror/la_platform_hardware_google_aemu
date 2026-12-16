@@ -110,8 +110,6 @@ def scan_param_expansion_body(
     pos = body_start
     length = len(source)
     children: list[SubstitutionSpan] = []
-    # Inside `"${...}"` and unquoted heredocs, `'` is NOT a quote delimiter in
-    # POSIX/`dash`/`bash --posix` (and bash STILL expands `$(...)` inside it).
     sq_quotes_active = (not in_double_quotes) and (not in_heredoc)
     literal_sq_odd = False
     while pos < length:
@@ -119,8 +117,6 @@ def scan_param_expansion_body(
         if ch == "}":
             end = pos + 1
             if literal_sq_odd and (in_double_quotes or in_heredoc):
-                # Default non-POSIX `bash` disagrees with `dash`/`bash --posix`
-                # on whether `}` inside an unpaired `'` closes `"${...}"`.
                 collector.add(
                     "ambiguous_param_quote",
                     "Unpaired single quote inside double-quoted/heredoc "
@@ -255,7 +251,6 @@ def scan_arith_sub_body(
             pos += cont if cont else (2 if pos + 1 < length else 1)
             continue
         if ch == "'":
-            # Scan through `'` so `'$(cmd)'` inside arith still extracts `cmd`.
             saw_literal_sq = True
             pos += 1
             continue
@@ -307,8 +302,6 @@ def scan_arith_sub_body(
             if after < length and source[after] == ")":
                 end = after + 1
                 if saw_literal_sq:
-                    # Single quotes are invalid arithmetic tokens and may
-                    # mask `$((echo 'a))'; cmd))` subshell divergence.
                     collector.add(
                         "ambiguous_arith_quote",
                         "Single quote inside $((...)) arithmetic expansion; "

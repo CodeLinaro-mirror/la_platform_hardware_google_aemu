@@ -142,7 +142,6 @@ def canonicalize_remote(
 
     def _validate_remote_urls(rem_name: str) -> tuple[str, str]:
         rem = config.remotes[rem_name]
-        # Validate ALL configured `url` and `pushurl` values against self-push.
         for u in rem.urls:
             _reject_self(u, f"remote.{rem_name}.url")
             _reject_self(_rewrite_url(u, use_push_instead_of=False),
@@ -152,7 +151,6 @@ def canonicalize_remote(
                              f"remote.{rem_name}.url push-rewritten")
         for pu in rem.push_urls:
             _reject_self(pu, f"remote.{rem_name}.pushurl")
-            # Per git remote.c, explicit pushurl ignores `pushInsteadOf`!
             _reject_self(_rewrite_url(pu, use_push_instead_of=False),
                          f"remote.{rem_name}.pushurl rewritten")
         if is_push and rem.push_urls:

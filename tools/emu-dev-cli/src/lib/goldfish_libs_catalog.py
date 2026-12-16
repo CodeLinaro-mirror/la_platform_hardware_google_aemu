@@ -27,8 +27,6 @@ from typing import Final
 
 __PURE_ZERO_IO__: Final[bool] = True
 
-# Include-path prefixes mapped to the goldfish library that exports them.
-# Ordered from most to least specific: the first matching prefix wins.
 GOLDFISH_HEADER_TO_TARGET: Final[tuple[tuple[str, str], ...]] = (
     ("goldfish/async/testing/", "//emulator/libs/async:async_testing"),
     (
@@ -161,8 +159,6 @@ def build_catalog_entry(
     }
 
 
-# One entry per library target. Each `bazel_target` is derived from `header`, so
-# updating `GOLDFISH_HEADER_TO_TARGET` keeps the catalog synchronized.
 REUSABLE_LIBS_CATALOG: Final[list[dict[str, str]]] = [
     build_catalog_entry(
         name="file",
